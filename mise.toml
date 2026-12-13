@@ -1,0 +1,53 @@
+# Project-local toolchain. Run `mise install` once, then use the tasks below.
+# CI installs exactly these versions too, so local and CI builds match.
+# Everything is pure Go (CGO_ENABLED=0): no system C libraries are needed.
+
+[tools]
+go = "1.27.5"
+golangci-lint = "2.16.0"
+
+[env]
+CGO_ENABLED = "0"
+# Keep Go's module and build caches inside the project, not in $HOME.
+GOPATH = "{{config_root}}/.cache/go"
+GOMODCACHE = "{{config_root}}/.cache/go/mod"
+GOCACHE = "{{config_root}}/.cache/go-build"
+GOTOOLCHAIN = "local"
+
+[tasks.test]
+description = "Run all tests"
+run = "go test ./..."
+
+[tasks.lint]
+description = "gofmt check, go vet and golangci-lint"
+run = [
+  "golangci-lint fmt --diff ./...",
+  "go vet ./...",
+  "golangci-lint run ./...",
+]
+
+[tasks.check]
+description = "Lint and test (what CI runs)"
+depends = ["lint", "test"]
+
+[tasks.run]
+description = "Open the terminal UI"
+run = "go run ./cmd/av1compare"
+
+[tasks.fmt]
+description = "Format the code"
+run = "golangci-lint fmt ./..."
+
+[tasks.build]
+description = "Build a binary for this machine into dist/"
+run = "go build -trimpath -ldflags '-s -w' -o dist/ ./cmd/av1compare"
+
+[tasks.dist]
+description = "Cross-compile binaries for every platform into dist/"
+run = '''
+for target in linux/amd64 linux/arm64 windows/amd64 darwin/amd64 darwin/arm64; do
+  os=${target%/*}; arch=${target#*/}; ext=""; [ "$os" = windows ] && ext=.exe
+  GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=${VERSION:-dev}" \
+    -o dist/av1compare-$os-$arch$ext ./cmd/av1compare
+done
+'''

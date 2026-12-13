@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"context"
 	"encoding/csv"
 	"math"
 	"os"
@@ -388,5 +389,90 @@ func TestOutputInsideSourceViaSymlink(t *testing.T) {
 	// Original given by its real path, Output (not yet created) through the link.
 	if _, err := BuildPlan(o, n, filepath.Join(link, "original", "sub"), DefaultOptions()); err == nil {
 		t.Error("output inside original via symlink accepted")
+	}
+}
+
+func TestRunEvents(t *testing.T) {
+	o, n, out := dirs(t)
+	makeFile(t, filepath.Join(o, "a.mkv"), 10<<20)
+	makeFile(t, filepath.Join(n, "a.mkv"), 9<<20) // original kept, 10 MiB copied in chunks
+	makeFile(t, filepath.Join(o, "b.mkv"), 1000)
+	makeFile(t, filepath.Join(n, "b.mkv"), 100)
+	p := plan(t, o, n, out, DefaultOptions())
+	var events []Event
+	if err := Run(context.Background(), p, RunOptions{OnEvent: func(e Event) { events = append(events, e) }}); err != nil {
+		t.Fatal(err)
+	}
+	var starts, bytesEv, finishes int
+	var lastRun int64
+	for _, e := range events {
+		switch e.Kind {
+		case FileStarted:
+			starts++
+		case BytesCopied:
+			bytesEv++
+		case FileFinished:
+			finishes++
+		}
+		if e.RunDone < lastRun {
+			t.Errorf("RunDone went backwards: %d < %d", e.RunDone, lastRun)
+		}
+		lastRun = e.RunDone
+		if e.Total != 2 || e.RunTotal != 10<<20+100 {
+			t.Errorf("totals %d %d", e.Total, e.RunTotal)
+		}
+	}
+	if starts != 2 || finishes != 2 || bytesEv < 3 {
+		t.Errorf("starts %d bytes %d finishes %d", starts, bytesEv, finishes)
+	}
+	if last := events[len(events)-1]; last.Kind != FileFinished || last.RunDone != last.RunTotal {
+		t.Errorf("last event %+v", last)
+	}
+}
+
+func TestRunCancelledBeforeStart(t *testing.T) {
+	o, n, out := dirs(t)
+	makeFile(t, filepath.Join(o, "a.mkv"), 1000)
+	makeFile(t, filepath.Join(n, "a.mkv"), 100)
+	p := plan(t, o, n, out, DefaultOptions())
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := Run(ctx, p, RunOptions{}); err == nil {
+		t.Error("expected error")
+	}
+	if p.Decisions[0].Outcome != Cancelled || Summarize(p).Cancelled != 1 {
+		t.Errorf("outcome %s", p.Decisions[0].Outcome)
+	}
+	if _, err := os.Stat(out); err == nil {
+		t.Error("output created")
+	}
+}
+
+func TestRunCancelledMidCopyLeavesNoPartialFile(t *testing.T) {
+	o, n, out := dirs(t)
+	makeFile(t, filepath.Join(o, "a.mkv"), 20<<20)
+	makeFile(t, filepath.Join(n, "a.mkv"), 1<<20)
+	makeFile(t, filepath.Join(o, "b.mkv"), 20<<20)
+	makeFile(t, filepath.Join(n, "b.mkv"), 1<<20)
+	p := plan(t, o, n, out, DefaultOptions())
+	// Make a.mkv a large copy so it is cancelled part way through.
+	p.Decisions[0].Winner = p.Decisions[0].Original
+	ctx, cancel := context.WithCancel(context.Background())
+	err := Run(ctx, p, RunOptions{OnEvent: func(e Event) {
+		if e.Kind == BytesCopied {
+			cancel()
+		}
+	}})
+	if err == nil {
+		t.Fatal("expected cancellation error")
+	}
+	for _, d := range p.Decisions {
+		if d.Outcome != Cancelled {
+			t.Errorf("%s: %s", d.Name(), d.Outcome)
+		}
+	}
+	entries, _ := os.ReadDir(out)
+	if len(entries) != 0 {
+		t.Errorf("left files behind: %v", entries)
 	}
 }

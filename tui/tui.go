@@ -1,0 +1,589 @@
+// Package tui is a terminal user interface for the comparison engine.
+//
+// It only uses the engine's public API (BuildPlan, Run, Summarize,
+// WriteReports and the Event stream), so it can be replaced by another front
+// end without touching the engine.
+package tui
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"charm.land/bubbles/v2/progress"
+	"charm.land/bubbles/v2/table"
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+
+	"github.com/philng/file-compare/engine"
+	"github.com/philng/file-compare/internal/settings"
+)
+
+var (
+	titleStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("12"))
+	selStyle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("12"))
+	dimStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	errStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("9"))
+	okStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("10"))
+	warnStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("11"))
+	keyStyle   = lipgloss.NewStyle().Bold(true)
+)
+
+func itoa(n int) string { return strconv.Itoa(n) }
+
+type step int
+
+const (
+	stepOriginal step = iota
+	stepNew
+	stepOutput
+	stepPreview
+	stepRunning
+	stepDone
+)
+
+var stepTitles = [...]string{
+	stepOriginal: "Step 1 of 3 · Choose the Original folder",
+	stepNew:      "Step 2 of 3 · Choose the New (AV1) folder",
+	stepOutput:   "Step 3 of 3 · Choose the Output folder (kept files are copied here)",
+}
+
+// Config sets up the UI. Empty folders fall back to the remembered ones.
+type Config struct {
+	Original, New, Output string
+	Options               engine.Options
+	// ThresholdSet means Options.ThresholdPercent was given explicitly (even
+	// if 0) and should win over the remembered value.
+	ThresholdSet bool
+	// Store remembers folders and options between runs. Nil disables it.
+	Store *settings.Store
+	// Now is used for report timestamps; nil means time.Now.
+	Now func() time.Time
+}
+
+type (
+	planMsg struct {
+		plan *engine.Plan
+		err  error
+	}
+	eventMsg struct{ ev engine.Event }
+	doneMsg  struct {
+		err       error
+		htmlPath  string
+		csvPath   string
+		reportErr error
+	}
+)
+
+// Model is the Bubble Tea model for the whole app.
+type Model struct {
+	cfg    Config
+	step   step
+	width  int
+	height int
+
+	dirs   [3]string
+	picker picker
+	opts   engine.Options
+
+	plan    *engine.Plan
+	planErr error
+	table   table.Model
+	confirm bool
+
+	dryRun   bool
+	cancel   context.CancelFunc
+	events   chan tea.Msg
+	last     engine.Event
+	bar      progress.Model
+	fileBar  progress.Model
+	result   doneMsg
+	summary  engine.Summary
+	report   viewport.Model
+	quitting bool
+}
+
+// New builds the model. If all three folders are known it still starts at
+// the first picker, pre-filled, so the user can confirm them.
+func New(cfg Config) Model {
+	saved, _ := cfg.Store.Load()
+	pick := func(v, s string) string {
+		if v != "" {
+			return v
+		}
+		return s
+	}
+	m := Model{cfg: cfg, opts: cfg.Options}
+	m.dirs = [3]string{pick(cfg.Original, saved.Original), pick(cfg.New, saved.New), pick(cfg.Output, saved.Output)}
+	if !cfg.ThresholdSet {
+		m.opts.ThresholdPercent = engine.DefaultThresholdPercent
+		if saved.ThresholdPercent > 0 {
+			m.opts.ThresholdPercent = saved.ThresholdPercent
+		}
+	}
+	if saved.CopyMissing {
+		m.opts.CopyMissing = true
+	}
+	m.width, m.height = 100, 30
+	m.bar = progress.New(progress.WithDefaultBlend(), progress.WithWidth(50))
+	m.fileBar = progress.New(progress.WithDefaultBlend(), progress.WithWidth(50))
+	m.report = viewport.New()
+	m.table = table.New(table.WithFocused(true))
+	m.gotoPicker(stepOriginal)
+	return m
+}
+
+func (m *Model) gotoPicker(s step) {
+	m.step = s
+	m.picker = newPicker(m.dirs[s], s != stepOutput)
+}
+
+func (m *Model) save() {
+	_ = m.cfg.Store.Save(settings.Settings{
+		Original: m.dirs[0], New: m.dirs[1], Output: m.dirs[2],
+		ThresholdPercent: m.opts.ThresholdPercent, CopyMissing: m.opts.CopyMissing,
+	})
+}
+
+func (m Model) now() time.Time {
+	if m.cfg.Now != nil {
+		return m.cfg.Now()
+	}
+	return time.Now()
+}
+
+// Init implements tea.Model.
+func (m Model) Init() tea.Cmd { return nil }
+
+func (m Model) buildPlan() tea.Cmd {
+	dirs, opts := m.dirs, m.opts
+	return func() tea.Msg {
+		p, err := engine.BuildPlan(dirs[0], dirs[1], dirs[2], opts)
+		return planMsg{p, err}
+	}
+}
+
+func waitFor(ch chan tea.Msg) tea.Cmd {
+	return func() tea.Msg { return <-ch }
+}
+
+func (m *Model) startRun(dryRun bool) tea.Cmd {
+	ctx, cancel := context.WithCancel(context.Background())
+	m.cancel, m.dryRun, m.step = cancel, dryRun, stepRunning
+	m.last = engine.Event{}
+	ch := make(chan tea.Msg, 64)
+	m.events = ch
+	plan, outDir, now := m.plan, m.dirs[2], m.now()
+	go func() {
+		var lastSent time.Time
+		err := engine.Run(ctx, plan, engine.RunOptions{DryRun: dryRun, OnEvent: func(e engine.Event) {
+			// Byte updates are throttled; start/finish events always go through.
+			if e.Kind == engine.BytesCopied && time.Since(lastSent) < 100*time.Millisecond {
+				return
+			}
+			lastSent = time.Now()
+			ch <- eventMsg{e}
+		}})
+		html, csv, rerr := engine.WriteReports(plan, outDir, now)
+		ch <- doneMsg{err: err, htmlPath: html, csvPath: csv, reportErr: rerr}
+	}()
+	return waitFor(ch)
+}
+
+// Update implements tea.Model.
+func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		m.resize()
+		return m, nil
+	case planMsg:
+		m.plan, m.planErr = msg.plan, msg.err
+		if msg.err == nil {
+			m.fillTable()
+		}
+		return m, nil
+	case eventMsg:
+		m.last = msg.ev
+		return m, waitFor(m.events)
+	case doneMsg:
+		m.result, m.step, m.cancel = msg, stepDone, nil
+		m.summary = engine.Summarize(m.plan)
+		m.report.SetContent(m.reportText())
+		m.resize()
+		return m, nil
+	case tea.KeyPressMsg:
+		return m.handleKey(msg)
+	}
+	return m.forward(msg)
+}
+
+func (m Model) forward(msg tea.Msg) (tea.Model, tea.Cmd) {
+	var cmd tea.Cmd
+	switch m.step {
+	case stepOriginal, stepNew, stepOutput:
+		m.picker, cmd, _ = m.picker.update(msg)
+	case stepPreview:
+		m.table, cmd = m.table.Update(msg)
+	case stepDone:
+		m.report, cmd = m.report.Update(msg)
+	}
+	return m, cmd
+}
+
+func (m Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	key := k.String()
+	if key == "ctrl+c" {
+		if m.step == stepRunning {
+			if m.cancel != nil {
+				m.cancel()
+			}
+			return m, nil
+		}
+		m.quitting = true
+		return m, tea.Quit
+	}
+	switch m.step {
+	case stepOriginal, stepNew, stepOutput:
+		if key == "esc" {
+			if m.step > stepOriginal {
+				m.dirs[m.step] = m.picker.value()
+				m.gotoPicker(m.step - 1)
+			}
+			return m, nil
+		}
+		var cmd tea.Cmd
+		var ok bool
+		m.picker, cmd, ok = m.picker.update(k)
+		if !ok {
+			return m, cmd
+		}
+		m.dirs[m.step] = m.picker.value()
+		m.save()
+		if m.step < stepOutput {
+			m.gotoPicker(m.step + 1)
+			return m, nil
+		}
+		m.step, m.plan, m.planErr, m.confirm = stepPreview, nil, nil, false
+		return m, m.buildPlan()
+
+	case stepPreview:
+		if m.confirm {
+			m.confirm = false
+			if key == "y" || key == "Y" {
+				return m, m.startRun(false)
+			}
+			return m, nil
+		}
+		switch key {
+		case "q":
+			m.quitting = true
+			return m, tea.Quit
+		case "esc":
+			m.gotoPicker(stepOutput)
+			return m, nil
+		}
+		if m.plan == nil {
+			return m, nil
+		}
+		switch key {
+		case "d":
+			return m, m.startRun(true)
+		case "r":
+			m.confirm = true
+			return m, nil
+		case "+", "=", "-", "_":
+			delta := 1.0
+			if key == "-" || key == "_" {
+				delta = -1
+			}
+			m.opts.ThresholdPercent = max(0, m.opts.ThresholdPercent+delta)
+			m.save()
+			return m, m.buildPlan()
+		case "c":
+			m.opts.CopyMissing = !m.opts.CopyMissing
+			m.save()
+			return m, m.buildPlan()
+		}
+		return m.forward(k)
+
+	case stepRunning:
+		if key == "esc" && m.cancel != nil {
+			m.cancel()
+		}
+		return m, nil
+
+	case stepDone:
+		switch key {
+		case "q":
+			m.quitting = true
+			return m, tea.Quit
+		case "enter", "esc":
+			m.step, m.plan, m.confirm = stepPreview, nil, false
+			return m, m.buildPlan()
+		}
+		return m.forward(k)
+	}
+	return m, nil
+}
+
+func (m *Model) resize() {
+	w := max(40, m.width)
+	m.picker.maxRows = max(3, m.height-12)
+	m.bar.SetWidth(min(80, w-4))
+	m.fileBar.SetWidth(min(80, w-4))
+	m.table.SetHeight(max(3, m.height-12))
+	m.layoutColumns()
+	m.report.SetWidth(w)
+	m.report.SetHeight(max(3, m.height-14))
+}
+
+func (m *Model) layoutColumns() {
+	w := max(60, m.width)
+	sizeW, pctW, keepW := 11, 8, 18
+	nameW := w - 3*sizeW - pctW - keepW - 12
+	m.table.SetColumns([]table.Column{
+		{Title: "File", Width: max(16, nameW)},
+		{Title: "Original", Width: sizeW},
+		{Title: "AV1", Width: sizeW},
+		{Title: "Kept", Width: sizeW},
+		{Title: "Saved", Width: pctW},
+		{Title: "Keep", Width: keepW},
+	})
+	m.table.SetWidth(w)
+}
+
+func keepLabel(d *engine.Decision) string {
+	switch d.Status {
+	case engine.KeepNew:
+		return "AV1"
+	case engine.KeepOriginal:
+		return "original"
+	case engine.MissingNew:
+		if d.Winner != nil {
+			return "original (no AV1)"
+		}
+		return "missing AV1"
+	case engine.MissingOriginal:
+		return "missing original"
+	}
+	return "error"
+}
+
+func sizeCell(e *engine.FileEntry) string {
+	if e == nil {
+		return "–"
+	}
+	return engine.HumanSize(e.Size)
+}
+
+func (m *Model) fillTable() {
+	m.layoutColumns()
+	rows := make([]table.Row, 0, len(m.plan.Decisions))
+	for _, d := range m.plan.Decisions {
+		pct := "–"
+		if p, ok := d.SavedPercent(); ok {
+			pct = fmt.Sprintf("%.1f%%", p)
+		}
+		rows = append(rows, table.Row{d.Name(), sizeCell(d.Original), sizeCell(d.New), sizeCell(d.Winner), pct, keepLabel(d)})
+	}
+	m.table.SetRows(rows)
+	m.table.SetCursor(0)
+}
+
+func help(pairs ...string) string {
+	var parts []string
+	for i := 0; i+1 < len(pairs); i += 2 {
+		parts = append(parts, keyStyle.Render(pairs[i])+" "+dimStyle.Render(pairs[i+1]))
+	}
+	return strings.Join(parts, dimStyle.Render(" · "))
+}
+
+func (m Model) foldersLine() string {
+	return dimStyle.Render("Original: ") + m.dirs[0] + "\n" +
+		dimStyle.Render("New:      ") + m.dirs[1] + "\n" +
+		dimStyle.Render("Output:   ") + m.dirs[2]
+}
+
+func summaryLine(s engine.Summary) string {
+	return fmt.Sprintf("Pairs: %d · AV1 kept: %s · original kept: %d · missing AV1: %d · missing original: %d · errors: %s · saves %s of %s (%.1f%%)",
+		s.Pairs, okStyle.Render(itoa(s.KeptNew)), s.KeptOriginal, s.MissingNew, s.MissingOriginal,
+		errCount(s.Errors+s.Failed+s.Cancelled),
+		engine.HumanSize(s.SavedBytes()), engine.HumanSize(s.OriginalBytes), s.SavedPercent())
+}
+
+func errCount(n int) string {
+	label := itoa(n)
+	if n > 0 {
+		return errStyle.Render(label)
+	}
+	return label
+}
+
+// View implements tea.Model.
+func (m Model) View() tea.View {
+	v := tea.NewView(m.render())
+	v.AltScreen = true
+	v.WindowTitle = "av1compare"
+	return v
+}
+
+func (m Model) render() string {
+	if m.quitting {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString(titleStyle.Render("av1compare") + dimStyle.Render("  keep the smaller of each original / AV1 pair") + "\n\n")
+	switch m.step {
+	case stepOriginal, stepNew, stepOutput:
+		b.WriteString(titleStyle.Render(stepTitles[m.step]) + "\n")
+		for s := stepOriginal; s < m.step; s++ {
+			b.WriteString(dimStyle.Render("  ✓ "+[]string{"Original", "New", "Output"}[s]+": ") + m.dirs[s] + "\n")
+		}
+		b.WriteString("\n" + m.picker.view() + "\n")
+		back := "esc"
+		if m.step == stepOriginal {
+			back = ""
+		}
+		pairs := []string{"enter", "choose", "tab", "complete", "↑↓", "select", "→", "open", "←", "up a folder"}
+		if back != "" {
+			pairs = append(pairs, "esc", "back")
+		}
+		pairs = append(pairs, "ctrl+c", "quit")
+		b.WriteString(help(pairs...))
+
+	case stepPreview:
+		b.WriteString(m.foldersLine() + "\n")
+		cm := "off"
+		if m.opts.CopyMissing {
+			cm = "on"
+		}
+		b.WriteString(dimStyle.Render(fmt.Sprintf("Rule: keep the original if it is within %g%% of the AV1 size · copy originals with no AV1: %s", m.opts.ThresholdPercent, cm)) + "\n\n")
+		switch {
+		case m.planErr != nil:
+			b.WriteString(errStyle.Render("Error: "+m.planErr.Error()) + "\n\n")
+			b.WriteString(help("esc", "change folders", "q", "quit"))
+			return b.String()
+		case m.plan == nil:
+			b.WriteString("Scanning folders…\n")
+			return b.String()
+		}
+		s := engine.Summarize(m.plan)
+		b.WriteString(summaryLine(s) + "\n")
+		b.WriteString(m.table.View() + "\n")
+		if m.confirm {
+			b.WriteString(warnStyle.Render(fmt.Sprintf("Copy %d files (%s) into %s? Nothing is deleted or overwritten. y/n",
+				s.Planned, engine.HumanSize(plannedBytes(m.plan)), m.dirs[2])))
+		} else {
+			b.WriteString(help("↑↓", "scroll", "d", "dry run", "r", "run", "+/-", "threshold", "c", "copy missing", "esc", "folders", "q", "quit"))
+		}
+
+	case stepRunning:
+		verb := "Copying"
+		if m.dryRun {
+			verb = "Dry run"
+		}
+		e := m.last
+		b.WriteString(m.foldersLine() + "\n\n")
+		name := ""
+		if e.Decision != nil {
+			name = e.Decision.Name()
+		}
+		fmt.Fprintf(&b, "%s %d/%d  %s\n\n", verb, e.Index, e.Total, name)
+		b.WriteString("Overall " + dimStyle.Render(fmt.Sprintf("%s / %s", engine.HumanSize(e.RunDone), engine.HumanSize(e.RunTotal))) + "\n")
+		b.WriteString(m.bar.ViewAs(ratio(e.RunDone, e.RunTotal)) + "\n\n")
+		if !m.dryRun {
+			b.WriteString("This file " + dimStyle.Render(fmt.Sprintf("%s / %s", engine.HumanSize(e.FileDone), engine.HumanSize(e.FileTotal))) + "\n")
+			b.WriteString(m.fileBar.ViewAs(ratio(e.FileDone, e.FileTotal)) + "\n\n")
+		}
+		b.WriteString(help("esc", "cancel (the file being copied is discarded, nothing else is touched)"))
+
+	case stepDone:
+		r := m.result
+		heading := okStyle.Render("Done.")
+		switch {
+		case r.err != nil:
+			heading = warnStyle.Render("Cancelled.")
+		case m.dryRun:
+			heading = okStyle.Render("Dry run finished. Nothing was copied.")
+		}
+		b.WriteString(heading + "\n\n")
+		s := m.summary
+		verb := "Copied"
+		n := s.Copied
+		if m.dryRun {
+			verb, n = "Would copy", s.Planned
+		}
+		fmt.Fprintf(&b, "%s %d files · skipped %d already in Output\n", verb, n, s.SkippedExists)
+		b.WriteString(summaryLine(s) + "\n")
+		if r.reportErr != nil {
+			b.WriteString(errStyle.Render("Could not write report: "+r.reportErr.Error()) + "\n")
+		} else {
+			b.WriteString(dimStyle.Render("Report: ") + r.htmlPath + "\n" + dimStyle.Render("        ") + r.csvPath + "\n")
+		}
+		b.WriteString("\n" + m.report.View() + "\n")
+		b.WriteString(help("↑↓", "scroll", "enter", "back to preview", "q", "quit"))
+	}
+	return b.String()
+}
+
+func ratio(a, b int64) float64 {
+	if b <= 0 {
+		return 1
+	}
+	return float64(a) / float64(b)
+}
+
+func plannedBytes(p *engine.Plan) int64 {
+	var n int64
+	for _, d := range p.Decisions {
+		if d.Outcome == engine.Planned {
+			n += d.Winner.Size
+		}
+	}
+	return n
+}
+
+// reportText lists what needs attention after a run.
+func (m Model) reportText() string {
+	var b strings.Builder
+	section := func(title string, match func(*engine.Decision) bool) {
+		var rows []string
+		for _, d := range m.plan.Decisions {
+			if match(d) {
+				rows = append(rows, "  "+d.Name()+dimStyle.Render("  "+d.Note))
+			}
+		}
+		if len(rows) == 0 {
+			return
+		}
+		b.WriteString(titleStyle.Render(fmt.Sprintf("%s (%d)", title, len(rows))) + "\n")
+		b.WriteString(strings.Join(rows, "\n") + "\n\n")
+	}
+	section("Errors", func(d *engine.Decision) bool {
+		return d.Status == engine.Error || d.Outcome == engine.Failed || d.Outcome == engine.Cancelled
+	})
+	section("Missing AV1 file", func(d *engine.Decision) bool { return d.Status == engine.MissingNew })
+	section("Missing original", func(d *engine.Decision) bool { return d.Status == engine.MissingOriginal })
+	section("Originals kept", func(d *engine.Decision) bool { return d.Status == engine.KeepOriginal })
+	section("Already in Output (not overwritten)", func(d *engine.Decision) bool { return d.Outcome == engine.SkippedExists })
+	if b.Len() == 0 {
+		return okStyle.Render("Every original had an AV1 file, and every AV1 file was kept.")
+	}
+	return b.String()
+}
+
+// Run starts the terminal UI and blocks until the user quits.
+func Run(cfg Config, opts ...tea.ProgramOption) error {
+	_, err := tea.NewProgram(New(cfg), opts...).Run()
+	return err
+}
+
+// Dirs returns the chosen folders (for tests and callers).
+func (m Model) Dirs() (original, newDir, output string) { return m.dirs[0], m.dirs[1], m.dirs[2] }
+
+// Plan returns the current plan, if any.
+func (m Model) Plan() *engine.Plan { return m.plan }

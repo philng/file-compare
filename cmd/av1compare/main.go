@@ -11,7 +11,17 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/x/term"
+
 	"github.com/philng/file-compare/engine"
+	"github.com/philng/file-compare/internal/settings"
+	"github.com/philng/file-compare/tui"
+)
+
+// Overridable in tests.
+var (
+	interactive = func() bool { return term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd()) }
+	startTUI    = func(cfg tui.Config) error { return tui.Run(cfg) }
 )
 
 var version = "dev"
@@ -21,7 +31,8 @@ type extList []string
 func (e *extList) String() string     { return strings.Join(*e, ",") }
 func (e *extList) Set(v string) error { *e = append(*e, strings.Split(v, ",")...); return nil }
 
-const usage = `Usage: av1compare [options] ORIGINAL NEW OUTPUT
+const usage = `Usage: av1compare                            (opens the terminal UI)
+       av1compare [options] ORIGINAL NEW OUTPUT
 
 Compares the ORIGINAL folder with the NEW (AV1 re-encoded) folder. Files are
 paired by name and subfolder, ignoring extension. The new file is copied to
@@ -67,6 +78,23 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if *showVersion {
 		fmt.Fprintln(stdout, "av1compare", version)
+		return 0
+	}
+	if fs.NArg() == 0 {
+		// No folders given: open the terminal UI.
+		if !interactive() {
+			fs.Usage()
+			return 2
+		}
+		cfg := tui.Config{
+			Options: engine.Options{ThresholdPercent: *threshold, Extensions: exts, AllFiles: *allFiles, CopyMissing: *copyMissing},
+			Store:   settings.DefaultStore(),
+		}
+		fs.Visit(func(f *flag.Flag) { cfg.ThresholdSet = cfg.ThresholdSet || f.Name == "threshold" })
+		if err := startTUI(cfg); err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
 		return 0
 	}
 	if fs.NArg() != 3 {
