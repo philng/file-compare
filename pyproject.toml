@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "av1compare"
+version = "0.1.0"
+description = "Compare original and AV1 re-encoded video folders and keep the better file"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+av1compare = "av1compare.cli:main"
+
+[tool.setuptools]
+packages = ["av1compare"]
