@@ -247,10 +247,21 @@ func checkRoots(original, newDir, output string) error {
 		if err != nil {
 			return filepath.Clean(p)
 		}
-		if r, err := filepath.EvalSymlinks(a); err == nil {
-			return r
+		// Resolve symlinks on the longest part of the path that exists, so a
+		// not-yet-created Output folder compares correctly (e.g. macOS /var
+		// is a link to /private/var).
+		rest := ""
+		for cur := a; ; {
+			if r, err := filepath.EvalSymlinks(cur); err == nil {
+				return filepath.Join(r, rest)
+			}
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				return a
+			}
+			rest = filepath.Join(filepath.Base(cur), rest)
+			cur = parent
 		}
-		return a
 	}
 	o, n, out := abs(original), abs(newDir), abs(output)
 	if strings.EqualFold(o, n) {

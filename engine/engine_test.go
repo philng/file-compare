@@ -375,3 +375,18 @@ func TestHumanSize(t *testing.T) {
 		}
 	}
 }
+
+func TestOutputInsideSourceViaSymlink(t *testing.T) {
+	real := t.TempDir()
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skip("symlinks not available:", err)
+	}
+	o, n := filepath.Join(real, "original"), filepath.Join(real, "new")
+	os.Mkdir(o, 0o755)
+	os.Mkdir(n, 0o755)
+	// Original given by its real path, Output (not yet created) through the link.
+	if _, err := BuildPlan(o, n, filepath.Join(link, "original", "sub"), DefaultOptions()); err == nil {
+		t.Error("output inside original via symlink accepted")
+	}
+}
