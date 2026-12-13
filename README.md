@@ -2,7 +2,7 @@
 
 Compares a folder of **original** videos with a folder of **new** (AV1 re-encoded) videos and copies the better copy of each into a third **output** folder, then writes an HTML and CSV report.
 
-Works on Windows, macOS and Linux, including headless Linux servers. Pure Python 3.9+, no dependencies. A desktop UI built on the same engine is planned.
+Written in Go: one self-contained binary for Windows, macOS and Linux (including headless servers), nothing else to install. A desktop UI built on the same engine is planned.
 
 ## The rules
 
@@ -14,11 +14,11 @@ Works on Windows, macOS and Linux, including headless Linux servers. Pure Python
 
 ## Install
 
-```sh
-pip install git+https://github.com/philng/file-compare
-```
+Download the binary for your platform from the latest CI run's **av1compare-binaries** artifact (Actions tab), or build it yourself with Go 1.22+:
 
-or run it from a checkout with `python -m av1compare ...`.
+```sh
+go install github.com/philng/file-compare/cmd/av1compare@latest
+```
 
 ## Usage
 
@@ -35,12 +35,12 @@ av1compare /media/original /media/av1 /media/output
 | `-n`, `--dry-run` | Preview and write the report without copying |
 | `-t`, `--threshold N` | Keep the original if it is at most N% larger than the new file (default 15) |
 | `--copy-missing` | Also copy originals that have no re-encode, so output is a complete library |
-| `--ext EXT` | Only consider this extension (repeatable) |
+| `--ext EXT` | Only consider this extension (repeatable or comma-separated) |
 | `--all-files` | Consider every file regardless of extension |
 | `--report-dir DIR` | Where to write the reports (default: the output folder) |
 | `-q`, `--quiet` | Only print the summary |
 
-Exit code is `0` on success, `1` if any file had an error, `2` for bad arguments.
+Options can go before or after the folders. Exit code is `0` on success, `1` if any file had an error, `2` for bad arguments.
 
 ## Report
 
@@ -51,21 +51,20 @@ Each run writes `av1compare-report-<timestamp>.html` and `.csv` (or `av1compare-
 
 Percent saved is measured against the original size, for each file and over all matched pairs.
 
-## Using the engine from Python
+## Using the engine from Go
 
-```python
-from av1compare.engine import build_plan, execute, summarize
-from av1compare.report import write_reports
-
-plan = build_plan("original", "new", "output")        # scan and decide
-execute(plan, dry_run=False, progress=lambda i, total, d: print(i, total, d.display_name))
-print(summarize(plan).saved_percent)
-write_reports(plan, "output")
+```go
+plan, err := engine.BuildPlan("original", "new", "output", engine.DefaultOptions()) // scan and decide
+engine.Execute(plan, false, func(done, total int, d *engine.Decision) { fmt.Println(done, total, d.Name()) })
+fmt.Println(engine.Summarize(plan).SavedPercent())
+engine.WriteReports(plan, "output", time.Now())
 ```
 
 ## Development
 
 ```sh
-pip install -e ".[test]"
-pytest
+go test ./...
+go run ./cmd/av1compare --help
 ```
+
+Every pull request runs the tests on Linux, macOS and Windows and builds the binaries.
