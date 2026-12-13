@@ -1,0 +1,162 @@
+// Command av1compare compares an Original folder with a New (AV1 re-encoded)
+// folder and copies the better file for each name into an Output folder.
+// It runs anywhere Go does, including headless Linux servers.
+package main
+
+import (
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/philng/file-compare/engine"
+)
+
+var version = "dev"
+
+type extList []string
+
+func (e *extList) String() string     { return strings.Join(*e, ",") }
+func (e *extList) Set(v string) error { *e = append(*e, strings.Split(v, ",")...); return nil }
+
+const usage = `Usage: av1compare [options] ORIGINAL NEW OUTPUT
+
+Compares the ORIGINAL folder with the NEW (AV1 re-encoded) folder. Files are
+paired by name and subfolder, ignoring extension. The new file is copied to
+OUTPUT, unless the original is no more than %g%% (-threshold) larger than it, in
+which case the original is copied. Nothing is deleted or changed in ORIGINAL
+or NEW, and nothing already in OUTPUT is overwritten. An HTML and CSV report
+is written at the end.
+
+Options:
+`
+
+func line(d *engine.Decision) string {
+	if d.IsPair() {
+		p, _ := d.SavedPercent()
+		return fmt.Sprintf("%-22s %s  [%s -> %s, saved %.1f%%]  %s", d.Status.Label(), d.Name(),
+			engine.HumanSize(d.Original.Size), engine.HumanSize(d.Winner.Size), p,
+			strings.ReplaceAll(string(d.Outcome), "_", " "))
+	}
+	return fmt.Sprintf("%-22s %s  %s", d.Status.Label(), d.Name(), d.Note)
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("av1compare", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		fmt.Fprintf(stderr, usage, engine.DefaultThresholdPercent)
+		fs.PrintDefaults()
+	}
+	var exts extList
+	dryRun := fs.Bool("dry-run", false, "preview the decisions and write the report without copying anything")
+	fs.BoolVar(dryRun, "n", false, "shorthand for -dry-run")
+	threshold := fs.Float64("threshold", engine.DefaultThresholdPercent, "keep the original if it is at most this `percent` larger than the new file")
+	copyMissing := fs.Bool("copy-missing", false, "also copy originals that have no re-encoded file, so OUTPUT is a complete library")
+	fs.Var(&exts, "ext", "only consider this `extension` (repeatable or comma-separated); default: common video types")
+	allFiles := fs.Bool("all-files", false, "consider every file regardless of extension")
+	reportDir := fs.String("report-dir", "", "where to write the HTML/CSV report (default: OUTPUT)")
+	quiet := fs.Bool("quiet", false, "only print the summary")
+	fs.BoolVar(quiet, "q", false, "shorthand for -quiet")
+	showVersion := fs.Bool("version", false, "print the version and exit")
+
+	if err := fs.Parse(reorder(args)); err != nil {
+		return 2
+	}
+	if *showVersion {
+		fmt.Fprintln(stdout, "av1compare", version)
+		return 0
+	}
+	if fs.NArg() != 3 {
+		fs.Usage()
+		return 2
+	}
+	original, newDir, output := fs.Arg(0), fs.Arg(1), fs.Arg(2)
+
+	plan, err := engine.BuildPlan(original, newDir, output, engine.Options{
+		ThresholdPercent: *threshold, Extensions: exts, AllFiles: *allFiles, CopyMissing: *copyMissing,
+	})
+	if err != nil {
+		fmt.Fprintln(stderr, "error:", err)
+		return 2
+	}
+	if *dryRun && !*quiet {
+		fmt.Fprintln(stdout, "DRY RUN: nothing will be copied.")
+		fmt.Fprintln(stdout)
+	}
+	engine.Execute(plan, *dryRun, func(i, total int, d *engine.Decision) {
+		if !*quiet {
+			fmt.Fprintf(stdout, "[%d/%d] %s\n", i, total, line(d))
+		}
+	})
+	if !*quiet {
+		for _, d := range plan.Decisions {
+			if d.Dest == "" {
+				fmt.Fprintln(stdout, line(d))
+			}
+		}
+	}
+
+	s := engine.Summarize(plan)
+	dir := *reportDir
+	if dir == "" {
+		dir = output
+	}
+	htmlPath, csvPath, err := engine.WriteReports(plan, dir, time.Now())
+
+	fmt.Fprintln(stdout)
+	fmt.Fprintf(stdout, "Matched pairs:          %d\n", s.Pairs)
+	fmt.Fprintf(stdout, "  AV1 kept:             %d\n", s.KeptNew)
+	fmt.Fprintf(stdout, "  Originals kept:       %d\n", s.KeptOriginal)
+	fmt.Fprintf(stdout, "Missing from New:       %d\n", s.MissingNew)
+	fmt.Fprintf(stdout, "Missing from Original:  %d\n", s.MissingOriginal)
+	fmt.Fprintf(stdout, "Errors:                 %d\n", s.Errors+s.Failed)
+	if *dryRun {
+		fmt.Fprintf(stdout, "Would copy:             %d", s.Planned)
+	} else {
+		fmt.Fprintf(stdout, "Copied:                 %d", s.Copied)
+	}
+	fmt.Fprintf(stdout, "  (skipped, already in Output: %d)\n", s.SkippedExists)
+	fmt.Fprintf(stdout, "Space saved:            %s of %s (%.1f%%)\n",
+		engine.HumanSize(s.SavedBytes()), engine.HumanSize(s.OriginalBytes), s.SavedPercent())
+	if err != nil {
+		fmt.Fprintln(stderr, "error writing report:", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "Report:                 %s\n                        %s\n", htmlPath, csvPath)
+	if s.Errors > 0 || s.Failed > 0 {
+		return 1
+	}
+	return 0
+}
+
+// reorder moves flags ahead of positional arguments so that options can be
+// given after the folders, e.g. "av1compare a b c --dry-run".
+func reorder(args []string) []string {
+	takesValue := map[string]bool{"threshold": true, "ext": true, "report-dir": true}
+	var flags, pos []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			pos = append(pos, args[i+1:]...)
+			break
+		}
+		if strings.HasPrefix(a, "-") && a != "-" {
+			flags = append(flags, a)
+			name := strings.TrimLeft(a, "-")
+			if takesValue[name] && i+1 < len(args) {
+				i++
+				flags = append(flags, args[i])
+			}
+			continue
+		}
+		pos = append(pos, a)
+	}
+	return append(append(flags, "--"), pos...)
+}
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
