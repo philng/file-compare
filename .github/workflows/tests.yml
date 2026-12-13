@@ -12,6 +12,14 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
+      # mise-action unpacks mise with unzip, which Windows runners only have
+      # in Git for Windows' usr/bin.
+      - name: Put unzip on PATH (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          echo 'C:\Program Files\Git\usr\bin' >> "$GITHUB_PATH"
+          ls '/c/Program Files/Git/usr/bin/unzip.exe'
       # Installs the exact Go and golangci-lint versions pinned in mise.toml.
       - uses: jdx/mise-action@v4
         with:
