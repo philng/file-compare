@@ -12,31 +12,27 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      # Installs the exact Go and golangci-lint versions pinned in mise.toml.
+      - uses: jdx/mise-action@v2
         with:
-          go-version-file: go.mod
-      - name: gofmt
+          cache: true
+      - name: Lint and test
+        run: mise run check
+      - name: Race detector
         if: runner.os == 'Linux'
-        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
-      - run: go vet ./...
-      - run: go test -race ./...
+        # The race detector needs cgo; everything else builds with CGO_ENABLED=0.
+        run: mise exec -- bash -c 'CGO_ENABLED=1 go test -race ./...'
   build:
     needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: jdx/mise-action@v2
         with:
-          go-version-file: go.mod
+          cache: true
       - name: Cross-compile single binaries
-        run: |
-          mkdir dist
-          for target in linux/amd64 linux/arm64 windows/amd64 darwin/amd64 darwin/arm64; do
-            os=${target%/*}; arch=${target#*/}; ext=""; [ "$os" = windows ] && ext=.exe
-            CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=${GITHUB_SHA::7}" \
-              -o dist/av1compare-$os-$arch$ext ./cmd/av1compare
-          done
-          ls -l dist
+        shell: bash
+        run: VERSION=${GITHUB_SHA::7} mise run dist && ls -l dist
       - uses: actions/upload-artifact@v4
         with:
           name: av1compare-binaries

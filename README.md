@@ -2,7 +2,7 @@
 
 Compares a folder of **original** videos with a folder of **new** (AV1 re-encoded) videos and copies the better copy of each into a third **output** folder, then writes an HTML and CSV report.
 
-Written in Go: one self-contained binary for Windows, macOS and Linux (including headless servers), nothing else to install. A desktop UI built on the same engine is planned.
+Written in Go: one self-contained binary for Windows, macOS and Linux (including headless servers over SSH), nothing else to install. Run it with no arguments for a terminal UI, or pass the three folders for a scriptable command line.
 
 ## The rules
 
@@ -14,13 +14,9 @@ Written in Go: one self-contained binary for Windows, macOS and Linux (including
 
 ## Install
 
-Download the binary for your platform from the latest CI run's **av1compare-binaries** artifact (Actions tab), or build it yourself with Go 1.22+:
+Download the binary for your platform from the latest CI run's **av1compare-binaries** artifact (Actions tab), put it on your `PATH`, and run it. Or build it yourself (see Development).
 
-```sh
-go install github.com/philng/file-compare/cmd/av1compare@latest
-```
-
-## Usage
+## Command line
 
 ```sh
 # 1. Preview: shows every decision and writes a dry-run report, copies nothing
@@ -42,6 +38,17 @@ av1compare /media/original /media/av1 /media/output
 
 Options can go before or after the folders. Exit code is `0` on success, `1` if any file had an error, `2` for bad arguments.
 
+## Terminal UI
+
+Run `av1compare` with no arguments:
+
+1. **Pick the folders.** Original, then New, then Output. Type or paste a path, press `tab` to complete it, or browse: `↑`/`↓` highlight a subfolder, `→` opens it, `←` goes up. `enter` chooses, `esc` goes back a step. The folders you used last time are filled in for you.
+2. **Preview.** A table shows every file with its original size, AV1 size, the size kept, percent saved and which copy is kept, plus totals. `+`/`-` change the 15% threshold and `c` toggles copying originals that have no AV1 file; the table updates straight away.
+3. **Run.** `d` does a dry run (report only). `r` asks for confirmation, then copies, with an overall and a per-file progress bar. `esc` cancels safely: the file being copied is discarded and nothing else is touched.
+4. **Results.** A summary, the report paths, and a scrollable list of errors, missing files and originals kept. `enter` returns to the preview, `q` quits.
+
+Folders and options are remembered in `~/.config/av1compare/settings.json` (or the platform's equivalent; set `AV1COMPARE_CONFIG_DIR` to move it). Flags such as `--threshold` and `--copy-missing` also work with the UI.
+
 ## Report
 
 Each run writes `av1compare-report-<timestamp>.html` and `.csv` (or `av1compare-dryrun-...` for a preview) to the output folder. It shows:
@@ -51,20 +58,29 @@ Each run writes `av1compare-report-<timestamp>.html` and `.csv` (or `av1compare-
 
 Percent saved is measured against the original size, for each file and over all matched pairs.
 
-## Using the engine from Go
+## Architecture
+
+- `engine/` does all the work: scanning, the 15% rule, copying, the summary and the HTML/CSV reports. It knows nothing about any UI. `engine.Run` reports progress as plain `engine.Event` values (file started, bytes copied, file finished) and stops cleanly when its `context` is cancelled.
+- `tui/` is the Bubble Tea terminal UI. It only calls the engine's public API, so it can be swapped for another front end (e.g. a desktop UI) without touching the engine.
+- `cmd/av1compare/` picks the UI or the command line.
 
 ```go
 plan, err := engine.BuildPlan("original", "new", "output", engine.DefaultOptions()) // scan and decide
-engine.Execute(plan, false, func(done, total int, d *engine.Decision) { fmt.Println(done, total, d.Name()) })
-fmt.Println(engine.Summarize(plan).SavedPercent())
-engine.WriteReports(plan, "output", time.Now())
+err = engine.Run(ctx, plan, engine.RunOptions{OnEvent: func(e engine.Event) { /* update your UI */ }})
+html, csv, err := engine.WriteReports(plan, "output", time.Now())
 ```
 
 ## Development
 
+The toolchain is pinned in [`mise.toml`](mise.toml), so nothing needs to be installed system-wide, which suits immutable systems like Fedora Atomic. Go's caches are also kept inside the project (`.cache/`).
+
 ```sh
-go test ./...
-go run ./cmd/av1compare --help
+curl https://mise.run | sh      # installs mise into ~/.local/bin (one time)
+mise trust && mise install      # fetches the pinned Go and golangci-lint into mise's own folder
+mise run check                  # format check, vet, lint and tests (what CI runs)
+mise run run                    # open the terminal UI
+mise run build                  # binary for this machine in dist/
+mise run dist                   # binaries for every platform in dist/
 ```
 
-Every pull request runs the tests on Linux, macOS and Windows and builds the binaries.
+Everything is pure Go with `CGO_ENABLED=0`: no C compiler or system libraries are needed. CI installs the same versions from `mise.toml` and runs `mise run check` on Linux, macOS and Windows (plus the race detector on Linux), then builds the binaries. Pull requests are merged once every check passes.

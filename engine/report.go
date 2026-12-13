@@ -56,7 +56,7 @@ func WriteCSV(p *Plan, path string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }() // closed again below to report errors
 	w := csv.NewWriter(f)
 	_ = w.Write(CSVColumns)
 	for _, d := range p.Decisions {
@@ -163,7 +163,7 @@ func RenderHTML(p *Plan, when time.Time) string {
 
 	var problems []*Decision
 	for _, d := range p.Decisions {
-		if d.Status == Error || d.Outcome == Failed {
+		if d.Status == Error || d.Outcome == Failed || d.Outcome == Cancelled {
 			problems = append(problems, d)
 		}
 	}

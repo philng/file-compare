@@ -1,0 +1,303 @@
+package tui
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/exp/teatest/v2"
+
+	"github.com/philng/file-compare/engine"
+	"github.com/philng/file-compare/internal/settings"
+)
+
+func mk(t *testing.T, p string, n int) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, bytes.Repeat([]byte("x"), n), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type fixture struct {
+	o, n, out string
+	store     *settings.Store
+}
+
+func setup(t *testing.T) fixture {
+	base := t.TempDir()
+	f := fixture{
+		o: filepath.Join(base, "original"), n: filepath.Join(base, "new"), out: filepath.Join(base, "output"),
+		store: &settings.Store{Path: filepath.Join(base, "config", "settings.json")},
+	}
+	mk(t, filepath.Join(f.o, "a.mp4"), 1000)
+	mk(t, filepath.Join(f.n, "a.mkv"), 200) // AV1 kept
+	mk(t, filepath.Join(f.o, "b.mkv"), 1000)
+	mk(t, filepath.Join(f.n, "b.mkv"), 950) // original kept
+	mk(t, filepath.Join(f.o, "c.mkv"), 10)  // missing AV1
+	return f
+}
+
+func (f fixture) model() Model {
+	return New(Config{Original: f.o, New: f.n, Output: f.out, Store: f.store, Options: engine.DefaultOptions()})
+}
+
+func key(s string) tea.KeyPressMsg {
+	switch s {
+	case "enter":
+		return tea.KeyPressMsg{Code: tea.KeyEnter}
+	case "esc":
+		return tea.KeyPressMsg{Code: tea.KeyEscape}
+	case "tab":
+		return tea.KeyPressMsg{Code: tea.KeyTab}
+	case "right":
+		return tea.KeyPressMsg{Code: tea.KeyRight}
+	case "left":
+		return tea.KeyPressMsg{Code: tea.KeyLeft}
+	case "up":
+		return tea.KeyPressMsg{Code: tea.KeyUp}
+	case "down":
+		return tea.KeyPressMsg{Code: tea.KeyDown}
+	case "backspace":
+		return tea.KeyPressMsg{Code: tea.KeyBackspace}
+	case "ctrl+c":
+		return tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}
+	}
+	r := []rune(s)[0]
+	return tea.KeyPressMsg{Code: r, Text: s}
+}
+
+// press sends keys and runs the app's own commands synchronously (plan
+// building and run events), feeding their messages back until things
+// settle. Timer commands such as cursor blink are dropped. Quit stops it.
+func press(t *testing.T, m tea.Model, keys ...string) (Model, bool) {
+	t.Helper()
+	quit := false
+	for _, k := range keys {
+		var cmd tea.Cmd
+		m, cmd = m.Update(key(k))
+		queue := []tea.Cmd{cmd}
+		for len(queue) > 0 && !quit {
+			c := queue[0]
+			queue = queue[1:]
+			if c == nil {
+				continue
+			}
+			msg := runCmd(c)
+			switch msg := msg.(type) {
+			case tea.QuitMsg:
+				quit = true
+			case tea.BatchMsg:
+				queue = append(queue, msg...)
+			case planMsg, eventMsg, doneMsg:
+				var next tea.Cmd
+				m, next = m.Update(msg)
+				queue = append(queue, next)
+			}
+		}
+	}
+	return m.(Model), quit
+}
+
+// runCmd runs a command, giving up on slow timer commands.
+func runCmd(c tea.Cmd) tea.Msg {
+	ch := make(chan tea.Msg, 1)
+	go func() { ch <- c() }()
+	select {
+	case msg := <-ch:
+		return msg
+	case <-time.After(2 * time.Second):
+		return nil
+	}
+}
+
+func screen(m Model) string { return m.render() }
+
+func TestFullRunCopiesWinners(t *testing.T) {
+	f := setup(t)
+	m, _ := press(t, f.model(), "enter", "enter", "enter")
+	if m.step != stepPreview || m.Plan() == nil {
+		t.Fatalf("step %d, plan %v, err %v", m.step, m.Plan(), m.planErr)
+	}
+	s := screen(m)
+	for _, want := range []string{"a.mp4", "b.mkv", "c.mkv", "AV1", "original", "missing AV1", "Pairs: 2"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("preview missing %q:\n%s", want, s)
+		}
+	}
+	m, _ = press(t, m, "r")
+	if !strings.Contains(screen(m), "y/n") {
+		t.Fatal("no confirmation shown")
+	}
+	m, _ = press(t, m, "y")
+	if m.step != stepDone {
+		t.Fatalf("step %d", m.step)
+	}
+	if info, err := os.Stat(filepath.Join(f.out, "a.mkv")); err != nil || info.Size() != 200 {
+		t.Error("AV1 file not copied")
+	}
+	if info, err := os.Stat(filepath.Join(f.out, "b.mkv")); err != nil || info.Size() != 1000 {
+		t.Error("original not copied")
+	}
+	if _, err := os.Stat(filepath.Join(f.out, "c.mkv")); err == nil {
+		t.Error("missing-AV1 file copied without copy-missing")
+	}
+	s = screen(m)
+	if !strings.Contains(s, "Done.") || !strings.Contains(s, "Copied 2 files") || !strings.Contains(s, "av1compare-report-") {
+		t.Errorf("done screen:\n%s", s)
+	}
+	if !strings.Contains(m.reportText(), "c.mkv") {
+		t.Error("report view should list the missing file")
+	}
+	// Sources untouched.
+	if info, _ := os.Stat(filepath.Join(f.n, "a.mkv")); info.Size() != 200 {
+		t.Error("source changed")
+	}
+}
+
+func TestConfirmNoDoesNothing(t *testing.T) {
+	f := setup(t)
+	m, _ := press(t, f.model(), "enter", "enter", "enter", "r", "n")
+	if m.step != stepPreview {
+		t.Fatalf("step %d", m.step)
+	}
+	if _, err := os.Stat(f.out); err == nil {
+		t.Error("output created after declining")
+	}
+}
+
+func TestDryRunCopiesNothing(t *testing.T) {
+	f := setup(t)
+	m, _ := press(t, f.model(), "enter", "enter", "enter", "d")
+	if m.step != stepDone || !strings.Contains(screen(m), "Dry run finished") || !strings.Contains(screen(m), "Would copy 2 files") {
+		t.Fatalf("screen:\n%s", screen(m))
+	}
+	entries, _ := os.ReadDir(f.out)
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), "av1compare-dryrun-") {
+			t.Errorf("dry run wrote %s", e.Name())
+		}
+	}
+	// Back to preview rebuilds the plan.
+	m, _ = press(t, m, "enter")
+	if m.step != stepPreview || m.Plan() == nil || m.Plan().DryRun != true {
+		t.Error("did not return to preview")
+	}
+}
+
+func TestThresholdAndCopyMissingKeys(t *testing.T) {
+	f := setup(t)
+	m, _ := press(t, f.model(), "enter", "enter", "enter")
+	if engine.Summarize(m.Plan()).KeptOriginal != 1 {
+		t.Fatal("expected b.mkv to keep the original at 15%")
+	}
+	// b: 1000 vs 950 is 5.3% larger; at 5% the AV1 file wins.
+	for i := 0; i < 10; i++ {
+		m, _ = press(t, m, "-")
+	}
+	if m.opts.ThresholdPercent != 5 || engine.Summarize(m.Plan()).KeptOriginal != 0 {
+		t.Errorf("threshold %g, summary %+v", m.opts.ThresholdPercent, engine.Summarize(m.Plan()))
+	}
+	m, _ = press(t, m, "+", "c")
+	if m.opts.ThresholdPercent != 6 || !m.opts.CopyMissing || m.Plan().Decisions[2].Winner == nil {
+		t.Error("copy missing not applied")
+	}
+	saved, _ := f.store.Load()
+	if saved.ThresholdPercent != 6 || !saved.CopyMissing {
+		t.Errorf("settings not saved: %+v", saved)
+	}
+}
+
+func TestRemembersFolders(t *testing.T) {
+	f := setup(t)
+	press(t, f.model(), "enter", "enter", "enter")
+	m := New(Config{Store: f.store})
+	o, n, out := m.Dirs()
+	if o != f.o || n != f.n || out != f.out {
+		t.Errorf("got %s %s %s", o, n, out)
+	}
+	if got := m.picker.value(); got != f.o {
+		t.Errorf("picker starts at %s", got)
+	}
+}
+
+func TestPickerRejectsMissingFolderAndEscGoesBack(t *testing.T) {
+	f := setup(t)
+	m := New(Config{Original: filepath.Join(f.o, "nope"), Store: f.store})
+	m, _ = press(t, m, "enter")
+	if m.step != stepOriginal || !strings.Contains(screen(m), "Folder not found") {
+		t.Fatalf("screen:\n%s", screen(m))
+	}
+	m.picker.setValue(f.o)
+	m, _ = press(t, m, "enter")
+	if m.step != stepNew {
+		t.Fatal("did not advance")
+	}
+	m, _ = press(t, m, "esc")
+	if m.step != stepOriginal {
+		t.Fatal("esc did not go back")
+	}
+}
+
+func TestOutputMayNotExistButSourceInsideIsAnError(t *testing.T) {
+	f := setup(t)
+	m := New(Config{Original: f.o, New: f.n, Output: filepath.Join(f.o, "inside"), Store: f.store})
+	m, _ = press(t, m, "enter", "enter", "enter")
+	if m.step != stepPreview || m.planErr == nil || !strings.Contains(screen(m), "Error:") {
+		t.Fatalf("expected plan error, screen:\n%s", screen(m))
+	}
+	m, _ = press(t, m, "esc")
+	if m.step != stepOutput {
+		t.Error("esc should return to the output picker")
+	}
+}
+
+func TestQuitKeys(t *testing.T) {
+	f := setup(t)
+	if _, quit := press(t, f.model(), "q"); quit {
+		t.Error("q should type into the picker, not quit")
+	}
+	if _, quit := press(t, f.model(), "ctrl+c"); !quit {
+		t.Error("ctrl+c should quit")
+	}
+	if _, quit := press(t, f.model(), "enter", "enter", "enter", "q"); !quit {
+		t.Error("q should quit from preview")
+	}
+}
+
+func TestWindowResize(t *testing.T) {
+	f := setup(t)
+	m, _ := press(t, f.model(), "enter", "enter", "enter")
+	mm, _ := m.Update(tea.WindowSizeMsg{Width: 60, Height: 15})
+	if s := mm.(Model).render(); !strings.Contains(s, "a.mp4") {
+		t.Errorf("small window lost rows:\n%s", s)
+	}
+}
+
+// End to end through a real Bubble Tea program.
+func TestProgramEndToEnd(t *testing.T) {
+	f := setup(t)
+	tm := teatest.NewTestModel(t, f.model(), teatest.WithInitialTermSize(120, 40))
+	teatest.WaitFor(t, tm.Output(), func(b []byte) bool { return bytes.Contains(b, []byte("Step 1 of 3")) },
+		teatest.WithDuration(5*time.Second))
+	for i := 0; i < 3; i++ {
+		tm.Send(key("enter"))
+	}
+	teatest.WaitFor(t, tm.Output(), func(b []byte) bool { return bytes.Contains(b, []byte("dry run")) },
+		teatest.WithDuration(5*time.Second))
+	tm.Send(key("r"))
+	tm.Send(key("y"))
+	teatest.WaitFor(t, tm.Output(), func(b []byte) bool { return bytes.Contains(b, []byte("Done.")) },
+		teatest.WithDuration(10*time.Second))
+	tm.Send(key("q"))
+	final := tm.FinalModel(t, teatest.WithFinalTimeout(5*time.Second)).(Model)
+	if s := engine.Summarize(final.Plan()); s.Copied != 2 {
+		t.Errorf("copied %d", s.Copied)
+	}
+}

@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/philng/file-compare/tui"
 )
 
 func mk(t *testing.T, p string, n int) {
@@ -88,5 +90,31 @@ func TestFlagsAfterFolders(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(out, "doc.bin")); err != nil {
 		t.Error("new file should win with 1% threshold")
+	}
+}
+
+func TestNoArgsOpensTUIOnlyInTerminal(t *testing.T) {
+	origInteractive, origStart := interactive, startTUI
+	defer func() { interactive, startTUI = origInteractive, origStart }()
+	var got *tui.Config
+	startTUI = func(cfg tui.Config) error { got = &cfg; return nil }
+	var buf bytes.Buffer
+
+	interactive = func() bool { return false }
+	if code := run(nil, &buf, &buf); code != 2 || got != nil {
+		t.Errorf("non-terminal: exit %d, tui started %v", code, got != nil)
+	}
+
+	interactive = func() bool { return true }
+	if code := run([]string{"--threshold", "0", "--copy-missing"}, &buf, &buf); code != 0 || got == nil {
+		t.Fatalf("exit %d", code)
+	}
+	if !got.ThresholdSet || got.Options.ThresholdPercent != 0 || !got.Options.CopyMissing {
+		t.Errorf("config %+v", got)
+	}
+	got = nil
+	run(nil, &buf, &buf)
+	if got == nil || got.ThresholdSet {
+		t.Error("threshold should not count as set when not given")
 	}
 }

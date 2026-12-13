@@ -8,6 +8,7 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -18,7 +19,7 @@ import (
 	"strings"
 )
 
-// DefaultThresholdPercent: keep the original when it is at most this much
+// DefaultThresholdPercent is the default rule: keep the original when it is at most this much
 // larger than the new file.
 const DefaultThresholdPercent = 15.0
 
@@ -62,6 +63,7 @@ const (
 	SkippedExists Outcome = "skipped_exists"
 	NotCopied     Outcome = "not_copied"
 	Failed        Outcome = "failed"
+	Cancelled     Outcome = "cancelled"
 )
 
 // FileEntry is one scanned file.
@@ -394,39 +396,122 @@ func BuildPlan(original, newDir, output string, opts Options) (*Plan, error) {
 // ProgressFunc is called after each file is handled. done counts from 1.
 type ProgressFunc func(done, total int, d *Decision)
 
+// EventKind says what an Event reports.
+type EventKind int
+
+const (
+	// FileStarted is sent before a file is handled.
+	FileStarted EventKind = iota
+	// BytesCopied is sent while a file is being copied.
+	BytesCopied
+	// FileFinished is sent once a file is handled; Decision.Outcome is final.
+	FileFinished
+)
+
+// Event reports progress during Run. It carries no UI types, so any front
+// end (CLI, terminal UI, desktop UI) can consume it.
+type Event struct {
+	Kind     EventKind
+	Index    int // 1-based position among the files to copy
+	Total    int // number of files to copy
+	Decision *Decision
+	// Bytes for the current file, and for the whole run.
+	FileDone, FileTotal int64
+	RunDone, RunTotal   int64
+}
+
+// RunOptions control Run.
+type RunOptions struct {
+	DryRun bool
+	// OnEvent, if set, receives progress events. It is called from the
+	// goroutine running Run.
+	OnEvent func(Event)
+}
+
 // Execute copies each winner into the Output folder. With dryRun nothing is
 // written. Files already in Output are skipped, never overwritten, so a run
 // can be safely repeated or resumed.
 func Execute(plan *Plan, dryRun bool, progress ProgressFunc) {
-	plan.DryRun = dryRun
+	_ = Run(context.Background(), plan, RunOptions{DryRun: dryRun, OnEvent: func(e Event) {
+		if progress != nil && e.Kind == FileFinished {
+			progress(e.Index, e.Total, e.Decision)
+		}
+	}})
+}
+
+// Run is Execute with cancellation and byte-level progress events. When ctx
+// is cancelled the file being copied is abandoned (its partial temp file is
+// removed), the remaining files are marked Cancelled, and ctx.Err() is
+// returned.
+func Run(ctx context.Context, plan *Plan, opts RunOptions) error {
+	plan.DryRun = opts.DryRun
+	emit := func(e Event) {
+		if opts.OnEvent != nil {
+			opts.OnEvent(e)
+		}
+	}
 	var todo []*Decision
+	var runTotal int64
 	for _, d := range plan.Decisions {
 		if d.Dest != "" {
 			todo = append(todo, d)
+			runTotal += d.Winner.Size
 		}
 	}
+	var runDone int64
 	for i, d := range todo {
+		ev := Event{Index: i + 1, Total: len(todo), Decision: d, FileTotal: d.Winner.Size, RunTotal: runTotal}
+		if err := ctx.Err(); err != nil {
+			for _, rest := range todo[i:] {
+				rest.Outcome = Cancelled
+				rest.addNote("Run cancelled before this file")
+			}
+			return err
+		}
+		ev.Kind, ev.RunDone = FileStarted, runDone
+		emit(ev)
 		if _, err := os.Lstat(d.Dest); err == nil {
 			d.Outcome = SkippedExists
 			d.addNote("Output file already exists, not overwritten")
-		} else if dryRun {
+		} else if opts.DryRun {
 			d.Outcome = Planned
-		} else if err := copyFile(d.Winner.Path, d.Dest); err != nil {
-			d.Outcome = Failed
-			d.addNote("Copy failed: " + err.Error())
 		} else {
-			d.Outcome = Copied
+			base := runDone
+			err := copyFile(ctx, d.Winner.Path, d.Dest, func(n int64) {
+				ev.Kind, ev.FileDone, ev.RunDone = BytesCopied, n, base+n
+				emit(ev)
+			})
+			switch {
+			case err == nil:
+				d.Outcome = Copied
+			case ctx.Err() != nil:
+				d.Outcome = Cancelled
+				d.addNote("Copy cancelled; partial file removed")
+			default:
+				d.Outcome = Failed
+				d.addNote("Copy failed: " + err.Error())
+			}
 		}
-		if progress != nil {
-			progress(i+1, len(todo), d)
+		runDone += d.Winner.Size
+		ev.Kind, ev.FileDone, ev.RunDone = FileFinished, d.Winner.Size, runDone
+		emit(ev)
+		if d.Outcome == Cancelled {
+			for _, rest := range todo[i+1:] {
+				rest.Outcome = Cancelled
+				rest.addNote("Run cancelled before this file")
+			}
+			return ctx.Err()
 		}
 	}
+	return nil
 }
+
+const copyChunk = 4 << 20
 
 // copyFile copies through a temporary name so an interrupted copy never
 // leaves a half-written file under the final name. It keeps the source's
-// modification time.
-func copyFile(src, dest string) (err error) {
+// modification time and checks ctx between chunks.
+func copyFile(ctx context.Context, src, dest string, progress func(int64)) (err error) {
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return err
 	}
@@ -434,7 +519,7 @@ func copyFile(src, dest string) (err error) {
 	if err != nil {
 		return err
 	}
-	defer in.Close()
+	defer func() { _ = in.Close() }()
 	info, err := in.Stat()
 	if err != nil {
 		return err
@@ -446,12 +531,33 @@ func copyFile(src, dest string) (err error) {
 	}
 	defer func() {
 		if err != nil {
-			out.Close()
-			os.Remove(tmp) // only ever our own partial temp file
+			_ = out.Close()
+			_ = os.Remove(tmp) // only ever our own partial temp file
 		}
 	}()
-	if _, err = io.Copy(out, in); err != nil {
-		return err
+	buf := make([]byte, copyChunk)
+	var done int64
+	for {
+		if err = ctx.Err(); err != nil {
+			return err
+		}
+		n, rerr := in.Read(buf)
+		if n > 0 {
+			if _, err = out.Write(buf[:n]); err != nil {
+				return err
+			}
+			done += int64(n)
+			if progress != nil {
+				progress(done)
+			}
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			err = rerr
+			return err
+		}
 	}
 	if err = out.Sync(); err != nil {
 		return err
@@ -473,7 +579,7 @@ func copyFile(src, dest string) (err error) {
 // Summary totals a plan.
 type Summary struct {
 	Pairs, KeptNew, KeptOriginal, MissingNew, MissingOriginal, Errors int
-	Copied, Planned, SkippedExists, Failed                            int
+	Copied, Planned, SkippedExists, Failed, Cancelled                 int
 	OriginalBytes, KeptBytes, NewBytes                                int64 // matched pairs only
 }
 
@@ -513,6 +619,8 @@ func Summarize(p *Plan) Summary {
 			s.SkippedExists++
 		case Failed:
 			s.Failed++
+		case Cancelled:
+			s.Cancelled++
 		}
 		if d.IsPair() {
 			s.Pairs++
