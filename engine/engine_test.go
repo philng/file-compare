@@ -360,9 +360,9 @@ func TestSummaryAndReports(t *testing.T) {
 }
 
 func TestHTMLEscapesNames(t *testing.T) {
-	o, n, out := dirs(t)
-	makeFile(t, filepath.Join(o, "a&<b>.mkv"), 1000)
-	p := plan(t, o, n, out, DefaultOptions())
+	// Built in memory: '<' and '>' are not allowed in Windows filenames.
+	e := &FileEntry{Path: "a&<b>.mkv", Rel: "a&<b>.mkv", Size: 10}
+	p := &Plan{Decisions: []*Decision{{Key: "a&<b>", Original: e, Status: MissingNew, Outcome: NotCopied}}}
 	if h := RenderHTML(p, time.Now()); strings.Contains(h, "a&<b>") || !strings.Contains(h, "a&amp;&lt;b&gt;") {
 		t.Error("filename not escaped")
 	}
