@@ -47,6 +47,7 @@ func (e *extList) Set(v string) error { *e = append(*e, strings.Split(v, ",")...
 
 const usage = `Usage: filecompare                            (opens the terminal UI)
        filecompare [options] ORIGINAL NEW OUTPUT
+       filecompare encode [options] ORIGINAL NEW [OUTPUT]   (see filecompare encode -h)
 
 Compares the ORIGINAL folder with the NEW (AV1 re-encoded) folder. Files are
 paired by name and subfolder, ignoring extension. The new file is moved to
@@ -69,6 +70,9 @@ func line(d *engine.Decision) string {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "encode" {
+		return runEncode(args[1:], stdout, stderr)
+	}
 	fs := flag.NewFlagSet("filecompare", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {

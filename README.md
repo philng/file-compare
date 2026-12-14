@@ -91,6 +91,46 @@ filecompare [options] ORIGINAL NEW OUTPUT
 
 Options can go before or after the folders. The exit code is `0` when everything is fine, `1` if any file had an error, and `2` for bad arguments.
 
+### Encoding to AV1
+
+`filecompare encode` makes the New folder for you: it encodes every video in Original to AV1 with ffmpeg (SVT-AV1, 10-bit, MKV) and writes it to New under the same name and subfolder. Then compare as usual.
+
+```sh
+filecompare encode ~/Videos/original ~/Videos/av1 ~/Videos/keep -n   # list what would be encoded
+filecompare encode ~/Videos/original ~/Videos/av1 ~/Videos/keep      # encode (Output is optional)
+filecompare ~/Videos/original ~/Videos/av1 ~/Videos/keep             # then compare
+```
+
+**Quality is picked per file (target-quality search).** A few 20-second samples from across the file are encoded and scored against the original with [VMAF](https://github.com/Netflix/vmaf), a 0–100 measure of how close it looks. The tool finds the highest CRF (smallest file) that still reaches the target score, then encodes the whole file at that CRF. Grainy films get more bits, clean animation fewer. If AV1 would still be over 85% of the original's size, the file is skipped as not worth hours of encoding. To turn the search off, give a fixed CRF: `--crf 30` (or `--target-vmaf 0`).
+
+**Two presets:**
+
+| `--preset` | Speed | VMAF target | Film grain | Use it for |
+| --- | --- | --- | --- | --- |
+| `quality` (default) | 6 | 95 | 8 | faster runs with an extra quality margin |
+| `compact` | 4 (about 2× slower) | 94 | auto: 10–15 on grainy sources, off otherwise | smaller files, e.g. overnight batches |
+
+Any option overrides the preset, e.g. `--preset compact --speed 5`. Audio, subtitles, chapters and HDR colour information are kept, and keyframes are placed every 10 seconds.
+
+| Option | Meaning |
+| --- | --- |
+| `--preset NAME` | `quality` or `compact` |
+| `--target-vmaf N` | VMAF score to reach (0 = off) |
+| `--crf N` | fixed CRF for every file, turns the search off |
+| `--speed N` | SVT-AV1 preset 0–13, lower is slower and smaller |
+| `--film-grain N\|auto` | film-grain synthesis level 0–50, or auto |
+| `--min-crf`, `--max-crf` | range the search may choose from (10–55) |
+| `--samples N`, `--sample-seconds S` | how much is test-encoded per file (4 × 20 s) |
+| `--max-size P` | skip files predicted to stay over P% of the original (85, 0 = never) |
+| `--ffmpeg`, `--ffprobe` | which programs to run |
+| `-n`, `--dry-run`, `-q`, `--ext`, `--all-files` | as for comparing |
+
+It's safe to stop and restart. Each file is written under a hidden temporary name and only gets its real name when finished, `Ctrl+C` removes the half-written file, and a rerun skips everything already in New (or in Output, if you pass it).
+
+**It needs ffmpeg with SVT-AV1 and VMAF.** Many distribution builds lack VMAF. The easiest way to get a suitable one on Linux or Windows is the static build the project itself uses: copy the `[tools."github:BtbN/FFmpeg-Builds"]` section of this repo's [`mise.toml`](mise.toml) into your global `~/.config/mise/config.toml` (under its `[tools]`), then run `mise install`. That puts a static `ffmpeg` and `ffprobe` on your `PATH` without touching the system.
+
+On macOS, `brew install ffmpeg` includes both.
+
 ### How files are matched
 
 - Files pair up by **name and subfolder, ignoring the extension**, so `Original/Show/S01/ep1.mp4` pairs with `New/Show/S01/ep1.mkv`. The subfolders are recreated in Output.

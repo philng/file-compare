@@ -1,11 +1,29 @@
 # Project-local toolchain. Run `mise install` once, then use the tasks below.
 # CI installs exactly these versions too, so local and CI builds match.
 # Everything is pure Go (CGO_ENABLED=0): no system C libraries are needed.
+# ffmpeg is only run by `filecompare encode`; it is never linked in.
 
 [tools]
 go = "1.27.5"
 golangci-lint = "2.16.0"
 goreleaser = "2.20.6"
+
+# Static ffmpeg/ffprobe with SVT-AV1 and libvmaf, used by `filecompare encode`
+# and its tests. BtbN publishes no macOS builds, so on macOS install ffmpeg
+# yourself (its tests skip when ffmpeg is missing). This is the last build of
+# November 2026, which BtbN keeps for two years; daily builds are deleted
+# after 14 days, so only pin a month-end tag.
+[tools."github:BtbN/FFmpeg-Builds"]
+version = "autobuild-2026-11-30-12-45"
+version_prefix = ""
+os = ["linux", "windows"]
+strip_components = 1
+bin_path = "bin"
+
+[tools."github:BtbN/FFmpeg-Builds".platforms]
+linux-x64 = { asset_pattern = "ffmpeg-n8.1*-linux64-gpl-8.1.tar.xz" }
+linux-arm64 = { asset_pattern = "ffmpeg-n8.1*-linuxarm64-gpl-8.1.tar.xz" }
+windows-x64 = { asset_pattern = "ffmpeg-n8.1*-win64-gpl-8.1.zip" }
 
 [env]
 CGO_ENABLED = "0"

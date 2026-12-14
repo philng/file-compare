@@ -1,0 +1,126 @@
+package engine
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// These tests run the real ffmpeg on a few seconds of generated video. They
+// are skipped when ffmpeg (with SVT-AV1, and libvmaf for the search) is not
+// installed, unless FILECOMPARE_REQUIRE_FFMPEG=1, which Linux CI sets so
+// that they can't be skipped silently there. `mise install` provides a
+// suitable ffmpeg.
+
+func realFFmpeg(t *testing.T, needVMAF bool) EncodeOptions {
+	t.Helper()
+	opts := DefaultEncodeOptions()
+	if !needVMAF {
+		opts.TargetVMAF = 0
+	}
+	if err := CheckTools(context.Background(), opts); err != nil {
+		if os.Getenv("FILECOMPARE_REQUIRE_FFMPEG") == "1" {
+			t.Fatalf("FILECOMPARE_REQUIRE_FFMPEG=1 but: %v", err)
+		}
+		t.Skipf("real ffmpeg not usable: %v", err)
+	}
+	return opts
+}
+
+// makeVideo writes a short MPEG-4 clip with audio, using encoders built into
+// every ffmpeg.
+func makeVideo(t *testing.T, path string, seconds string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+		"-f", "lavfi", "-i", "testsrc2=size=320x240:rate=24:duration="+seconds,
+		"-f", "lavfi", "-i", "sine=frequency=440:duration="+seconds,
+		"-c:v", "mpeg4", "-q:v", "3", "-c:a", "aac", "-shortest", path)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("making test video: %v\n%s", err, out)
+	}
+}
+
+func checkAV1(t *testing.T, path string) *MediaInfo {
+	t.Helper()
+	info, err := Probe(context.Background(), "ffprobe", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Codec != "av1" || info.Width != 320 || info.PixFmt != "yuv420p10le" {
+		t.Errorf("output: %+v", info)
+	}
+	return info
+}
+
+func TestRealFFmpegFixedCRF(t *testing.T) {
+	opts := realFFmpeg(t, false)
+	opts.Preset, opts.CRF = 12, 35 // fastest
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeVideo(t, filepath.Join(o, "clip.mp4"), "3")
+	plan, err := BuildEncodePlan(o, n, "", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	progress := 0
+	err = RunEncode(context.Background(), plan, EncodeRunOptions{OnEvent: func(e EncodeEvent) {
+		if e.Kind == EncodeProgress {
+			progress++
+		}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := plan.Jobs[0]
+	if j.Status != EncodeDone {
+		t.Fatalf("%s: %s", j.Status, j.Note)
+	}
+	if progress == 0 {
+		t.Error("no progress events")
+	}
+	checkAV1(t, filepath.Join(n, "clip.mkv"))
+	out, err := exec.Command("ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", filepath.Join(n, "clip.mkv")).Output()
+	if err != nil || !strings.Contains(string(out), "audio") {
+		t.Errorf("audio not copied: %q %v", out, err)
+	}
+}
+
+func TestRealFFmpegTargetQuality(t *testing.T) {
+	opts := realFFmpeg(t, true)
+	opts.Preset = 12
+	opts.TargetVMAF = 90
+	opts.MaxEncodedPercent = 0
+	opts.FilmGrain = FilmGrainAuto
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeVideo(t, filepath.Join(o, "clip.mp4"), "3")
+	plan, err := BuildEncodePlan(o, n, "", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps := 0
+	err = RunEncode(context.Background(), plan, EncodeRunOptions{OnEvent: func(e EncodeEvent) {
+		if e.Kind == EncodeSearchStep {
+			steps++
+			t.Logf("CRF %d: VMAF %.2f, %.0f%%", e.CRF, e.VMAF, e.Percent)
+		}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := plan.Jobs[0]
+	if j.Status != EncodeDone {
+		t.Fatalf("%s: %s", j.Status, j.Note)
+	}
+	if steps < 2 || j.VMAF < 90 || j.CRF < opts.MinCRF || j.CRF > opts.MaxCRF {
+		t.Errorf("steps %d, job %+v", steps, j)
+	}
+	t.Logf("chose CRF %d (VMAF %.2f, grain %d)", j.CRF, j.VMAF, j.FilmGrain)
+	checkAV1(t, filepath.Join(n, "clip.mkv"))
+}

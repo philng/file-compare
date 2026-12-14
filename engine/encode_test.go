@@ -1,0 +1,502 @@
+package engine
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/philng/file-compare/internal/fakeff"
+)
+
+// The test binary doubles as a fake ffmpeg/ffprobe (see internal/fakeff).
+func TestMain(m *testing.M) {
+	if fakeff.Enabled() {
+		os.Exit(fakeff.Main(os.Args[1:], os.Stdout, os.Stderr))
+	}
+	os.Exit(m.Run())
+}
+
+// fakeOptions points the encoder at the fake and returns the log of the
+// command lines it receives.
+func fakeOptions(t *testing.T, o EncodeOptions) (EncodeOptions, func() [][]string) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(t.TempDir(), "ff.log")
+	t.Setenv(fakeff.EnvEnable, "1")
+	t.Setenv(fakeff.EnvLog, log)
+	o.FFmpeg, o.FFprobe = exe, exe
+	return o, func() [][]string {
+		b, _ := os.ReadFile(log)
+		var out [][]string
+		for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+			if l != "" {
+				out = append(out, strings.Split(l, "\x1f"))
+			}
+		}
+		return out
+	}
+}
+
+func argValue(args []string, flag string) string {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == flag {
+			return args[i+1]
+		}
+	}
+	return ""
+}
+
+func fullEncodes(cmds [][]string) [][]string {
+	var out [][]string
+	for _, c := range cmds {
+		if argValue(c, "-progress") != "" {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func fixedCRF(crf int) EncodeOptions {
+	o := DefaultEncodeOptions()
+	o.TargetVMAF, o.CRF = 0, crf
+	return o
+}
+
+func TestPresets(t *testing.T) {
+	q, err := EncodeOptionsFor(PresetQuality)
+	if err != nil || q.Preset != 6 || q.TargetVMAF != 95 || q.FilmGrain != 8 || q.KeyframeSeconds != 10 {
+		t.Errorf("quality = %+v, %v", q, err)
+	}
+	c, err := EncodeOptionsFor(PresetCompact)
+	if err != nil || c.Preset != 4 || c.TargetVMAF != 94 || c.FilmGrain != FilmGrainAuto {
+		t.Errorf("compact = %+v, %v", c, err)
+	}
+	if _, err := EncodeOptionsFor("tiny"); err == nil {
+		t.Error("unknown preset accepted")
+	}
+	if d := DefaultEncodeOptions(); d.Preset != q.Preset || d.TargetVMAF != q.TargetVMAF || d.FilmGrain != q.FilmGrain {
+		t.Error("default is not the quality preset")
+	}
+}
+
+func TestEncodeOptionsValidated(t *testing.T) {
+	base := t.TempDir()
+	o := filepath.Join(base, "o")
+	makeFile(t, filepath.Join(o, "a.mkv"), 10)
+	bad := []func(*EncodeOptions){
+		func(e *EncodeOptions) { e.Preset = 14 },
+		func(e *EncodeOptions) { e.CRF = 0 },
+		func(e *EncodeOptions) { e.TargetVMAF = 101 },
+		func(e *EncodeOptions) { e.MinCRF, e.MaxCRF = 40, 20 },
+		func(e *EncodeOptions) { e.FilmGrain = 51 },
+		func(e *EncodeOptions) { e.Samples = 0 },
+	}
+	for i, f := range bad {
+		opts := DefaultEncodeOptions()
+		f(&opts)
+		if _, err := BuildEncodePlan(o, filepath.Join(base, "n"), "", opts); err == nil {
+			t.Errorf("case %d accepted", i)
+		}
+	}
+}
+
+func TestEncodePlanSkipsWhatIsDone(t *testing.T) {
+	base := t.TempDir()
+	o, n, out := filepath.Join(base, "o"), filepath.Join(base, "n"), filepath.Join(base, "out")
+	makeFile(t, filepath.Join(o, "todo.mp4"), 10)
+	makeFile(t, filepath.Join(o, "sub", "Deep.avi"), 10)
+	makeFile(t, filepath.Join(o, "encoded.mkv"), 10)
+	makeFile(t, filepath.Join(n, "ENCODED.mkv"), 5) // name match ignores case and extension
+	makeFile(t, filepath.Join(o, "moved.mkv"), 10)
+	makeFile(t, filepath.Join(out, "moved.mkv"), 5) // compared and moved earlier
+	makeFile(t, filepath.Join(o, "twin.mkv"), 10)
+	makeFile(t, filepath.Join(o, "twin.mp4"), 10)
+	makeFile(t, filepath.Join(o, "notes.txt"), 10)
+	makeFile(t, filepath.Join(n, ".todo.mkv.filecompare-partial"), 3) // interrupted run
+
+	plan, err := BuildEncodePlan(o, n, out, DefaultEncodeOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]*EncodeJob{}
+	for _, j := range plan.Jobs {
+		got[j.Name()] = j
+	}
+	if len(plan.Jobs) != 5 {
+		t.Fatalf("jobs: %d", len(plan.Jobs))
+	}
+	if j := got["todo.mp4"]; j.Status != EncodeQueued || j.Dest != filepath.Join(n, "todo.mkv") {
+		t.Errorf("todo: %+v", j)
+	}
+	if j := got["sub/Deep.avi"]; j.Status != EncodeQueued || j.Dest != filepath.Join(n, "sub", "Deep.mkv") {
+		t.Errorf("deep: %+v", j)
+	}
+	if j := got["encoded.mkv"]; j.Status != EncodeSkipped || !strings.Contains(j.Note, "New") {
+		t.Errorf("encoded: %+v", j)
+	}
+	if j := got["moved.mkv"]; j.Status != EncodeSkipped || !strings.Contains(j.Note, "Output") {
+		t.Errorf("moved: %+v", j)
+	}
+	if j := got["twin.mkv"]; j == nil || j.Status != EncodeSkipped || !strings.Contains(j.Note, "Ambiguous") {
+		t.Errorf("twin: %+v", j)
+	}
+	if len(plan.Queued()) != 2 {
+		t.Errorf("queued: %d", len(plan.Queued()))
+	}
+}
+
+func TestEncodePlanFolderChecks(t *testing.T) {
+	base := t.TempDir()
+	o := filepath.Join(base, "o")
+	makeFile(t, filepath.Join(o, "a.mkv"), 10)
+	if _, err := BuildEncodePlan(filepath.Join(base, "missing"), filepath.Join(base, "n"), "", DefaultEncodeOptions()); err == nil {
+		t.Error("missing Original accepted")
+	}
+	for _, n := range []string{o, filepath.Join(o, "av1"), base} {
+		if _, err := BuildEncodePlan(o, n, "", DefaultEncodeOptions()); err == nil {
+			t.Errorf("New %s accepted", n)
+		}
+	}
+}
+
+func TestFixedCRFEncode(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeFile(t, filepath.Join(o, "movie.mp4"), 1000)
+	makeFile(t, filepath.Join(o, "show", "ep1.mkv"), 1000)
+	opts, cmds := fakeOptions(t, fixedCRF(30))
+	t.Setenv(fakeff.EnvSubCodec, "mov_text")
+	plan, err := BuildEncodePlan(o, n, "", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var progress, finished int
+	err = RunEncode(context.Background(), plan, EncodeRunOptions{OnEvent: func(e EncodeEvent) {
+		switch e.Kind {
+		case EncodeProgress:
+			progress++
+			if e.Percent < 0 || e.Percent > 100 || e.Speed != "2.5x" {
+				t.Errorf("progress event %+v", e)
+			}
+		case EncodeJobFinished:
+			finished++
+		case EncodeSearchStep:
+			t.Error("fixed CRF must not search")
+		}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if finished != 2 || progress == 0 {
+		t.Errorf("finished %d, progress %d", finished, progress)
+	}
+	for _, j := range plan.Jobs {
+		if j.Status != EncodeDone || j.CRF != 30 || j.OutputSize != 600 {
+			t.Errorf("%s: %+v", j.Name(), j)
+		}
+		if info, err := os.Stat(j.Dest); err != nil || info.Size() != 600 {
+			t.Errorf("%s not written", j.Dest)
+		}
+		if _, err := os.Stat(partialPath(j.Dest)); err == nil {
+			t.Error("partial file left behind")
+		}
+	}
+	full := fullEncodes(cmds())
+	if len(full) != 2 {
+		t.Fatalf("full encodes: %d", len(full))
+	}
+	a := strings.Join(full[0], " ")
+	for _, want := range []string{
+		"-c:v libsvtav1", "-preset 6", "-crf 30", "-pix_fmt yuv420p10le",
+		"-g 240", // 23.976 fps × 10 s
+		"-svtav1-params tune=0:film-grain=8",
+		"-map 0:v:1", // the main video, not the cover art
+		"-map 0:a?", "-map 0:s?", "-c:a copy", "-c:s copy", "-c:s:0 srt", "-map_chapters 0",
+		"-color_primaries bt709", "-f matroska",
+	} {
+		if !strings.Contains(a, want) {
+			t.Errorf("missing %q in %s", want, a)
+		}
+	}
+	if last := full[0][len(full[0])-1]; !strings.Contains(filepath.Base(last), "filecompare-partial") {
+		t.Errorf("not written to a temp name: %s", last)
+	}
+
+	// A second run has nothing left to do.
+	plan2, err := BuildEncodePlan(o, n, "", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan2.Queued()) != 0 {
+		t.Errorf("rerun would encode %d files again", len(plan2.Queued()))
+	}
+}
+
+func TestHDRColourKept(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeFile(t, filepath.Join(o, "hdr.mkv"), 100)
+	opts, cmds := fakeOptions(t, fixedCRF(28))
+	t.Setenv(fakeff.EnvTransfer, "smpte2084")
+	plan, _ := BuildEncodePlan(o, n, "", opts)
+	if err := RunEncode(context.Background(), plan, EncodeRunOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if !plan.Jobs[0].Info.HDR() {
+		t.Error("HDR not detected")
+	}
+	if a := strings.Join(fullEncodes(cmds())[0], " "); !strings.Contains(a, "-color_trc smpte2084") {
+		t.Errorf("transfer not kept: %s", a)
+	}
+}
+
+func TestAlreadyAV1Skipped(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeFile(t, filepath.Join(o, "a.mkv"), 100)
+	opts, _ := fakeOptions(t, fixedCRF(30))
+	t.Setenv(fakeff.EnvCodec, "av1")
+	plan, _ := BuildEncodePlan(o, n, "", opts)
+	if err := RunEncode(context.Background(), plan, EncodeRunOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if j := plan.Jobs[0]; j.Status != EncodeSkipped || !strings.Contains(j.Note, "AV1") {
+		t.Errorf("%+v", j)
+	}
+}
+
+func TestTargetQualitySearch(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeFile(t, filepath.Join(o, "a.mkv"), 100000)
+	opts, cmds := fakeOptions(t, DefaultEncodeOptions())
+	// Fake VMAF = 110 - 0.5 × CRF, so VMAF 95 is reached up to CRF 30.
+	plan, _ := BuildEncodePlan(o, n, "", opts)
+	var steps []EncodeEvent
+	err := RunEncode(context.Background(), plan, EncodeRunOptions{OnEvent: func(e EncodeEvent) {
+		if e.Kind == EncodeSearchStep {
+			steps = append(steps, e)
+		}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := plan.Jobs[0]
+	if j.Status != EncodeDone || j.CRF != 30 || j.VMAF != 95 {
+		t.Fatalf("%+v", j)
+	}
+	if len(steps) == 0 || len(steps) > 7 {
+		t.Errorf("search took %d steps", len(steps))
+	}
+	if steps[0].CRF != 30 {
+		t.Errorf("search should start at the configured CRF, started at %d", steps[0].CRF)
+	}
+	if p := j.PredictedPercent; p < 59 || p > 61 {
+		t.Errorf("predicted %v%%", p)
+	}
+	samples := 0
+	for _, c := range cmds() {
+		if argValue(c, "-c:v") == "copy" {
+			samples++
+			if argValue(c, "-t") != "20.000" {
+				t.Errorf("sample length: %v", c)
+			}
+		}
+	}
+	if samples != 4 {
+		t.Errorf("samples: %d", samples)
+	}
+
+	// A harder target needs a lower CRF.
+	t.Setenv(fakeff.EnvVMAFSlope, "1") // VMAF = 110 - CRF
+	o2, n2 := filepath.Join(base, "o2"), filepath.Join(base, "n2")
+	makeFile(t, filepath.Join(o2, "b.mkv"), 100000)
+	opts.TargetVMAF = 93
+	opts.MaxEncodedPercent = 0
+	plan, _ = BuildEncodePlan(o2, n2, "", opts)
+	if err := RunEncode(context.Background(), plan, EncodeRunOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if j := plan.Jobs[0]; j.Status != EncodeDone || j.CRF != 17 {
+		t.Errorf("%+v", j)
+	}
+}
+
+func TestTargetUnreachableOrNotWorthIt(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeFile(t, filepath.Join(o, "a.mkv"), 100000)
+	opts, cmds := fakeOptions(t, DefaultEncodeOptions())
+	t.Setenv(fakeff.EnvVMAFBase, "80") // never reaches 95
+	plan, _ := BuildEncodePlan(o, n, "", opts)
+	if err := RunEncode(context.Background(), plan, EncodeRunOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if j := plan.Jobs[0]; j.Status != EncodeSkipped || !strings.Contains(j.Note, "not reached") {
+		t.Errorf("%+v", j)
+	}
+	if len(fullEncodes(cmds())) != 0 {
+		t.Error("encoded although the target was unreachable")
+	}
+
+	// Reachable only at a low CRF, where the file would barely shrink.
+	t.Setenv(fakeff.EnvVMAFBase, "100") // VMAF 95 at CRF 10: size 100%
+	plan, _ = BuildEncodePlan(o, n, "", opts)
+	if err := RunEncode(context.Background(), plan, EncodeRunOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if j := plan.Jobs[0]; j.Status != EncodeSkipped || !strings.Contains(j.Note, "not worth") {
+		t.Errorf("%+v", j)
+	}
+	if _, err := os.Stat(filepath.Join(n, "a.mkv")); err == nil {
+		t.Error("file written although skipped")
+	}
+}
+
+func TestAutoFilmGrain(t *testing.T) {
+	for _, tc := range []struct {
+		psnr  string
+		grain int
+	}{{"48", 0}, {"40", 10}, {"35", 15}} {
+		base := t.TempDir()
+		o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+		makeFile(t, filepath.Join(o, "a.mkv"), 100000)
+		opts := fixedCRF(30) // grain detection works without the search too
+		opts.FilmGrain = FilmGrainAuto
+		opts, cmds := fakeOptions(t, opts)
+		t.Setenv(fakeff.EnvGrainPSNR, tc.psnr)
+		plan, _ := BuildEncodePlan(o, n, "", opts)
+		if err := RunEncode(context.Background(), plan, EncodeRunOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if j := plan.Jobs[0]; j.FilmGrain != tc.grain {
+			t.Errorf("PSNR %s: grain %d, want %d", tc.psnr, j.FilmGrain, tc.grain)
+		}
+		params := argValue(fullEncodes(cmds())[0], "-svtav1-params")
+		if has := strings.Contains(params, "film-grain"); has != (tc.grain > 0) {
+			t.Errorf("PSNR %s: params %q", tc.psnr, params)
+		}
+	}
+}
+
+func TestEncodeFailureReported(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeFile(t, filepath.Join(o, "a.mkv"), 100)
+	makeFile(t, filepath.Join(o, "b.mkv"), 100)
+	opts, _ := fakeOptions(t, fixedCRF(30))
+	t.Setenv(fakeff.EnvFail, "1")
+	plan, _ := BuildEncodePlan(o, n, "", opts)
+	if err := RunEncode(context.Background(), plan, EncodeRunOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, j := range plan.Jobs {
+		if j.Status != EncodeFailed || !strings.Contains(j.Note, "fake encoder failure") {
+			t.Errorf("%+v", j)
+		}
+		if _, err := os.Stat(partialPath(j.Dest)); err == nil {
+			t.Error("partial file left behind")
+		}
+	}
+	if s := SummarizeEncode(plan); s.Failed != 2 {
+		t.Errorf("summary %+v", s)
+	}
+}
+
+func TestEncodeCancel(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeFile(t, filepath.Join(o, "a.mkv"), 100)
+	makeFile(t, filepath.Join(o, "b.mkv"), 100)
+	opts, _ := fakeOptions(t, fixedCRF(30))
+	t.Setenv(fakeff.EnvSlowMS, "2000")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	plan, _ := BuildEncodePlan(o, n, "", opts)
+	err := RunEncode(ctx, plan, EncodeRunOptions{OnEvent: func(e EncodeEvent) {
+		if e.Kind == EncodeJobStarted {
+			cancel()
+		}
+	}})
+	if err == nil {
+		t.Fatal("no error after cancel")
+	}
+	for _, j := range plan.Jobs {
+		if j.Status != EncodeCancelled {
+			t.Errorf("%s: %s", j.Name(), j.Status)
+		}
+	}
+	entries, _ := os.ReadDir(n)
+	for _, e := range entries {
+		t.Errorf("left in New: %s", e.Name())
+	}
+}
+
+func TestMissingToolsReported(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeFile(t, filepath.Join(o, "a.mkv"), 100)
+
+	opts, _ := fakeOptions(t, DefaultEncodeOptions())
+	t.Setenv(fakeff.EnvNoVMAF, "1")
+	plan, _ := BuildEncodePlan(o, n, "", opts)
+	if err := RunEncode(context.Background(), plan, EncodeRunOptions{}); err == nil || !strings.Contains(err.Error(), "libvmaf") {
+		t.Errorf("err = %v", err)
+	}
+	// Fixed CRF does not need VMAF.
+	plan, _ = BuildEncodePlan(o, n, "", func() EncodeOptions { f := opts; f.TargetVMAF = 0; return f }())
+	if err := RunEncode(context.Background(), plan, EncodeRunOptions{}); err != nil {
+		t.Errorf("fixed CRF: %v", err)
+	}
+
+	t.Setenv(fakeff.EnvNoSVT, "1")
+	plan, _ = BuildEncodePlan(o, filepath.Join(base, "n2"), "", opts)
+	if err := RunEncode(context.Background(), plan, EncodeRunOptions{}); err == nil || !strings.Contains(err.Error(), "libsvtav1") {
+		t.Errorf("err = %v", err)
+	}
+
+	opts.FFmpeg = filepath.Join(base, "no-such-ffmpeg")
+	plan, _ = BuildEncodePlan(o, filepath.Join(base, "n3"), "", opts)
+	if err := RunEncode(context.Background(), plan, EncodeRunOptions{}); err == nil || !strings.Contains(err.Error(), "install ffmpeg") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestDryRunEncodesNothing(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeFile(t, filepath.Join(o, "a.mkv"), 100)
+	opts, cmds := fakeOptions(t, DefaultEncodeOptions())
+	plan, _ := BuildEncodePlan(o, n, "", opts)
+	if err := RunEncode(context.Background(), plan, EncodeRunOptions{DryRun: true}); err != nil {
+		t.Fatal(err)
+	}
+	if len(cmds()) != 0 || plan.Jobs[0].Status != EncodeQueued {
+		t.Error("dry run ran ffmpeg")
+	}
+}
+
+func TestParseProbe(t *testing.T) {
+	info, err := parseProbe([]byte(`{"streams":[
+		{"codec_type":"audio","codec_name":"aac"},
+		{"codec_type":"video","codec_name":"hevc","width":3840,"height":2160,"avg_frame_rate":"0/0","r_frame_rate":"25/1",
+		 "color_transfer":"arib-std-b67","color_primaries":"bt2020","color_space":"unknown","duration":"12.5"}],
+		"format":{}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Codec != "hevc" || info.VideoIndex != 0 || info.FrameRate != 25 || !info.HDR() || info.ColorSpace != "" || info.Duration != 12.5 {
+		t.Errorf("%+v", info)
+	}
+	if _, err := parseProbe([]byte(`{"streams":[{"codec_type":"audio"}]}`)); err == nil {
+		t.Error("no video accepted")
+	}
+	if g := videoArgs(DefaultEncodeOptions(), info, 30, 0); argValue(g, "-g") != "250" || argValue(g, "-svtav1-params") != "tune=0" {
+		t.Errorf("args %v", g)
+	}
+}
