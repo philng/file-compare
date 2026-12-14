@@ -91,7 +91,7 @@ func press(t *testing.T, m tea.Model, keys ...string) (Model, bool) {
 			if c == nil {
 				continue
 			}
-			msg := runCmd(c)
+			msg := runCmd(c, waitLimit(m.(Model)))
 			switch msg := msg.(type) {
 			case tea.QuitMsg:
 				quit = true
@@ -107,14 +107,38 @@ func press(t *testing.T, m tea.Model, keys ...string) (Model, bool) {
 	return m.(Model), quit
 }
 
-// runCmd runs a command, giving up on slow timer commands.
-func runCmd(c tea.Cmd) tea.Msg {
+// waitLimit is how long press waits for a command. While background work
+// runs (scanning, moving, encoding, comparing presets) the next message can
+// take a while on a slow machine, such as a Windows runner starting the fake
+// ffmpeg many times; otherwise slow commands are timers and are dropped.
+func waitLimit(m Model) time.Duration {
+	switch m.step {
+	case stepRunning, stepEncoding, stepPresetsRunning:
+		return 2 * time.Minute
+	case stepPresetsSetup:
+		if m.pre.groups == nil && m.pre.groupErr == nil {
+			return 2 * time.Minute
+		}
+	case stepPreview:
+		if m.plan == nil && m.planErr == nil {
+			return 2 * time.Minute
+		}
+	case stepEncodeSetup:
+		if m.enc.plan == nil && m.enc.planErr == nil {
+			return 2 * time.Minute
+		}
+	}
+	return 2 * time.Second
+}
+
+// runCmd runs a command, giving up after limit (slow timer commands).
+func runCmd(c tea.Cmd, limit time.Duration) tea.Msg {
 	ch := make(chan tea.Msg, 1)
 	go func() { ch <- c() }()
 	select {
 	case msg := <-ch:
 		return msg
-	case <-time.After(2 * time.Second):
+	case <-time.After(limit):
 		return nil
 	}
 }

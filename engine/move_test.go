@@ -19,6 +19,8 @@ func openLog(t *testing.T, p *Plan, dir string, dryRun bool) *safety.RunLog {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Windows can't delete the temp folder while the log is open.
+	t.Cleanup(func() { _ = l.Close("", nil) })
 	return l
 }
 
@@ -264,7 +266,10 @@ func crashedLog(t *testing.T, dir string, steps ...safety.Record) string {
 			t.Fatal(err)
 		}
 	}
-	return l.Path() // never closed, like a crash
+	// Left open, like a crash, until the test ends: Windows can't delete
+	// the temp folder while the log is open.
+	t.Cleanup(func() { _ = l.Close("", nil) })
+	return l.Path()
 }
 
 func TestResumeAfterCrashFinishesVerifiedCopy(t *testing.T) {

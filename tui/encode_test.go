@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/philng/file-compare/engine"
 	"github.com/philng/file-compare/internal/fakeff"
@@ -138,7 +139,7 @@ func TestEncodeCancelAndErrors(t *testing.T) {
 	}
 	// Wait until ffmpeg is encoding the first file, then stop.
 	for m.enc.current == nil {
-		next := runCmd(cmd)
+		next := runCmd(cmd, time.Minute)
 		if next == nil {
 			t.Fatal("encode did not start")
 		}
@@ -147,7 +148,7 @@ func TestEncodeCancelAndErrors(t *testing.T) {
 	}
 	m, _ = press(t, m, "esc")
 	for m.step == stepEncoding {
-		var next = runCmd(cmd)
+		var next = runCmd(cmd, time.Minute)
 		if next == nil {
 			t.Fatal("no message after cancel")
 		}
