@@ -1,9 +1,9 @@
 # filecompare
 
-Re-encoded your videos to AV1? `filecompare` pairs each original with its re-encode and copies the one worth keeping into a new folder. Then it tells you how much space you saved.
+Re-encoded your videos to AV1? `filecompare` pairs each original with its re-encode and moves the one worth keeping into a new folder. Then it tells you how much space you saved.
 
 - The **AV1 file is kept**, unless the original is at most **15% bigger**. In that case the original is kept, because the saving isn't worth the quality loss.
-- **Nothing is ever deleted or overwritten.** Your Original and New folders are never touched. Winners are *copied* to a third Output folder.
+- **Winners are moved to a third Output folder; the other copy stays where it was.** Nothing is deleted outright, and nothing in Output is ever overwritten, so you can check the leftovers before clearing them out yourself.
 - Works on Linux, macOS and Windows, including headless servers over SSH. It's one file with nothing else to install.
 
 ## Quick start
@@ -20,7 +20,7 @@ filecompare
 Or skip the app and run it from the command line:
 
 ```sh
-filecompare ~/Videos/original ~/Videos/av1 ~/Videos/keep --dry-run   # preview, copies nothing
+filecompare ~/Videos/original ~/Videos/av1 ~/Videos/keep --dry-run   # preview, moves nothing
 filecompare ~/Videos/original ~/Videos/av1 ~/Videos/keep             # do it
 ```
 
@@ -62,14 +62,14 @@ Run `filecompare` with no arguments.
 
    | Key | Does |
    | --- | --- |
-   | `d` | dry run: write the report, copy nothing |
-   | `r` | run: copy the kept files (asks first) |
+   | `d` | dry run: write the report, move nothing |
+   | `r` | run: move the kept files to Output (asks first) |
    | `+` / `-` | change the 15% threshold |
-   | `c` | also copy originals that have no AV1 file |
+   | `c` | also move originals that have no AV1 file |
    | `w` | show items that were skipped while scanning |
    | `esc` / `q` | change folders / quit |
 
-3. **Watch it copy.** Progress bars show overall and per-file progress. `esc` cancels safely: the file being copied is discarded, and nothing else is touched.
+3. **Watch it move.** On the same drive a move is instant. Across drives, each file is copied, its size is checked, and only then is it removed from its folder, with progress bars showing how far along it is. `esc` cancels safely: a file part-way through stays in its folder.
 
 4. **Read the results.** You see a summary, where the report was saved, and anything that needs a look. `enter` returns to the preview.
 
@@ -81,9 +81,9 @@ filecompare [options] ORIGINAL NEW OUTPUT
 
 | Option | Meaning |
 | --- | --- |
-| `-n`, `--dry-run` | preview and write the report without copying |
+| `-n`, `--dry-run` | preview and write the report without moving anything |
 | `-t`, `--threshold N` | keep the original if it is at most N% bigger than the AV1 file (default 15) |
-| `--copy-missing` | also copy originals that have no AV1 file, so Output is a complete library |
+| `--include-missing` | also move originals that have no AV1 file, so Output is a complete library |
 | `--ext EXT` | only look at these extensions, e.g. `--ext mkv,mp4` |
 | `--all-files` | look at every file, not just videos |
 | `--report-dir DIR` | write the report somewhere other than Output |
@@ -98,13 +98,13 @@ Options can go before or after the folders. The exit code is `0` when everything
 - An empty AV1 file counts as a failed encode, so the original is kept.
 - If one folder has the same name twice, like `movie.mkv` and `movie.mp4`, that name is reported as an error and skipped.
 - Folders that can't be read, and symlinked files, show up as warnings. They're never dropped silently.
-- Running again is safe. Anything already in Output is skipped, not overwritten.
+- Running again is safe. Files moved by an earlier run are listed as "already in Output", and nothing in Output is overwritten.
 
 ### The report
 
 The HTML and CSV report lists:
 - totals: pairs, AV1 files kept, originals kept, files missing on either side, errors, and space saved (in GB and %)
-- every file, with its sizes, the percent saved and where it was copied
+- every file, with its sizes, the percent saved and where it was moved
 
 Folders and options are remembered in `~/.config/filecompare/` (or your system's equivalent).
 

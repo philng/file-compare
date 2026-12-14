@@ -16,7 +16,7 @@ type Settings struct {
 	New              string  `json:"new,omitempty"`
 	Output           string  `json:"output,omitempty"`
 	ThresholdPercent float64 `json:"threshold_percent,omitempty"`
-	CopyMissing      bool    `json:"copy_missing,omitempty"`
+	IncludeMissing   bool    `json:"include_missing,omitempty"`
 }
 
 // Store reads and writes Settings at Path. A zero Path disables saving.

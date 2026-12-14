@@ -105,7 +105,7 @@ table{border-collapse:collapse;width:100%;font-size:.9rem;margin-bottom:2rem}
 th,td{border-bottom:1px solid #d1d9e0;padding:.4rem .6rem;text-align:left;vertical-align:top}
 th{background:#f6f8fa}td.n{text-align:right;font-variant-numeric:tabular-nums}
 .s-kept_new{color:#1a7f37}.s-kept_original{color:#0969da}.s-error{color:#cf222e}
-.s-missing_new,.s-missing_original{color:#9a6700}
+.s-missing_new,.s-missing_original{color:#9a6700}.s-already_in_output{color:#59636e}
 @media (prefers-color-scheme:dark){body{background:#0d1117;color:#e6edf3}th{background:#161b22}
 .card,th,td{border-color:#30363d}.meta,.card .l{color:#9198a1}.banner{background:#3b2e00;border-color:#9e6a03}}
 `
@@ -158,7 +158,7 @@ func RenderHTML(p *Plan, when time.Time) string {
 	fmt.Fprintf(&b, "<div class=\"meta\">%s · Original: %s · New: %s · Output: %s · Rule: keep original if within %g%% of the new file</div>\n",
 		when.Format("2006-01-02 15:04:05"), esc(p.OriginalRoot), esc(p.NewRoot), esc(p.OutputRoot), p.ThresholdPercent)
 	if p.DryRun {
-		b.WriteString("<div class=\"banner\"><b>Dry run:</b> nothing was copied. This shows what would happen.</div>\n")
+		b.WriteString("<div class=\"banner\"><b>Dry run:</b> nothing was moved. This shows what would happen.</div>\n")
 	}
 	cards := [][2]string{
 		{"Matched pairs", strconv.Itoa(s.Pairs)},
@@ -166,6 +166,7 @@ func RenderHTML(p *Plan, when time.Time) string {
 		{"Originals kept", strconv.Itoa(s.KeptOriginal)},
 		{"Missing from New", strconv.Itoa(s.MissingNew)},
 		{"Missing from Original", strconv.Itoa(s.MissingOriginal)},
+		{"Already in Output", strconv.Itoa(s.AlreadyDone)},
 		{"Errors", strconv.Itoa(s.Errors + s.Failed)},
 		{"Warnings", strconv.Itoa(s.Warnings)},
 		{"Space saved", fmt.Sprintf("%s (%.1f%%)", HumanSize(s.SavedBytes()), s.SavedPercent())},
@@ -187,6 +188,9 @@ func RenderHTML(p *Plan, when time.Time) string {
 	section(&b, "Errors", problems, "No errors.")
 	warnings(&b, p.Warnings)
 	section(&b, "Missing files", append(p.ByStatus(MissingNew), p.ByStatus(MissingOriginal)...), "Every file has a match.")
+	if done := p.ByStatus(AlreadyDone); len(done) > 0 {
+		section(&b, "Already in Output from an earlier run", done, "")
+	}
 	section(&b, "Originals kept", p.ByStatus(KeepOriginal), "No originals were kept.")
 	section(&b, "AV1 kept", p.ByStatus(KeepNew), "No AV1 files were kept.")
 	b.WriteString("</body></html>\n")

@@ -12,7 +12,7 @@ func TestRoundTrip(t *testing.T) {
 	if err != nil || v != (Settings{}) {
 		t.Fatalf("empty load: %+v %v", v, err)
 	}
-	want := Settings{Original: "/a", New: "/b", Output: "/c", ThresholdPercent: 20, CopyMissing: true}
+	want := Settings{Original: "/a", New: "/b", Output: "/c", ThresholdPercent: 20, IncludeMissing: true}
 	if err := s.Save(want); err != nil {
 		t.Fatal(err)
 	}

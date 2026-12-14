@@ -1,5 +1,5 @@
 // Command filecompare compares an Original folder with a New (AV1 re-encoded)
-// folder and copies the better file for each name into an Output folder.
+// folder and moves the better file for each name into an Output folder.
 // It runs anywhere Go does, including headless Linux servers.
 package main
 
@@ -49,11 +49,11 @@ const usage = `Usage: filecompare                            (opens the terminal
        filecompare [options] ORIGINAL NEW OUTPUT
 
 Compares the ORIGINAL folder with the NEW (AV1 re-encoded) folder. Files are
-paired by name and subfolder, ignoring extension. The new file is copied to
+paired by name and subfolder, ignoring extension. The new file is moved to
 OUTPUT, unless the original is no more than %g%% (-threshold) larger than it, in
-which case the original is copied. Nothing is deleted or changed in ORIGINAL
-or NEW, and nothing already in OUTPUT is overwritten. An HTML and CSV report
-is written at the end.
+which case the original is moved. The other copy stays where it is, nothing
+is deleted outright, and nothing already in OUTPUT is overwritten. Use
+--dry-run first to preview. An HTML and CSV report is written at the end.
 
 Options:
 `
@@ -79,7 +79,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	dryRun := fs.Bool("dry-run", false, "preview the decisions and write the report without copying anything")
 	fs.BoolVar(dryRun, "n", false, "shorthand for -dry-run")
 	threshold := fs.Float64("threshold", engine.DefaultThresholdPercent, "keep the original if it is at most this `percent` larger than the new file")
-	copyMissing := fs.Bool("copy-missing", false, "also copy originals that have no re-encoded file, so OUTPUT is a complete library")
+	includeMissing := fs.Bool("include-missing", false, "also move originals that have no re-encoded file, so OUTPUT is a complete library")
 	fs.Var(&exts, "ext", "only consider this `extension` (repeatable or comma-separated); default: common video types")
 	allFiles := fs.Bool("all-files", false, "consider every file regardless of extension")
 	reportDir := fs.String("report-dir", "", "where to write the HTML/CSV report (default: OUTPUT)")
@@ -101,7 +101,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		cfg := tui.Config{
-			Options: engine.Options{ThresholdPercent: *threshold, Extensions: exts, AllFiles: *allFiles, CopyMissing: *copyMissing},
+			Options: engine.Options{ThresholdPercent: *threshold, Extensions: exts, AllFiles: *allFiles, IncludeMissing: *includeMissing},
 			Store:   settings.DefaultStore(),
 		}
 		fs.Visit(func(f *flag.Flag) { cfg.ThresholdSet = cfg.ThresholdSet || f.Name == "threshold" })
@@ -118,14 +118,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 	original, newDir, output := fs.Arg(0), fs.Arg(1), fs.Arg(2)
 
 	plan, err := engine.BuildPlan(original, newDir, output, engine.Options{
-		ThresholdPercent: *threshold, Extensions: exts, AllFiles: *allFiles, CopyMissing: *copyMissing,
+		ThresholdPercent: *threshold, Extensions: exts, AllFiles: *allFiles, IncludeMissing: *includeMissing,
 	})
 	if err != nil {
 		fmt.Fprintln(stderr, "error:", err)
 		return 2
 	}
 	if *dryRun && !*quiet {
-		fmt.Fprintln(stdout, "DRY RUN: nothing will be copied.")
+		fmt.Fprintln(stdout, "DRY RUN: nothing will be moved.")
 		fmt.Fprintln(stdout)
 	}
 	engine.Execute(plan, *dryRun, func(i, total int, d *engine.Decision) {
@@ -158,12 +158,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "  Originals kept:       %d\n", s.KeptOriginal)
 	fmt.Fprintf(stdout, "Missing from New:       %d\n", s.MissingNew)
 	fmt.Fprintf(stdout, "Missing from Original:  %d\n", s.MissingOriginal)
+	if s.AlreadyDone > 0 {
+		fmt.Fprintf(stdout, "Already in Output:      %d\n", s.AlreadyDone)
+	}
 	fmt.Fprintf(stdout, "Errors:                 %d\n", s.Errors+s.Failed)
 	fmt.Fprintf(stdout, "Skipped (warnings):     %d\n", s.Warnings)
 	if *dryRun {
-		fmt.Fprintf(stdout, "Would copy:             %d", s.Planned)
+		fmt.Fprintf(stdout, "Would move:             %d", s.Planned)
 	} else {
-		fmt.Fprintf(stdout, "Copied:                 %d", s.Copied)
+		fmt.Fprintf(stdout, "Moved:                  %d", s.Moved)
+		if s.Copied > 0 {
+			fmt.Fprintf(stdout, "  (copied but source not removed: %d)", s.Copied)
+		}
 	}
 	fmt.Fprintf(stdout, "  (skipped, already in Output: %d)\n", s.SkippedExists)
 	fmt.Fprintf(stdout, "Space saved:            %s of %s (%.1f%%)\n",
