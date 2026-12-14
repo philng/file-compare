@@ -1,0 +1,50 @@
+# Developing filecompare
+
+## Exact rules
+
+- Keep the original when `original <= new × (1 + threshold/100)`, otherwise keep the new file. The default threshold is 15.
+- The match key is the path relative to the folder, minus the extension, lower-cased.
+- Default extensions: `.mkv .mp4 .m4v .avi .mov .webm .ts .m2ts .mts .wmv .flv .mpg .mpeg .vob .ogv .3gp`.
+- Copies are written to `.<name>.filecompare-partial`, then renamed, and the modification time is kept. A cancelled or failed copy removes its own temp file.
+- The Output folder can't be the same as, inside, or contain either source folder (symlinks are resolved first).
+- Settings are stored in `<user config dir>/filecompare/settings.json`. `FILECOMPARE_CONFIG_DIR` overrides it, and the old `av1compare` folder is still read if it's there.
+
+## Architecture
+
+- `engine/` does all the work: scanning, the 15% rule, copying, the summary and the HTML/CSV reports. It knows nothing about any UI. `engine.Run` reports progress as plain `engine.Event` values (file started, bytes copied, file finished) and stops cleanly when its `context` is cancelled.
+- `tui/` is the Bubble Tea terminal UI. It only calls the engine's public API, so it can be swapped for another front end (e.g. a desktop UI) without touching the engine.
+- `cmd/filecompare/` picks the UI or the command line.
+
+```go
+plan, err := engine.BuildPlan("original", "new", "output", engine.DefaultOptions()) // scan and decide
+err = engine.Run(ctx, plan, engine.RunOptions{OnEvent: func(e engine.Event) { /* update your UI */ }})
+html, csv, err := engine.WriteReports(plan, "output", time.Now())
+```
+
+## Development
+
+The toolchain is pinned in [`mise.toml`](mise.toml), so nothing needs to be installed system-wide, which suits immutable systems like Fedora Atomic. Go's caches are also kept inside the project (`.cache/`).
+
+```sh
+curl https://mise.run | sh      # installs mise into ~/.local/bin (one time)
+mise trust && mise install      # fetches the pinned Go and golangci-lint into mise's own folder
+mise run check                  # format check, vet, lint and tests (what CI runs)
+mise run run                    # open the terminal UI
+mise run build                  # binary for this machine in dist/
+mise run snapshot               # release archives for every platform in dist/ (not published)
+```
+
+Everything is pure Go with `CGO_ENABLED=0`: no C compiler or system libraries are needed. CI installs the same versions from `mise.toml` and runs `mise run check` plus the race detector (see CI below).
+
+## Releasing
+
+Releases are built by [GoReleaser](https://goreleaser.com) (pinned in `mise.toml`, config in `.goreleaser.yaml`). To publish one, either:
+
+- **One click:** on GitHub go to **Actions → release → Run workflow**, enter a version such as `0.2.0`, and run it from `main`; or
+- **By tag:** `git tag v0.2.0 && git push origin v0.2.0`.
+
+The `release` workflow first runs the full checks on **Linux, macOS and Windows**. Only if all three pass does it create the tag (for the button) and publish: binaries for Linux/macOS/Windows on amd64 and arm64 with the version stamped in (`filecompare --version`), `.tar.gz` archives (`.zip` for Windows), checksums, and a changelog of the merged pull requests.
+
+## CI
+
+To save GitHub Actions minutes, pull requests and pushes to `main` run the checks on **Linux only**, plus a snapshot release build. macOS and Windows run before every release, and on demand via **Actions → tests → Run workflow**. Pull requests are merged once Linux CI is green.

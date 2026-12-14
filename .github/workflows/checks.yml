@@ -1,0 +1,38 @@
+name: checks
+# Reusable lint + test job, called by the tests and release workflows.
+on:
+  workflow_call:
+    inputs:
+      platforms:
+        description: JSON list of runner images, e.g. ["ubuntu-latest"]
+        type: string
+        default: '["ubuntu-latest"]'
+      ref:
+        description: Commit, branch or tag to test (default is the triggering commit)
+        type: string
+        default: ""
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.platforms) }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref }}
+      # mise-action unpacks mise with unzip, which Windows runners lack.
+      - name: Install unzip (Windows)
+        if: runner.os == 'Windows'
+        run: choco install unzip --no-progress -y
+      # Installs the exact Go and golangci-lint versions pinned in mise.toml.
+      - uses: jdx/mise-action@v4
+        with:
+          cache: true
+      - name: Lint and test
+        run: mise run check
+      - name: Race detector
+        if: runner.os == 'Linux'
+        # The race detector needs cgo; everything else builds with CGO_ENABLED=0.
+        run: mise exec -- bash -c 'CGO_ENABLED=1 go test -race ./...'

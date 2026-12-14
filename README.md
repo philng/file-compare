@@ -1,114 +1,113 @@
 # filecompare
 
-Compares a folder of **original** videos with a folder of **new** (AV1 re-encoded) videos and copies the better copy of each into a third **output** folder, then writes an HTML and CSV report.
+Re-encoded your videos to AV1? `filecompare` pairs each original with its re-encode and copies the one worth keeping into a new folder. Then it tells you how much space you saved.
 
-Written in Go: one self-contained binary for Windows, macOS and Linux (including headless servers over SSH), nothing else to install. Run it with no arguments for a terminal UI, or pass the three folders for a scriptable command line.
+- The **AV1 file is kept**, unless the original is at most **15% bigger**. In that case the original is kept, because the saving isn't worth the quality loss.
+- **Nothing is ever deleted or overwritten.** Your Original and New folders are never touched. Winners are *copied* to a third Output folder.
+- Works on Linux, macOS and Windows, including headless servers over SSH. It's one file with nothing else to install.
 
-## The rules
+## Quick start
 
-- **Pairing:** files are matched by their path relative to each folder, **ignoring the extension** and letter case. `Original/Show/S01/ep1.mp4` pairs with `New/Show/S01/ep1.mkv`. Subfolder structure is kept in the output.
-- **Which file wins:** the new file is kept, **unless the original is no more than 15% larger** than it (`original <= new × 1.15`), in which case the original is kept. That also covers a new file that came out bigger than the original. The threshold can be changed with `--threshold`.
-- **Nothing is deleted.** Winners are *copied* into the output folder. The original and new folders are never changed. A file that already exists in the output folder is never overwritten (it is skipped and noted), so a run can be safely repeated or resumed. Copies go through a temporary name, so an interrupted copy never leaves a half-written video under its real name.
-- **Only video files** are considered by default (`.mkv .mp4 .m4v .avi .mov .webm .ts .m2ts .mts .wmv .flv .mpg .mpeg .vob .ogv .3gp`), so subtitles and `.nfo` files are ignored. Use `--ext` or `--all-files` to change that.
-- **Nothing is skipped silently.** Hidden files and non-video files are ignored on purpose. Anything else that can't be compared, such as a folder that can't be read or a symlinked file or folder, is listed as a warning in the report, the command-line output and the terminal UI (press `w` in the preview). A symlinked Original or New folder itself is followed.
-- **Safety checks:** an empty (0-byte) new file is treated as a failed encode and the original is kept. If two files share a name with different extensions in one folder (e.g. `movie.mkv` and `movie.mp4`), that name is reported as an error and nothing is copied for it. The output folder must be separate from both source folders.
+```sh
+# 1. Install (see below for other ways)
+export MISE_GITHUB_TOKEN=$(gh auth token)
+mise use -g github:philng/file-compare
+
+# 2. Open the app and pick your three folders
+filecompare
+```
+
+Or skip the app and run it from the command line:
+
+```sh
+filecompare ~/Videos/original ~/Videos/av1 ~/Videos/keep --dry-run   # preview, copies nothing
+filecompare ~/Videos/original ~/Videos/av1 ~/Videos/keep             # do it
+```
+
+Either way you get a report (`filecompare-report-<time>.html` and `.csv`) in the Output folder.
 
 ## Install
 
-Each release on the [Releases page](https://github.com/philng/file-compare/releases) has a single binary for Linux, macOS and Windows (amd64 and arm64), plus `checksums.txt`.
-
-**With mise** (recommended; installs into mise's own folder, nothing system-wide, so it suits Fedora Atomic):
+**With [mise](https://mise.jdx.dev)** (recommended; nothing is installed system-wide, which suits Fedora Atomic):
 
 ```sh
-# The repo is private, so mise needs a GitHub token to see the releases.
-export MISE_GITHUB_TOKEN=$(gh auth token)   # or a fine-grained token with read access to this repo
-mise use -g github:philng/file-compare      # latest release
-mise use -g github:philng/file-compare@0.1.0  # or a specific version
+export MISE_GITHUB_TOKEN=$(gh auth token)     # the repo is private, so mise needs a GitHub token
+mise use -g github:philng/file-compare        # latest version
 filecompare --version
 ```
 
-Put the `export` line in your shell profile (or use `mise settings` / a secrets manager) so upgrades with `mise upgrade` keep working.
+Add the `export` line to your shell profile so `mise upgrade` keeps working. To install a specific version, use `mise use -g github:philng/file-compare@0.1.0`.
 
-**By hand:** download the archive for your platform from the Releases page, unpack it, and put `filecompare` (or `filecompare.exe`) somewhere on your `PATH`.
+**By hand:** download the archive for your system from the [Releases page](https://github.com/philng/file-compare/releases), unpack it, and put `filecompare` (`filecompare.exe` on Windows) somewhere on your `PATH`.
 
-**From source:** see Development.
+## How to use
 
-## Command line
+### The app
+
+Run `filecompare` with no arguments.
+
+1. **Choose the folders:** Original, then New (your AV1 files), then Output. Type or paste a path, or browse:
+
+   | Key | Does |
+   | --- | --- |
+   | `tab` | complete the folder name |
+   | `↑` `↓` | highlight a subfolder |
+   | `→` / `←` | open it / go up one folder |
+   | `enter` | choose this folder |
+   | `esc` | back a step |
+
+   It remembers the folders you used last time.
+
+2. **Check the preview.** Every file is listed with its original size, AV1 size, the percent saved, and which copy will be kept.
+
+   | Key | Does |
+   | --- | --- |
+   | `d` | dry run: write the report, copy nothing |
+   | `r` | run: copy the kept files (asks first) |
+   | `+` / `-` | change the 15% threshold |
+   | `c` | also copy originals that have no AV1 file |
+   | `w` | show items that were skipped while scanning |
+   | `esc` / `q` | change folders / quit |
+
+3. **Watch it copy.** Progress bars show overall and per-file progress. `esc` cancels safely: the file being copied is discarded, and nothing else is touched.
+
+4. **Read the results.** You see a summary, where the report was saved, and anything that needs a look. `enter` returns to the preview.
+
+### The command line
 
 ```sh
-# 1. Preview: shows every decision and writes a dry-run report, copies nothing
-filecompare /media/original /media/av1 /media/output --dry-run
-
-# 2. Do it
-filecompare /media/original /media/av1 /media/output
+filecompare [options] ORIGINAL NEW OUTPUT
 ```
 
 | Option | Meaning |
 | --- | --- |
-| `-n`, `--dry-run` | Preview and write the report without copying |
-| `-t`, `--threshold N` | Keep the original if it is at most N% larger than the new file (default 15) |
-| `--copy-missing` | Also copy originals that have no re-encode, so output is a complete library |
-| `--ext EXT` | Only consider this extension (repeatable or comma-separated) |
-| `--all-files` | Consider every file regardless of extension |
-| `--report-dir DIR` | Where to write the reports (default: the output folder) |
-| `-q`, `--quiet` | Only print the summary |
+| `-n`, `--dry-run` | preview and write the report without copying |
+| `-t`, `--threshold N` | keep the original if it is at most N% bigger than the AV1 file (default 15) |
+| `--copy-missing` | also copy originals that have no AV1 file, so Output is a complete library |
+| `--ext EXT` | only look at these extensions, e.g. `--ext mkv,mp4` |
+| `--all-files` | look at every file, not just videos |
+| `--report-dir DIR` | write the report somewhere other than Output |
+| `-q`, `--quiet` | only print the summary |
 
-Options can go before or after the folders. Exit code is `0` on success, `1` if any file had an error, `2` for bad arguments.
+Options can go before or after the folders. The exit code is `0` when everything is fine, `1` if any file had an error, and `2` for bad arguments.
 
-## Terminal UI
+### How files are matched
 
-Run `filecompare` with no arguments:
+- Files pair up by **name and subfolder, ignoring the extension**, so `Original/Show/S01/ep1.mp4` pairs with `New/Show/S01/ep1.mkv`. The subfolders are recreated in Output.
+- Only video files are compared. Subtitles, `.nfo` files and hidden files are ignored.
+- An empty AV1 file counts as a failed encode, so the original is kept.
+- If one folder has the same name twice, like `movie.mkv` and `movie.mp4`, that name is reported as an error and skipped.
+- Folders that can't be read, and symlinked files, show up as warnings. They're never dropped silently.
+- Running again is safe. Anything already in Output is skipped, not overwritten.
 
-1. **Pick the folders.** Original, then New, then Output. Type or paste a path, press `tab` to complete it, or browse: `↑`/`↓` highlight a subfolder, `→` opens it, `←` goes up. `enter` chooses, `esc` goes back a step. The folders you used last time are filled in for you.
-2. **Preview.** A table shows every file with its original size, AV1 size, the size kept, percent saved and which copy is kept, plus totals. `+`/`-` change the 15% threshold and `c` toggles copying originals that have no AV1 file; the table updates straight away.
-3. **Run.** `d` does a dry run (report only). `r` asks for confirmation, then copies, with an overall and a per-file progress bar. `esc` cancels safely: the file being copied is discarded and nothing else is touched.
-4. **Results.** A summary, the report paths, and a scrollable list of errors, missing files and originals kept. `enter` returns to the preview, `q` quits.
+### The report
 
-Folders and options are remembered in `~/.config/filecompare/settings.json` (or the platform's equivalent; set `FILECOMPARE_CONFIG_DIR` to move it). Flags such as `--threshold` and `--copy-missing` also work with the UI.
+The HTML and CSV report lists:
+- totals: pairs, AV1 files kept, originals kept, files missing on either side, errors, and space saved (in GB and %)
+- every file, with its sizes, the percent saved and where it was copied
 
-## Report
+Folders and options are remembered in `~/.config/filecompare/` (or your system's equivalent).
 
-Each run writes `filecompare-report-<timestamp>.html` and `.csv` (or `filecompare-dryrun-...` for a preview) to the output folder. It shows:
+---
 
-- totals: matched pairs, AV1 files kept, originals kept, files missing from either side, errors, and space saved overall (bytes and percent)
-- per file: original size, new size, kept size, bytes and percent saved, where it was copied, and why
-
-Percent saved is measured against the original size, for each file and over all matched pairs.
-
-## Architecture
-
-- `engine/` does all the work: scanning, the 15% rule, copying, the summary and the HTML/CSV reports. It knows nothing about any UI. `engine.Run` reports progress as plain `engine.Event` values (file started, bytes copied, file finished) and stops cleanly when its `context` is cancelled.
-- `tui/` is the Bubble Tea terminal UI. It only calls the engine's public API, so it can be swapped for another front end (e.g. a desktop UI) without touching the engine.
-- `cmd/filecompare/` picks the UI or the command line.
-
-```go
-plan, err := engine.BuildPlan("original", "new", "output", engine.DefaultOptions()) // scan and decide
-err = engine.Run(ctx, plan, engine.RunOptions{OnEvent: func(e engine.Event) { /* update your UI */ }})
-html, csv, err := engine.WriteReports(plan, "output", time.Now())
-```
-
-## Development
-
-The toolchain is pinned in [`mise.toml`](mise.toml), so nothing needs to be installed system-wide, which suits immutable systems like Fedora Atomic. Go's caches are also kept inside the project (`.cache/`).
-
-```sh
-curl https://mise.run | sh      # installs mise into ~/.local/bin (one time)
-mise trust && mise install      # fetches the pinned Go and golangci-lint into mise's own folder
-mise run check                  # format check, vet, lint and tests (what CI runs)
-mise run run                    # open the terminal UI
-mise run build                  # binary for this machine in dist/
-mise run snapshot               # release archives for every platform in dist/ (not published)
-```
-
-Everything is pure Go with `CGO_ENABLED=0`: no C compiler or system libraries are needed. CI installs the same versions from `mise.toml` and runs `mise run check` on Linux, macOS and Windows (plus the race detector on Linux), then does a snapshot release build. Pull requests are merged once every check passes.
-
-## Releasing
-
-Releases are built by [GoReleaser](https://goreleaser.com) (pinned in `mise.toml`, config in `.goreleaser.yaml`). To publish one:
-
-```sh
-git tag v0.1.0
-git push origin v0.1.0
-```
-
-The `release` workflow then runs the checks again, builds Linux/macOS/Windows for amd64 and arm64 with the version stamped in (`filecompare --version`), packages `.tar.gz` (`.zip` for Windows) archives with checksums, and creates a GitHub Release with a changelog of the merged pull requests.
+Working on the code? See [CONTRIBUTING.md](CONTRIBUTING.md).

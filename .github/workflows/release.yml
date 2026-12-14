@@ -1,23 +1,81 @@
 name: release
-# Push a tag like v0.1.0 to publish a GitHub Release with binaries for
-# Linux, macOS and Windows (amd64 and arm64).
+# Two ways to publish a release:
+#   1. Actions > release > Run workflow, and enter a version such as 0.2.0.
+#      The current main is tested on Linux, macOS and Windows, then tagged.
+#   2. Push a tag yourself: git tag v0.2.0 && git push origin v0.2.0
+# Either way nothing is published unless the tests pass on all three.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release, e.g. 0.2.0 (a leading v is optional)
+        required: true
+        type: string
 permissions:
   contents: write
+concurrency:
+  group: release
+  cancel-in-progress: false
 jobs:
-  release:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      sha: ${{ steps.v.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: v
+        name: Work out the tag and commit
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+              echo "::error::Run the release from the main branch."; exit 1
+            fi
+            tag="v${INPUT_VERSION#v}"
+            if ! echo "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+              echo "::error::'$INPUT_VERSION' is not a version like 1.2.3"; exit 1
+            fi
+            if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+              echo "::error::Tag $tag already exists."; exit 1
+            fi
+          else
+            tag="$GITHUB_REF_NAME"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          echo "Releasing $tag from $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+  checks:
+    needs: prepare
+    uses: ./.github/workflows/checks.yml
+    with:
+      platforms: '["ubuntu-latest","macos-latest","windows-latest"]'
+      ref: ${{ needs.prepare.outputs.sha }}
+
+  publish:
+    needs: [prepare, checks]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ needs.prepare.outputs.sha }}
           fetch-depth: 0 # GoReleaser needs history and tags for the changelog
+      - name: Create the tag (Run workflow button only)
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -m "filecompare $TAG"
+          git push origin "$TAG"
       - uses: jdx/mise-action@v4
         with:
           cache: true
-      - name: Lint and test
-        run: mise run check
       - name: Build and publish
         run: mise exec -- goreleaser release --clean
         env:
