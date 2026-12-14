@@ -65,7 +65,8 @@ func TestEncodeCommand(t *testing.T) {
 		t.Error("not encoded")
 	}
 	reports, _ := filepath.Glob(filepath.Join(n, "filecompare-encode-*"))
-	if len(reports) != 2 || !strings.Contains(s, "Report:         "+filepath.Join(n, "filecompare-encode-")) {
+	if len(reports) != 3 || !strings.Contains(s, "Report:         "+filepath.Join(n, "filecompare-encode-")) ||
+		!strings.Contains(s, "Log:            "+filepath.Join(n, "filecompare-encode-")) {
 		t.Errorf("reports %v in:\n%s", reports, s)
 	}
 }
@@ -164,7 +165,7 @@ func TestComparePresetsCommand(t *testing.T) {
 			t.Errorf("missing %q in:\n%s", want, s)
 		}
 	}
-	for _, args := range [][]string{{"compare-presets"}, {"compare-presets", base}} {
+	for _, args := range [][]string{{"compare-presets"}, {"compare-presets", base, f}, {"compare-presets", filepath.Join(base, "nope.mkv")}} {
 		if code := run(args, &stdout, &stderr); code != 2 {
 			t.Errorf("%v: exit %d", args, code)
 		}
@@ -199,5 +200,39 @@ func TestEncodeSkipsFilesThatWouldLose(t *testing.T) {
 		if s := stdout.String(); !strings.Contains(s, "Encoded:        1") || strings.Contains(s, "re-checking") {
 			t.Errorf("%v:\n%s", extra, s)
 		}
+	}
+}
+
+func TestComparePresetsOnAFolder(t *testing.T) {
+	base := t.TempDir()
+	o := filepath.Join(base, "original")
+	mk(t, filepath.Join(o, "show", "e1.mkv"), 100000)
+	mk(t, filepath.Join(o, "show", "e2.mkv"), 101000)
+	mk(t, filepath.Join(o, "show", "e3.mkv"), 102000)
+	mk(t, filepath.Join(o, "film.mkv"), 900000)
+	ff, log := fakeFF(t)
+	var stdout, stderr bytes.Buffer
+	if code := run(append([]string{"compare-presets", o, "-clips", ""}, ff...), &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s\n%s", code, stderr.String(), stdout.String())
+	}
+	s := stdout.String()
+	for _, want := range []string{"2 batch group(s):", "3 files", "testing show/e2.mkv", "testing film.mkv",
+		"Running each preset on samples of 2 file(s)", "Whole folder (" + o + ")", "4 files, 1.15 MB -> about"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("missing %q in:\n%s", want, s)
+		}
+	}
+	for _, line := range strings.Split(log(), "\n") {
+		if strings.Contains(line, " -ss ") && (strings.Contains(line, "show/e1.mkv") || strings.Contains(line, "show/e3.mkv")) {
+			t.Errorf("tested a file that wasn't picked: %s", line)
+		}
+	}
+
+	stdout.Reset()
+	if code := run(append([]string{"compare-presets", o, "-clips", "", "-per-group", "2"}, ff...), &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	if s := stdout.String(); !strings.Contains(s, "testing show/e1.mkv, show/e3.mkv") || !strings.Contains(s, "samples of 3 file(s)") {
+		t.Errorf("two per group:\n%s", s)
 	}
 }

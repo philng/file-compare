@@ -103,10 +103,11 @@ func (m *Model) startEncode() tea.Cmd {
 	m.enc.started = m.now()
 	ch := make(chan tea.Msg, 64)
 	m.enc.events = ch
-	plan, started := m.enc.plan, m.enc.started
+	plan, started, version := m.enc.plan, m.enc.started, m.cfg.Version
 	go func() {
 		var lastSent time.Time
-		err := engine.RunEncode(ctx, plan, engine.EncodeRunOptions{OnEvent: func(e engine.EncodeEvent) {
+		runLog, _ := engine.OpenEncodeLog(plan, plan.NewRoot, started, version)
+		err := engine.RunEncode(ctx, plan, engine.EncodeRunOptions{Log: runLog, OnEvent: func(e engine.EncodeEvent) {
 			if e.Kind == engine.EncodeProgress && time.Since(lastSent) < 200*time.Millisecond {
 				return
 			}
@@ -114,6 +115,7 @@ func (m *Model) startEncode() tea.Cmd {
 			ch <- encodeEventMsg{e}
 		}})
 		html, csv, rerr := engine.WriteEncodeReports(plan, plan.NewRoot, started)
+		_ = engine.CloseEncodeLog(runLog, plan, err)
 		ch <- encodeDoneMsg{err: err, htmlPath: html, csvPath: csv, reportErr: rerr}
 	}()
 	return waitFor(ch)
@@ -196,6 +198,8 @@ func (m Model) handleEncodeKey(key string) (tea.Model, tea.Cmd) {
 		case "b":
 			m.enc.batch = !m.enc.batch
 			m.enc.opts.Batch = m.enc.batch
+		case "t":
+			return m, m.startGrouping()
 		case "enter", "r":
 			if m.enc.plan != nil && len(m.enc.plan.Queued()) > 0 {
 				m.enc.confirm = true
@@ -285,7 +289,7 @@ func (m Model) renderEncode(b *strings.Builder) {
 		if m.enc.opts.TargetVMAF == 0 {
 			adjust = "quality (CRF)"
 		}
-		pairs := []string{"enter", "start", "p", "preset", "s", "quality search on/off", "+/-", adjust, "b", "batch", "esc", "back", "q", "quit"}
+		pairs := []string{"enter", "start", "p", "preset", "s", "quality search on/off", "+/-", adjust, "b", "batch", "t", "test presets", "esc", "back", "q", "quit"}
 		if len(queued) == 0 {
 			pairs = pairs[2:]
 		}
