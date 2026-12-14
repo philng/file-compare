@@ -26,10 +26,22 @@ jobs:
       - name: Install unzip (Windows)
         if: runner.os == 'Windows'
         run: choco install unzip --no-progress -y
-      # Installs the exact Go and golangci-lint versions pinned in mise.toml.
+      # Installs the exact Go, golangci-lint and ffmpeg versions pinned in
+      # mise.toml (cached between runs).
       - uses: jdx/mise-action@v4
         with:
           cache: true
+      # Go's module and build caches live in .cache/ (see mise.toml), plus
+      # golangci-lint's analysis cache.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            .cache
+            ~/.cache/golangci-lint
+          key: go-${{ runner.os }}-${{ hashFiles('go.sum', 'mise.toml') }}-${{ github.sha }}
+          restore-keys: |
+            go-${{ runner.os }}-${{ hashFiles('go.sum', 'mise.toml') }}-
+            go-${{ runner.os }}-
       - name: Show ffmpeg
         if: runner.os != 'macOS'
         run: mise exec -- ffmpeg -hide_banner -version
