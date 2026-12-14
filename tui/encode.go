@@ -20,7 +20,11 @@ type (
 		err  error
 	}
 	encodeEventMsg struct{ ev engine.EncodeEvent }
-	encodeDoneMsg  struct{ err error }
+	encodeDoneMsg  struct {
+		err               error
+		htmlPath, csvPath string
+		reportErr         error
+	}
 )
 
 // encodeState is the part of Model used by the encode screens.
@@ -42,6 +46,9 @@ type encodeState struct {
 	prog    engine.EncodeEvent
 	runErr  error
 	started time.Time
+
+	htmlPath, csvPath string
+	reportErr         error
 }
 
 // initEncode sets the encode options from the config and saved settings.
@@ -96,7 +103,7 @@ func (m *Model) startEncode() tea.Cmd {
 	m.enc.started = m.now()
 	ch := make(chan tea.Msg, 64)
 	m.enc.events = ch
-	plan := m.enc.plan
+	plan, started := m.enc.plan, m.enc.started
 	go func() {
 		var lastSent time.Time
 		err := engine.RunEncode(ctx, plan, engine.EncodeRunOptions{OnEvent: func(e engine.EncodeEvent) {
@@ -106,7 +113,8 @@ func (m *Model) startEncode() tea.Cmd {
 			lastSent = time.Now()
 			ch <- encodeEventMsg{e}
 		}})
-		ch <- encodeDoneMsg{err}
+		html, csv, rerr := engine.WriteEncodeReports(plan, plan.NewRoot, started)
+		ch <- encodeDoneMsg{err: err, htmlPath: html, csvPath: csv, reportErr: rerr}
 	}()
 	return waitFor(ch)
 }
@@ -129,6 +137,7 @@ func (m Model) updateEncode(msg tea.Msg) (Model, tea.Cmd, bool) {
 		return m, waitFor(m.enc.events), true
 	case encodeDoneMsg:
 		m.enc.runErr, m.enc.cancel, m.step = msg.err, nil, stepEncodeDone
+		m.enc.htmlPath, m.enc.csvPath, m.enc.reportErr = msg.htmlPath, msg.csvPath, msg.reportErr
 		m.report.SetContent(m.encodeReportText())
 		m.resize()
 		return m, nil, true
@@ -327,7 +336,16 @@ func (m Model) renderEncode(b *strings.Builder) {
 			fmt.Fprintf(b, " · %s → %s (%.1f%% smaller)", engine.HumanSize(s.SourceBytes), engine.HumanSize(s.OutputBytes),
 				100-float64(s.OutputBytes)/float64(s.SourceBytes)*100)
 		}
+		if s.NotWorth > 0 {
+			fmt.Fprintf(b, "\n%s", dimStyle.Render(fmt.Sprintf("%d not worth encoding: predicted to lose the comparison at the %g%% threshold", s.NotWorth, m.enc.plan.Options.ThresholdPercent)))
+		}
 		b.WriteString("\n\n" + m.report.View() + "\n")
+		switch {
+		case m.enc.reportErr != nil:
+			b.WriteString(errStyle.Render("Report not written: "+m.enc.reportErr.Error()) + "\n")
+		case m.enc.htmlPath != "":
+			b.WriteString(dimStyle.Render("Report: ") + m.enc.htmlPath + "\n" + dimStyle.Render("        ") + m.enc.csvPath + "\n")
+		}
 		b.WriteString(help("↑↓", "scroll", "enter", "compare now", "q", "quit"))
 	}
 }

@@ -204,6 +204,9 @@ type EncodeJob struct {
 	PredictedBytes int64
 	// ExtraSamples is how many extra samples re-checked a close call.
 	ExtraSamples int
+	// NotWorth marks a file skipped because its predicted AV1 size would
+	// lose the comparison.
+	NotWorth bool
 	// Group is the batch the file belongs to (see GroupKey), in target mode.
 	Group      string
 	OutputSize int64
@@ -548,7 +551,7 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 			}
 		}
 		if !worth {
-			j.Status = EncodeSkipped
+			j.Status, j.NotWorth = EncodeSkipped, true
 			j.Note = fmt.Sprintf("Not worth encoding: AV1 predicted at about %s (%.0f%% of the original), which would lose the comparison at the %g%% threshold",
 				HumanSize(j.PredictedBytes), float64(j.PredictedBytes)/float64(j.Source.Size)*100, o.ThresholdPercent)
 			if j.ExtraSamples > 0 {
@@ -1075,13 +1078,16 @@ func (t *tailBuffer) String() string {
 // EncodeSummary totals an encode run.
 type EncodeSummary struct {
 	Total, Queued, Encoded, Skipped, Failed, Cancelled int
+	NotWorth                                           int   // of Skipped: predicted to lose the comparison
 	SourceBytes, OutputBytes                           int64 // encoded files only
+	Time                                               time.Duration
 }
 
 // SummarizeEncode totals a plan.
 func SummarizeEncode(p *EncodePlan) EncodeSummary {
 	s := EncodeSummary{Total: len(p.Jobs)}
 	for _, j := range p.Jobs {
+		s.Time += j.EncodeTime
 		switch j.Status {
 		case EncodeQueued:
 			s.Queued++
@@ -1091,6 +1097,9 @@ func SummarizeEncode(p *EncodePlan) EncodeSummary {
 			s.OutputBytes += j.OutputSize
 		case EncodeSkipped:
 			s.Skipped++
+			if j.NotWorth {
+				s.NotWorth++
+			}
 		case EncodeFailed:
 			s.Failed++
 		case EncodeCancelled:

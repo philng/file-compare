@@ -175,6 +175,12 @@ func TestEncodeUsesTheComparisonThreshold(t *testing.T) {
 	if r := m.encodeReportText(); !strings.Contains(r, "Not worth encoding") || !strings.Contains(r, "15% threshold") {
 		t.Errorf("report:\n%s", r)
 	}
+	if s := screen(m); !strings.Contains(s, "1 not worth encoding") || !strings.Contains(s, "Report: ") {
+		t.Errorf("done screen:\n%s", s)
+	}
+	if b, err := os.ReadFile(m.enc.htmlPath); err != nil || !strings.Contains(string(b), "Not worth encoding (1)") {
+		t.Errorf("HTML report %q: %v", m.enc.htmlPath, err)
+	}
 	if _, err := os.Stat(filepath.Join(f.n, "c.mkv")); err == nil {
 		t.Error("encoded a file that would lose")
 	}

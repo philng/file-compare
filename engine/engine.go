@@ -256,6 +256,9 @@ func ScanFolder(root, label string, exts map[string]bool) (*ScanResult, error) {
 		if de.IsDir() {
 			return nil
 		}
+		if IsReportFile(name) {
+			return nil // a report of an earlier run, even with all files on
+		}
 		if de.Type()&fs.ModeSymlink != 0 {
 			target, err := os.Stat(path)
 			switch {
@@ -792,4 +795,11 @@ func Summarize(p *Plan) Summary {
 		}
 	}
 	return s
+}
+
+// IsReportFile reports whether name is one of the HTML or CSV reports
+// filecompare writes (compare, dry run and encode), which scans ignore.
+func IsReportFile(name string) bool {
+	ext := strings.ToLower(filepath.Ext(name))
+	return strings.HasPrefix(name, "filecompare-") && (ext == ".html" || ext == ".csv")
 }

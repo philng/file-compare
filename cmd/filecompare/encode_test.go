@@ -47,6 +47,9 @@ func TestEncodeCommand(t *testing.T) {
 	if log() != "" {
 		t.Error("dry run ran ffmpeg")
 	}
+	if r, _ := filepath.Glob(filepath.Join(n, "filecompare-encode-*")); len(r) != 0 || strings.Contains(stdout.String(), "Report:") {
+		t.Errorf("dry run wrote a report: %v", r)
+	}
 
 	stdout.Reset()
 	if code := run(append([]string{"encode", o, n, out}, ff...), &stdout, &stderr); code != 0 {
@@ -60,6 +63,10 @@ func TestEncodeCommand(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(n, "a.mkv")); err != nil {
 		t.Error("not encoded")
+	}
+	reports, _ := filepath.Glob(filepath.Join(n, "filecompare-encode-*"))
+	if len(reports) != 2 || !strings.Contains(s, "Report:         "+filepath.Join(n, "filecompare-encode-")) {
+		t.Errorf("reports %v in:\n%s", reports, s)
 	}
 }
 
@@ -176,7 +183,7 @@ func TestEncodeSkipsFilesThatWouldLose(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, stderr.String())
 	}
 	s := stdout.String()
-	for _, want := range []string{"re-checking CRF 16 with 3 more samples", "Skipped: Not worth encoding", "15% threshold", "Skipped:        1"} {
+	for _, want := range []string{"re-checking CRF 16 with 3 more samples", "Skipped: Not worth encoding", "15% threshold", "Skipped:        1  (1 not worth encoding)"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in:\n%s", want, s)
 		}

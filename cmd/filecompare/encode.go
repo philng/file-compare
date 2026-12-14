@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/philng/file-compare/engine"
 )
@@ -66,6 +67,7 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	var exts extList
 	fs.Var(&exts, "ext", "only encode this `extension` (repeatable or comma-separated); default: common video types")
 	allFiles := fs.Bool("all-files", false, "consider every file regardless of extension")
+	reportDir := fs.String("report-dir", "", "where to write the HTML/CSV encode report (default: NEW)")
 	dryRun := fs.Bool("dry-run", false, "list what would be encoded without running ffmpeg")
 	fs.BoolVar(dryRun, "n", false, "shorthand for -dry-run")
 	quiet := fs.Bool("quiet", false, "only print the summary")
@@ -167,6 +169,8 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	live := interactive() && !*quiet
+	queued := len(plan.Queued())
+	started := time.Now()
 	runErr := engine.RunEncode(ctx, plan, engine.EncodeRunOptions{DryRun: *dryRun, OnEvent: func(e engine.EncodeEvent) {
 		if *quiet {
 			return
@@ -203,16 +207,34 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintln(stdout)
 	}
-	fmt.Fprintf(stdout, "Skipped:        %d\n", s.Skipped)
+	fmt.Fprintf(stdout, "Skipped:        %d", s.Skipped)
+	if s.NotWorth > 0 {
+		fmt.Fprintf(stdout, "  (%d not worth encoding)", s.NotWorth)
+	}
+	fmt.Fprintln(stdout)
 	fmt.Fprintf(stdout, "Failed:         %d\n", s.Failed)
 	if s.Cancelled > 0 {
 		fmt.Fprintf(stdout, "Cancelled:      %d  (run the same command again to continue)\n", s.Cancelled)
+	}
+	var reportErr error
+	if !*dryRun && queued > 0 {
+		dir := *reportDir
+		if dir == "" {
+			dir = plan.NewRoot
+		}
+		var htmlPath, csvPath string
+		if htmlPath, csvPath, reportErr = engine.WriteEncodeReports(plan, dir, started); reportErr == nil {
+			fmt.Fprintf(stdout, "Report:         %s\n                %s\n", htmlPath, csvPath)
+		}
 	}
 	switch {
 	case runErr != nil && ctx.Err() != nil:
 		return 130
 	case runErr != nil:
 		fmt.Fprintln(stderr, "error:", runErr)
+		return 1
+	case reportErr != nil:
+		fmt.Fprintln(stderr, "error: writing the report:", reportErr)
 		return 1
 	case s.Failed > 0:
 		return 1
