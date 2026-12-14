@@ -344,23 +344,39 @@ func (m *Model) resize() {
 	m.bar.SetWidth(min(80, w-4))
 	m.fileBar.SetWidth(min(80, w-4))
 	m.table.SetHeight(max(3, m.height-12))
-	m.layoutColumns()
+	if m.plan != nil {
+		m.fillTable()
+	} else {
+		m.layoutColumns()
+	}
 	m.report.SetWidth(w)
 	m.report.SetHeight(max(3, m.height-14))
 }
 
+// narrow drops the "Kept" size column so the table fits 80-column terminals.
+func (m *Model) narrow() bool { return m.width < 100 }
+
 func (m *Model) layoutColumns() {
 	w := max(60, m.width)
-	sizeW, pctW, keepW := 11, 8, 18
-	nameW := w - 3*sizeW - pctW - keepW - 12
-	m.table.SetColumns([]table.Column{
-		{Title: "File", Width: max(16, nameW)},
+	sizeW, pctW, compW, keepW := 11, 8, 13, 18
+	sizeCols := 3
+	if m.narrow() {
+		sizeCols = 2
+	}
+	nameW := w - sizeCols*sizeW - pctW - compW - keepW - 2*(sizeCols+4)
+	cols := []table.Column{
+		{Title: "File", Width: max(12, nameW)},
 		{Title: "Original", Width: sizeW},
 		{Title: "AV1", Width: sizeW},
-		{Title: "Kept", Width: sizeW},
-		{Title: "Saved", Width: pctW},
-		{Title: "Keep", Width: keepW},
-	})
+		{Title: "Compression", Width: compW},
+	}
+	if !m.narrow() {
+		cols = append(cols, table.Column{Title: "Kept", Width: sizeW})
+	}
+	cols = append(cols, table.Column{Title: "Saved", Width: pctW}, table.Column{Title: "Keep", Width: keepW})
+	// Rows must match the columns, so clear them before changing the layout.
+	m.table.SetRows(nil)
+	m.table.SetColumns(cols)
 	m.table.SetWidth(w)
 }
 
@@ -398,10 +414,19 @@ func (m *Model) fillTable() {
 		if p, ok := d.SavedPercent(); ok {
 			pct = fmt.Sprintf("%.1f%%", p)
 		}
-		rows = append(rows, table.Row{d.Name(), sizeCell(d.Original), sizeCell(d.New), sizeCell(d.Winner), pct, keepLabel(d)})
+		comp := "–"
+		if c, ok := d.CompressionPercent(); ok {
+			comp = fmt.Sprintf("%.1f%%", c)
+		}
+		row := table.Row{d.Name(), sizeCell(d.Original), sizeCell(d.New), comp}
+		if !m.narrow() {
+			row = append(row, sizeCell(d.Winner))
+		}
+		rows = append(rows, append(row, pct, keepLabel(d)))
 	}
+	cursor := m.table.Cursor()
 	m.table.SetRows(rows)
-	m.table.SetCursor(0)
+	m.table.SetCursor(min(cursor, max(0, len(rows)-1)))
 }
 
 func help(pairs ...string) string {
@@ -419,8 +444,8 @@ func (m Model) foldersLine() string {
 }
 
 func summaryLine(s engine.Summary) string {
-	return fmt.Sprintf("Pairs: %d · AV1 kept: %s · original kept: %d · missing AV1: %d · missing original: %d · errors: %s · skipped: %s · saves %s of %s (%.1f%%)",
-		s.Pairs, okStyle.Render(itoa(s.KeptNew)), s.KeptOriginal, s.MissingNew, s.MissingOriginal,
+	return fmt.Sprintf("Pairs: %d · AV1 compression: %.1f%% · AV1 kept: %s · original kept: %d · missing AV1: %d · missing original: %d · errors: %s · skipped: %s · saves %s of %s (%.1f%%)",
+		s.Pairs, s.CompressionPercent(), okStyle.Render(itoa(s.KeptNew)), s.KeptOriginal, s.MissingNew, s.MissingOriginal,
 		errCount(s.Errors+s.Failed+s.Cancelled), warnCount(s.Warnings),
 		engine.HumanSize(s.SavedBytes()), engine.HumanSize(s.OriginalBytes), s.SavedPercent())
 }

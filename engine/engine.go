@@ -120,6 +120,16 @@ func (d *Decision) SavedBytes() (int64, bool) {
 	return d.Original.Size - d.Winner.Size, true
 }
 
+// CompressionPercent is how much smaller the AV1 file is than the original,
+// as a percentage of the original, whichever copy is kept. It is negative
+// when the AV1 file is bigger. ok is false unless both files exist.
+func (d *Decision) CompressionPercent() (float64, bool) {
+	if d.Original == nil || d.New == nil || d.Status == Error || d.Original.Size == 0 {
+		return 0, false
+	}
+	return float64(d.Original.Size-d.New.Size) / float64(d.Original.Size) * 100, true
+}
+
 // SavedPercent is the saving as a percentage of the original size.
 func (d *Decision) SavedPercent() (float64, bool) {
 	saved, ok := d.SavedBytes()
@@ -724,6 +734,15 @@ type Summary struct {
 
 // SavedBytes is the space saved across matched pairs.
 func (s Summary) SavedBytes() int64 { return s.OriginalBytes - s.KeptBytes }
+
+// CompressionPercent is how much smaller the AV1 files are than their
+// originals across all matched pairs, whichever copies are kept.
+func (s Summary) CompressionPercent() float64 {
+	if s.OriginalBytes == 0 {
+		return 0
+	}
+	return float64(s.OriginalBytes-s.NewBytes) / float64(s.OriginalBytes) * 100
+}
 
 // SavedPercent is SavedBytes as a percentage of the originals' size.
 func (s Summary) SavedPercent() float64 {

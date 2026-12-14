@@ -61,8 +61,9 @@ Options:
 func line(d *engine.Decision) string {
 	if d.IsPair() {
 		p, _ := d.SavedPercent()
-		return fmt.Sprintf("%-22s %s  [%s -> %s, saved %.1f%%]  %s", d.Status.Label(), d.Name(),
-			engine.HumanSize(d.Original.Size), engine.HumanSize(d.Winner.Size), p,
+		c, _ := d.CompressionPercent()
+		return fmt.Sprintf("%-22s %s  [original %s, AV1 %s (compression %.1f%%), kept %s, saved %.1f%%]  %s", d.Status.Label(), d.Name(),
+			engine.HumanSize(d.Original.Size), engine.HumanSize(d.New.Size), c, engine.HumanSize(d.Winner.Size), p,
 			strings.ReplaceAll(string(d.Outcome), "_", " "))
 	}
 	return fmt.Sprintf("%-22s %s  %s", d.Status.Label(), d.Name(), d.Note)
@@ -172,6 +173,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	fmt.Fprintf(stdout, "  (skipped, already in Output: %d)\n", s.SkippedExists)
+	fmt.Fprintf(stdout, "AV1 compression:        %.1f%% (%s of AV1 files vs %s of originals)\n",
+		s.CompressionPercent(), engine.HumanSize(s.NewBytes), engine.HumanSize(s.OriginalBytes))
 	fmt.Fprintf(stdout, "Space saved:            %s of %s (%.1f%%)\n",
 		engine.HumanSize(s.SavedBytes()), engine.HumanSize(s.OriginalBytes), s.SavedPercent())
 	if err != nil {

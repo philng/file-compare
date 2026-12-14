@@ -572,3 +572,55 @@ func TestRunCancelledMidCopyLeavesNoPartialFile(t *testing.T) {
 		t.Error("source changed after cancel")
 	}
 }
+
+func TestCompressionPercent(t *testing.T) {
+	o, n, out := dirs(t)
+	makeFile(t, filepath.Join(o, "a.mkv"), 1000)
+	makeFile(t, filepath.Join(n, "a.mkv"), 250) // 75% smaller, AV1 kept
+	makeFile(t, filepath.Join(o, "b.mkv"), 1000)
+	makeFile(t, filepath.Join(n, "b.mkv"), 950) // 5% smaller, original kept
+	makeFile(t, filepath.Join(o, "c.mkv"), 1000)
+	makeFile(t, filepath.Join(n, "c.mkv"), 1100) // AV1 10% bigger
+	makeFile(t, filepath.Join(o, "d.mkv"), 10)   // no AV1
+	p := plan(t, o, n, out, DefaultOptions())
+	want := map[string]float64{"a.mkv": 75, "b.mkv": 5, "c.mkv": -10}
+	for _, d := range p.Decisions {
+		c, ok := d.CompressionPercent()
+		if w, has := want[d.Name()]; has {
+			if !ok || math.Abs(c-w) > 1e-9 {
+				t.Errorf("%s: compression %.2f, want %.2f", d.Name(), c, w)
+			}
+		} else if ok {
+			t.Errorf("%s: compression without an AV1 file", d.Name())
+		}
+	}
+	// Compression is about the AV1 files; saving is about what is kept.
+	s := Summarize(p)
+	if math.Abs(s.CompressionPercent()-(3000-2300)/3000.0*100) > 1e-9 {
+		t.Errorf("overall compression %.2f", s.CompressionPercent())
+	}
+	if math.Abs(s.SavedPercent()-25) > 1e-9 {
+		t.Errorf("overall saved %.2f", s.SavedPercent())
+	}
+
+	htmlPath, csvPath, err := WriteReports(p, t.TempDir(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, _ := os.ReadFile(htmlPath)
+	if !strings.Contains(string(h), "AV1 compression") || !strings.Contains(string(h), "75.0%") {
+		t.Error("html missing compression")
+	}
+	f, _ := os.Open(csvPath)
+	defer f.Close()
+	rows, _ := csv.NewReader(f).ReadAll()
+	col := -1
+	for i, c := range rows[0] {
+		if c == "compression_percent" {
+			col = i
+		}
+	}
+	if col < 0 || rows[3][0] != "c.mkv" || rows[3][col] != "-10.0" {
+		t.Errorf("csv compression column: %v", rows)
+	}
+}
