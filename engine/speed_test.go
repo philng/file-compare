@@ -320,3 +320,18 @@ func TestRemaining(t *testing.T) {
 		}
 	}
 }
+
+func TestPresetResultSummary(t *testing.T) {
+	const mb = 1 << 20
+	r := PresetResult{CRF: 33, VMAF: 95.087, FileBytes: 100 * mb, Duration: 3600,
+		SampleSeconds: 80, SampleBytes: 80 * mb, Bytes: 32 * mb, SearchTime: 5 * time.Minute, SampleEncodeTime: 40 * time.Second}
+	// Video at 40%: 1 MB/s -> 0.4 MB/s over an hour, floored at the AV1 video.
+	want := "CRF 33, VMAF 95.09, about " + strconv.FormatFloat(float64(r.EstimatedBytes())/float64(r.FileBytes)*100, 'f', 0, 64) +
+		"% of original (" + HumanSize(r.EstimatedBytes()) + "), about 35m0s to encode"
+	if got := r.Summary(); got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+	if got := (PresetResult{Note: "VMAF 95 not reached"}).Summary(); got != "VMAF 95 not reached" {
+		t.Errorf("note: %q", got)
+	}
+}

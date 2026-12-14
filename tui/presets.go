@@ -301,11 +301,7 @@ func (m Model) renderPresets(b *strings.Builder) {
 			fmt.Fprintf(b, "%d/%d  %s\n\n", m.pre.tested, m.pre.all, name)
 		}
 		for _, r := range m.pre.results {
-			line := fmt.Sprintf("%s · %s: CRF %d, VMAF %.2f, about %.0f%% of original", filepath.Base(r.File), r.Preset, r.CRF, r.VMAF,
-				float64(r.EstimatedBytes())/float64(max(r.FileBytes, 1))*100)
-			if r.Note != "" {
-				line = fmt.Sprintf("%s · %s: %s", filepath.Base(r.File), r.Preset, r.Note)
-			}
+			line := fmt.Sprintf("%s · %s: %s", filepath.Base(r.File), r.Preset, r.Summary())
 			b.WriteString(okStyle.Render("✓ ") + dimStyle.Render(line) + "\n")
 		}
 		for _, t := range m.pre.tried {

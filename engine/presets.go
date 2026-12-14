@@ -73,6 +73,20 @@ func (r PresetResult) EstimatedTime() time.Duration {
 	return r.SearchTime + time.Duration(float64(r.SampleEncodeTime)*r.Duration/r.SampleSeconds)
 }
 
+// Summary describes the result in one line, e.g. "CRF 33, VMAF 95.09,
+// about 40% of original (1.2 GB), about 45m to encode", or the note.
+func (r PresetResult) Summary() string {
+	if r.Note != "" {
+		return r.Note
+	}
+	est := r.EstimatedBytes()
+	s := fmt.Sprintf("CRF %d, VMAF %.2f, about %.0f%% of original (%s)", r.CRF, r.VMAF, float64(est)/float64(max(r.FileBytes, 1))*100, HumanSize(est))
+	if t := r.EstimatedTime(); t > 0 {
+		s += ", about " + RoundDuration(t) + " to encode"
+	}
+	return s
+}
+
 // PresetCompareOptions control ComparePresets.
 type PresetCompareOptions struct {
 	FFmpeg, FFprobe string
