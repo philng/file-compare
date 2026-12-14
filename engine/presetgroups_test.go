@@ -25,7 +25,7 @@ func TestGroupOriginals(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(o, "done.mkv"), []byte("FAKEAV1 crf=30 base=110\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	opts, _ := fakeOptions(t, DefaultEncodeOptions())
+	opts, _ := fakeOptions(t, fakeDefaults())
 	var probed []int
 	groups, warnings, err := GroupOriginals(context.Background(), o, opts, func(done, total int) { probed = append(probed, done) })
 	if err != nil || len(warnings) != 0 {
@@ -70,7 +70,7 @@ func TestComparePresetsUsesFolderGrain(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(o, "anime", BatchMarker), []byte("grain=0\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	opts, cmds := fakeOptions(t, DefaultEncodeOptions())
+	opts, cmds := fakeOptions(t, fakeDefaults())
 	results, err := ComparePresets(context.Background(), []string{filepath.Join(o, "anime", "a1.mkv")},
 		PresetCompareOptions{FFmpeg: opts.FFmpeg, FFprobe: opts.FFprobe, OriginalRoot: o})
 	if err != nil {

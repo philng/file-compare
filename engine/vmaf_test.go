@@ -24,7 +24,7 @@ func TestWorstFramesMustPassToo(t *testing.T) {
 	base := t.TempDir()
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000)
-	opts, _ := fakeOptions(t, DefaultEncodeOptions())
+	opts, _ := fakeOptions(t, fakeDefaults())
 	// The mean reaches 95 at CRF 30, but one frame in 20 is 8 points lower,
 	// so the worst 5% only reach 90 (95 - margin 5) at CRF 24.
 	t.Setenv(fakeff.EnvVMAFDip, "8")
@@ -58,7 +58,7 @@ func TestMisalignedSampleFramesFailClearly(t *testing.T) {
 	base := t.TempDir()
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000)
-	opts, cmds := fakeOptions(t, DefaultEncodeOptions())
+	opts, cmds := fakeOptions(t, fakeDefaults())
 	t.Setenv(fakeff.EnvFrameMismatch, "1")
 	plan := runFake(t, o, n, opts)
 	if j := plan.Jobs[0]; j.Status != EncodeFailed || !strings.Contains(j.Note, "99 frames but the source sample has 100") {

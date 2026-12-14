@@ -19,6 +19,15 @@ func TestMain(m *testing.M) {
 	os.Exit(fakeff.MainWithBuild(m.Run, &fakeFFmpeg))
 }
 
+// fakeDefaults are the default options with VMAF target 95, which the
+// fake encoder's VMAF curve and these tests' expected CRFs are built
+// around; the shipped default target is lower.
+func fakeDefaults() EncodeOptions {
+	o := DefaultEncodeOptions()
+	o.TargetVMAF = 95
+	return o
+}
+
 // fakeOptions points the encoder at the fake and returns the log of the
 // command lines it receives.
 func fakeOptions(t *testing.T, o EncodeOptions) (EncodeOptions, func() [][]string) {
@@ -67,11 +76,11 @@ func fixedCRF(crf int) EncodeOptions {
 
 func TestPresets(t *testing.T) {
 	q, err := EncodeOptionsFor(PresetFast)
-	if err != nil || q.Preset != 6 || q.TargetVMAF != 95 || q.FilmGrain != 8 || q.KeyframeSeconds != 10 {
+	if err != nil || q.Preset != 6 || q.TargetVMAF != 93 || q.FilmGrain != 8 || q.KeyframeSeconds != 10 {
 		t.Errorf("fast = %+v, %v", q, err)
 	}
 	c, err := EncodeOptionsFor(PresetSmall)
-	if err != nil || c.Preset != 4 || c.TargetVMAF != 94 || c.FilmGrain != 8 {
+	if err != nil || c.Preset != 4 || c.TargetVMAF != q.TargetVMAF || c.FilmGrain != 8 {
 		t.Errorf("small = %+v, %v", c, err)
 	}
 	if _, err := EncodeOptionsFor("tiny"); err == nil {
@@ -212,7 +221,7 @@ func TestFixedCRFEncode(t *testing.T) {
 	for _, want := range []string{
 		"-c:v libsvtav1", "-preset 6", "-crf 30", "-pix_fmt yuv420p10le",
 		"-g 240", // 23.976 fps × 10 s
-		"-svtav1-params tune=0:film-grain=8",
+		"-svtav1-params tune=0:enable-variance-boost=1:film-grain=8",
 		"-map 0:v:1", // the main video, not the cover art
 		"-map 0:a?", "-map 0:s?", "-c:a copy", "-c:s copy", "-c:s:0 srt", "-map_chapters 0",
 		"-color_primaries bt709", "-f matroska",
@@ -272,7 +281,7 @@ func TestTargetQualitySearch(t *testing.T) {
 	base := t.TempDir()
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	makeFile(t, filepath.Join(o, "a.mkv"), 100000)
-	opts, cmds := fakeOptions(t, DefaultEncodeOptions())
+	opts, cmds := fakeOptions(t, fakeDefaults())
 	// Fake VMAF = 110 - 0.5 × CRF, so VMAF 95 is reached up to CRF 30.
 	plan, _ := BuildEncodePlan(o, n, "", opts)
 	var steps []EncodeEvent
@@ -329,7 +338,7 @@ func TestTargetUnreachableOrNotWorthIt(t *testing.T) {
 	base := t.TempDir()
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	makeFile(t, filepath.Join(o, "a.mkv"), 100000)
-	opts, cmds := fakeOptions(t, DefaultEncodeOptions())
+	opts, cmds := fakeOptions(t, fakeDefaults())
 	t.Setenv(fakeff.EnvVMAFBase, "80") // never reaches 95
 	plan, _ := BuildEncodePlan(o, n, "", opts)
 	if err := RunEncode(context.Background(), plan, EncodeRunOptions{}); err != nil {
@@ -415,7 +424,7 @@ func TestMissingToolsReported(t *testing.T) {
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	makeFile(t, filepath.Join(o, "a.mkv"), 100)
 
-	opts, _ := fakeOptions(t, DefaultEncodeOptions())
+	opts, _ := fakeOptions(t, fakeDefaults())
 	t.Setenv(fakeff.EnvNoVMAF, "1")
 	plan, _ := BuildEncodePlan(o, n, "", opts)
 	if err := RunEncode(context.Background(), plan, EncodeRunOptions{}); err == nil || !strings.Contains(err.Error(), "libvmaf") {
@@ -444,7 +453,7 @@ func TestDryRunEncodesNothing(t *testing.T) {
 	base := t.TempDir()
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	makeFile(t, filepath.Join(o, "a.mkv"), 100)
-	opts, cmds := fakeOptions(t, DefaultEncodeOptions())
+	opts, cmds := fakeOptions(t, fakeDefaults())
 	plan, _ := BuildEncodePlan(o, n, "", opts)
 	if err := RunEncode(context.Background(), plan, EncodeRunOptions{DryRun: true}); err != nil {
 		t.Fatal(err)
@@ -469,7 +478,7 @@ func TestParseProbe(t *testing.T) {
 	if _, err := parseProbe([]byte(`{"streams":[{"codec_type":"audio"}]}`)); err == nil {
 		t.Error("no video accepted")
 	}
-	if g := videoArgs(DefaultEncodeOptions(), info, 30, 0); argValue(g, "-g") != "250" || argValue(g, "-svtav1-params") != "tune=0" {
+	if g := videoArgs(DefaultEncodeOptions(), info, 30, 0); argValue(g, "-g") != "250" || argValue(g, "-svtav1-params") != "tune=0:enable-variance-boost=1" {
 		t.Errorf("args %v", g)
 	}
 }
@@ -492,7 +501,7 @@ func TestEncodeCancelledBeforeStart(t *testing.T) {
 
 func TestCheckToolsErrorsMatchErrTools(t *testing.T) {
 	base := t.TempDir()
-	opts, _ := fakeOptions(t, DefaultEncodeOptions())
+	opts, _ := fakeOptions(t, fakeDefaults())
 	missing := opts
 	missing.FFprobe = filepath.Join(base, "no-such-ffprobe")
 	err := CheckTools(context.Background(), missing)
@@ -513,7 +522,7 @@ func TestEncodeLogRecordsFFmpeg(t *testing.T) {
 	base := t.TempDir()
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	makeFile(t, filepath.Join(o, "a.mkv"), 100)
-	opts, _ := fakeOptions(t, DefaultEncodeOptions())
+	opts, _ := fakeOptions(t, fakeDefaults())
 	plan, err := BuildEncodePlan(o, n, "", opts)
 	if err != nil {
 		t.Fatal(err)
@@ -536,7 +545,7 @@ func TestEncodeLogRecordsFFmpeg(t *testing.T) {
 }
 
 func TestCheckVMAF(t *testing.T) {
-	opts, _ := fakeOptions(t, DefaultEncodeOptions())
+	opts, _ := fakeOptions(t, fakeDefaults())
 	if err := CheckVMAF(context.Background(), opts.FFmpeg); err != nil {
 		t.Errorf("fake with VMAF: %v", err)
 	}

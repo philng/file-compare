@@ -29,7 +29,7 @@ func worthRun(t *testing.T, extraScale string, edit func(*EncodeOptions)) (*Enco
 	base := t.TempDir()
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	makeFile(t, filepath.Join(o, "a.mkv"), 100000)
-	opts, cmds := fakeOptions(t, DefaultEncodeOptions())
+	opts, cmds := fakeOptions(t, fakeDefaults())
 	t.Setenv(fakeff.EnvVMAFBase, "103")
 	t.Setenv(fakeff.EnvExtraScale, extraScale)
 	if edit != nil {
@@ -64,7 +64,7 @@ func TestCloseCallRecheckedAndConfirmed(t *testing.T) {
 	}
 
 	// The re-check is cached: running again doesn't sample again.
-	opts, cmds2 := fakeOptions(t, DefaultEncodeOptions())
+	opts, cmds2 := fakeOptions(t, fakeDefaults())
 	plan, _ := BuildEncodePlan(filepath.Join(filepath.Dir(n), "o"), n, "", opts)
 	if err := RunEncode(context.Background(), plan, EncodeRunOptions{}); err != nil {
 		t.Fatal(err)

@@ -40,7 +40,7 @@ func TestEncodeScreenEncodesMissingFiles(t *testing.T) {
 		t.Fatalf("step %d, err %v", m.step, m.enc.planErr)
 	}
 	s := screen(m)
-	for _, want := range []string{"To encode: ", "c.mkv", "d.mkv", "skip: Already done", "Preset: ", "fast", "VMAF 95"} {
+	for _, want := range []string{"To encode: ", "c.mkv", "d.mkv", "skip: Already done", "Preset: ", "fast", "VMAF 93"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("setup missing %q:\n%s", want, s)
 		}
@@ -75,15 +75,15 @@ func TestEncodeScreenEncodesMissingFiles(t *testing.T) {
 func TestEncodeSettingsKeys(t *testing.T) {
 	f := setup(t)
 	m, _ := press(t, f.encodeModel(t), "enter", "enter", "enter", "e")
-	if m.enc.opts.TargetVMAF != 95 || m.enc.opts.Preset != 6 {
+	if m.enc.opts.TargetVMAF != 93 || m.enc.opts.Preset != 6 {
 		t.Fatalf("defaults %+v", m.enc.opts)
 	}
 	m, _ = press(t, m, "p")
-	if m.enc.preset != engine.PresetSmall || m.enc.opts.Preset != 4 || m.enc.opts.TargetVMAF != 94 || m.enc.opts.FilmGrain != 8 {
+	if m.enc.preset != engine.PresetSmall || m.enc.opts.Preset != 4 || m.enc.opts.TargetVMAF != 93 || m.enc.opts.FilmGrain != 8 {
 		t.Errorf("small %+v", m.enc.opts)
 	}
 	m, _ = press(t, m, "+")
-	if m.enc.opts.TargetVMAF != 94.5 {
+	if m.enc.opts.TargetVMAF != 93.5 {
 		t.Errorf("vmaf %v", m.enc.opts.TargetVMAF)
 	}
 	m, _ = press(t, m, "s")
@@ -170,7 +170,7 @@ func TestEncodeUsesTheComparisonThreshold(t *testing.T) {
 	f := setup(t)
 	mk(t, filepath.Join(f.o, "c.mkv"), 100000)
 	m0 := f.encodeModel(t)
-	t.Setenv(fakeff.EnvVMAFBase, "103") // predicted margin 13.6%
+	t.Setenv(fakeff.EnvVMAFBase, "101") // VMAF 93 at CRF 16: predicted margin 13.6%
 	m0.opts.ThresholdPercent = 15
 	m, _ := press(t, m0, "enter", "enter", "enter", "e", "enter", "y")
 	if m.step != stepEncodeDone {

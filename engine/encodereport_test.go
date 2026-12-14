@@ -21,7 +21,7 @@ func encodeReportPlan(t *testing.T) *EncodePlan {
 	makeVideoFile(t, filepath.Join(o, "close & call.mkv"), 103, 100000)
 	makeFile(t, filepath.Join(o, "done.mkv"), 1000)
 	makeFile(t, filepath.Join(n, "done.mkv"), 500)
-	opts, _ := fakeOptions(t, DefaultEncodeOptions())
+	opts, _ := fakeOptions(t, fakeDefaults())
 	opts.Batch = false
 	plan, err := BuildEncodePlan(o, n, "", opts)
 	if err != nil {

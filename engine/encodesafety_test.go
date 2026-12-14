@@ -20,7 +20,7 @@ func twoFileEncode(t *testing.T) (*EncodePlan, func() [][]string) {
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000)
 	makeVideoFile(t, filepath.Join(o, "b.mkv"), 103, 100000) // a close call that loses
-	opts, cmds := fakeOptions(t, DefaultEncodeOptions())
+	opts, cmds := fakeOptions(t, fakeDefaults())
 	opts.Batch = false
 	plan, err := BuildEncodePlan(o, n, "", opts)
 	if err != nil {
