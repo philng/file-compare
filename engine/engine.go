@@ -154,6 +154,8 @@ type Plan struct {
 	ThresholdPercent float64
 	DryRun           bool
 	Decisions        []*Decision
+	// Warnings lists folders and files the scan had to skip.
+	Warnings []Warning
 }
 
 // ByStatus returns decisions with the given status.
@@ -180,56 +182,115 @@ func matchKey(rel string) string {
 	return strings.ToLower(strings.TrimSuffix(rel, filepath.Ext(rel)))
 }
 
-// ScanFolder lists the files under root, keyed by matchKey. Keys with more
-// than one file (same name, different extension) are returned in dupes.
-func ScanFolder(root string, exts map[string]bool) (unique map[string]*FileEntry, dupes map[string][]*FileEntry, err error) {
+// Warning is something the scan skipped that the user should know about,
+// such as a folder that could not be read or a symlink that was not followed.
+type Warning struct {
+	Folder  string // "Original" or "New"
+	Path    string // full path
+	Rel     string // path relative to the scanned folder, using '/'
+	Message string
+}
+
+// ScanResult is what ScanFolder found.
+type ScanResult struct {
+	// Files with a unique match key.
+	Files map[string]*FileEntry
+	// Dupes are keys shared by more than one file (same name, different extension).
+	Dupes map[string][]*FileEntry
+	// Warnings lists what was skipped and why.
+	Warnings []Warning
+}
+
+// ScanFolder lists the files under root, keyed by matchKey. Hidden files and
+// folders (names starting with ".") and files with other extensions are
+// ignored on purpose. Anything else that cannot be included, such as an
+// unreadable folder or a symlink, is reported in Warnings rather than skipped
+// silently. label ("Original" or "New") is copied into each warning.
+func ScanFolder(root, label string, exts map[string]bool) (*ScanResult, error) {
+	// Follow a symlinked root folder itself; WalkDir would not descend into it.
+	walkRoot := root
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		walkRoot = resolved
+	}
+	res := &ScanResult{Files: map[string]*FileEntry{}, Dupes: map[string][]*FileEntry{}}
 	found := map[string][]*FileEntry{}
-	err = filepath.WalkDir(root, func(path string, de fs.DirEntry, walkErr error) error {
+	wanted := func(name string) bool { return exts == nil || exts[strings.ToLower(filepath.Ext(name))] }
+	warn := func(path, msg string) {
+		rel, err := filepath.Rel(walkRoot, path)
+		if err != nil {
+			rel = path
+		}
+		res.Warnings = append(res.Warnings, Warning{Folder: label, Path: filepath.Join(root, rel), Rel: filepath.ToSlash(rel), Message: msg})
+	}
+	err := filepath.WalkDir(walkRoot, func(path string, de fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			if path == root {
+			if path == walkRoot {
 				return walkErr
 			}
-			return nil // unreadable subfolder: skip it
+			warn(path, "Folder could not be read, so its files were not compared: "+errText(walkErr))
+			return nil
 		}
 		name := de.Name()
-		if path != root && strings.HasPrefix(name, ".") {
+		if path != walkRoot && strings.HasPrefix(name, ".") {
 			if de.IsDir() {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if !de.Type().IsRegular() {
+		if de.IsDir() {
 			return nil
 		}
-		if exts != nil && !exts[strings.ToLower(filepath.Ext(name))] {
+		if de.Type()&fs.ModeSymlink != 0 {
+			target, err := os.Stat(path)
+			switch {
+			case err != nil:
+				if wanted(name) {
+					warn(path, "Broken symlink skipped: "+errText(err))
+				}
+			case target.IsDir():
+				warn(path, "Symlinked folder not followed, so its files were not compared")
+			case wanted(name):
+				warn(path, "Symlinked file skipped; only real files are compared")
+			}
+			return nil
+		}
+		if !de.Type().IsRegular() || !wanted(name) {
 			return nil
 		}
 		info, err := de.Info()
 		if err != nil {
+			warn(path, "File could not be read: "+errText(err))
 			return nil
 		}
-		rel, err := filepath.Rel(root, path)
+		rel, err := filepath.Rel(walkRoot, path)
 		if err != nil {
 			return nil
 		}
 		rel = filepath.ToSlash(rel)
 		k := matchKey(rel)
-		found[k] = append(found[k], &FileEntry{Path: path, Rel: rel, Size: info.Size()})
+		found[k] = append(found[k], &FileEntry{Path: filepath.Join(root, filepath.FromSlash(rel)), Rel: rel, Size: info.Size()})
 		return nil
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	unique = map[string]*FileEntry{}
-	dupes = map[string][]*FileEntry{}
 	for k, v := range found {
 		if len(v) == 1 {
-			unique[k] = v[0]
+			res.Files[k] = v[0]
 		} else {
-			dupes[k] = v
+			res.Dupes[k] = v
 		}
 	}
-	return unique, dupes, nil
+	return res, nil
+}
+
+// errText strips the path from an os error, since the warning shows it.
+func errText(err error) string {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return pe.Err.Error()
+	}
+	return err.Error()
 }
 
 func within(child, parent string) bool {
@@ -309,14 +370,16 @@ func BuildPlan(original, newDir, output string, opts Options) (*Plan, error) {
 		return nil, errors.New("threshold must be zero or positive")
 	}
 	exts := extSet(opts)
-	origFiles, origDupes, err := ScanFolder(original, exts)
+	origScan, err := ScanFolder(original, "Original", exts)
 	if err != nil {
 		return nil, fmt.Errorf("scanning Original folder: %w", err)
 	}
-	newFiles, newDupes, err := ScanFolder(newDir, exts)
+	newScan, err := ScanFolder(newDir, "New", exts)
 	if err != nil {
 		return nil, fmt.Errorf("scanning New folder: %w", err)
 	}
+	origFiles, origDupes := origScan.Files, origScan.Dupes
+	newFiles, newDupes := newScan.Files, newScan.Dupes
 
 	keySet := map[string]bool{}
 	for _, m := range []map[string]*FileEntry{origFiles, newFiles} {
@@ -336,7 +399,8 @@ func BuildPlan(original, newDir, output string, opts Options) (*Plan, error) {
 	sort.Strings(keys)
 
 	plan := &Plan{OriginalRoot: original, NewRoot: newDir, OutputRoot: output,
-		ThresholdPercent: opts.ThresholdPercent, DryRun: true}
+		ThresholdPercent: opts.ThresholdPercent, DryRun: true,
+		Warnings: append(origScan.Warnings, newScan.Warnings...)}
 
 	for _, k := range keys {
 		o, n := origFiles[k], newFiles[k]
@@ -579,6 +643,7 @@ func copyFile(ctx context.Context, src, dest string, progress func(int64)) (err 
 // Summary totals a plan.
 type Summary struct {
 	Pairs, KeptNew, KeptOriginal, MissingNew, MissingOriginal, Errors int
+	Warnings                                                          int
 	Copied, Planned, SkippedExists, Failed, Cancelled                 int
 	OriginalBytes, KeptBytes, NewBytes                                int64 // matched pairs only
 }
@@ -596,7 +661,7 @@ func (s Summary) SavedPercent() float64 {
 
 // Summarize totals a plan.
 func Summarize(p *Plan) Summary {
-	var s Summary
+	s := Summary{Warnings: len(p.Warnings)}
 	for _, d := range p.Decisions {
 		switch d.Status {
 		case KeepNew:

@@ -301,3 +301,27 @@ func TestProgramEndToEnd(t *testing.T) {
 		t.Errorf("copied %d", s.Copied)
 	}
 }
+
+func TestWarningsShownAndToggled(t *testing.T) {
+	f := setup(t)
+	if err := os.Symlink(filepath.Join(f.o, "a.mp4"), filepath.Join(f.n, "linked.mkv")); err != nil {
+		t.Skip(err)
+	}
+	m, _ := press(t, f.model(), "enter", "enter", "enter")
+	s := screen(m)
+	if !strings.Contains(s, "1 item(s) were skipped while scanning") || !strings.Contains(s, "skipped items") {
+		t.Fatalf("preview:\n%s", s)
+	}
+	m, _ = press(t, m, "w")
+	if !m.showWarnings || !strings.Contains(screen(m), "Symlinked file skipped") {
+		t.Fatalf("warnings view:\n%s", screen(m))
+	}
+	m, _ = press(t, m, "w")
+	if m.showWarnings || !strings.Contains(screen(m), "a.mp4") {
+		t.Error("w should toggle back to the table")
+	}
+	m, _ = press(t, m, "d")
+	if !strings.Contains(m.reportText(), "Skipped while scanning, not compared (1)") {
+		t.Errorf("results view:\n%s", m.reportText())
+	}
+}

@@ -126,6 +126,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 			}
 		}
 	}
+	for _, w := range plan.Warnings {
+		// Always shown, even with -quiet: these files were not compared.
+		fmt.Fprintf(stdout, "%-22s %s  %s\n", "Warning ("+w.Folder+")", w.Path, w.Message)
+	}
 
 	s := engine.Summarize(plan)
 	dir := *reportDir
@@ -141,6 +145,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "Missing from New:       %d\n", s.MissingNew)
 	fmt.Fprintf(stdout, "Missing from Original:  %d\n", s.MissingOriginal)
 	fmt.Fprintf(stdout, "Errors:                 %d\n", s.Errors+s.Failed)
+	fmt.Fprintf(stdout, "Skipped (warnings):     %d\n", s.Warnings)
 	if *dryRun {
 		fmt.Fprintf(stdout, "Would copy:             %d", s.Planned)
 	} else {

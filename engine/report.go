@@ -84,6 +84,9 @@ func WriteCSV(p *Plan, path string) error {
 		_ = w.Write([]string{d.Name(), string(d.Status), origPath, origBytes, newPath, newBytes,
 			kept, keptBytes, saved, pct(d), d.Dest, string(d.Outcome), d.Note})
 	}
+	for _, wr := range p.Warnings {
+		_ = w.Write([]string{wr.Rel, "warning", "", "", "", "", "", "", "", "", "", "", wr.Folder + ": " + wr.Message})
+	}
 	w.Flush()
 	if err := w.Error(); err != nil {
 		return err
@@ -131,6 +134,19 @@ func section(b *strings.Builder, title string, rows []*Decision, empty string) {
 	b.WriteString("</table>\n")
 }
 
+func warnings(b *strings.Builder, ws []Warning) {
+	if len(ws) == 0 {
+		return
+	}
+	esc := html.EscapeString
+	fmt.Fprintf(b, "<h2>Skipped while scanning (%d)</h2><p>These were not compared. Check them by hand.</p>"+
+		"<table><tr><th>Folder</th><th>Path</th><th>Why</th></tr>\n", len(ws))
+	for _, w := range ws {
+		fmt.Fprintf(b, "<tr><td>%s</td><td>%s</td><td class='s-error'>%s</td></tr>\n", esc(w.Folder), esc(w.Path), esc(w.Message))
+	}
+	b.WriteString("</table>\n")
+}
+
 // RenderHTML returns a self-contained HTML report.
 func RenderHTML(p *Plan, when time.Time) string {
 	s := Summarize(p)
@@ -151,6 +167,7 @@ func RenderHTML(p *Plan, when time.Time) string {
 		{"Missing from New", strconv.Itoa(s.MissingNew)},
 		{"Missing from Original", strconv.Itoa(s.MissingOriginal)},
 		{"Errors", strconv.Itoa(s.Errors + s.Failed)},
+		{"Warnings", strconv.Itoa(s.Warnings)},
 		{"Space saved", fmt.Sprintf("%s (%.1f%%)", HumanSize(s.SavedBytes()), s.SavedPercent())},
 		{"Original size", HumanSize(s.OriginalBytes)},
 		{"Output size", HumanSize(s.KeptBytes)},
@@ -168,6 +185,7 @@ func RenderHTML(p *Plan, when time.Time) string {
 		}
 	}
 	section(&b, "Errors", problems, "No errors.")
+	warnings(&b, p.Warnings)
 	section(&b, "Missing files", append(p.ByStatus(MissingNew), p.ByStatus(MissingOriginal)...), "Every file has a match.")
 	section(&b, "Originals kept", p.ByStatus(KeepOriginal), "No originals were kept.")
 	section(&b, "AV1 kept", p.ByStatus(KeepNew), "No AV1 files were kept.")
