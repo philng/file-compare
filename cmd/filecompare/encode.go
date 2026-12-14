@@ -24,7 +24,9 @@ cleanly and removes the half-written file.
 
 Quality is chosen per file by target-quality search: short samples are
 encoded and scored with VMAF until the highest CRF that still reaches
--target-vmaf is found. Give -crf N (or -target-vmaf 0) to turn the search off
+-target-vmaf is found. Similar files (episodes of a season) reuse the CRF
+found for the first one after checking a single sample, and every result is
+remembered in NEW/.filecompare-cache.json for reruns. Give -crf N (or -target-vmaf 0) to turn the search off
 and use one fixed CRF for every file.
 
 Presets (-preset):
@@ -55,6 +57,7 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	samples := fs.Int("samples", def.Samples, "number of samples per file for the search")
 	sampleSecs := fs.Float64("sample-seconds", def.SampleSeconds, "length of each sample in `seconds`")
 	maxSize := fs.Float64("max-size", def.MaxEncodedPercent, "skip a file if AV1 is predicted to be over this `percent` of the original (0 = never skip)")
+	batch := fs.Bool("batch", true, "reuse the CRF found for similar files (same codec, size, frame rate, HDR, bitrate, or a folder holding a "+engine.BatchMarker+" file); -batch=false searches every file")
 	keyframe := fs.Float64("keyframe-seconds", def.KeyframeSeconds, "keyframe interval in `seconds`")
 	ffmpeg := fs.String("ffmpeg", def.FFmpeg, "ffmpeg `program` to run")
 	ffprobe := fs.String("ffprobe", def.FFprobe, "ffprobe `program` to run")
@@ -123,6 +126,9 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	}
 	if set["max-size"] {
 		opts.MaxEncodedPercent = *maxSize
+	}
+	if set["batch"] {
+		opts.Batch = *batch
 	}
 	if set["keyframe-seconds"] {
 		opts.KeyframeSeconds = *keyframe
@@ -214,7 +220,11 @@ func jobResult(j *engine.EncodeJob) string {
 	switch j.Status {
 	case engine.EncodeDone:
 		var parts []string
-		parts = append(parts, "CRF "+strconv.Itoa(j.CRF))
+		crf := "CRF " + strconv.Itoa(j.CRF)
+		if j.CRFFrom != engine.FromFixed && j.CRFFrom != "" {
+			crf += " (" + j.CRFFrom + ")"
+		}
+		parts = append(parts, crf)
 		if j.VMAF > 0 {
 			parts = append(parts, fmt.Sprintf("VMAF %.1f", j.VMAF))
 		}

@@ -124,3 +124,23 @@ func TestRealFFmpegTargetQuality(t *testing.T) {
 	t.Logf("chose CRF %d (VMAF %.2f, grain %d)", j.CRF, j.VMAF, j.FilmGrain)
 	checkAV1(t, filepath.Join(n, "clip.mkv"))
 }
+
+func TestRealFFmpegComparePresets(t *testing.T) {
+	realFFmpeg(t, true)
+	base := t.TempDir()
+	f := filepath.Join(base, "clip.mp4")
+	makeVideo(t, f, "2")
+	res, err := ComparePresets(context.Background(), []string{f}, PresetCompareOptions{ClipSeconds: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res) != 2 {
+		t.Fatalf("results: %+v", res)
+	}
+	for _, r := range res {
+		t.Logf("%s: CRF %d grain %d VMAF %.2f %d bytes (%.0f%%) search %s encode %s", r.Preset, r.CRF, r.FilmGrain, r.VMAF, r.Bytes, r.Percent(), r.SearchTime, r.EncodeTime)
+		if r.Note == "" && (r.Bytes == 0 || r.VMAF <= 0) {
+			t.Errorf("%+v", r)
+		}
+	}
+}

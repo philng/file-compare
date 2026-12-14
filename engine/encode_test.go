@@ -10,22 +10,18 @@ import (
 	"github.com/philng/file-compare/internal/fakeff"
 )
 
-// The test binary doubles as a fake ffmpeg/ffprobe (see internal/fakeff).
+// fakeFFmpeg is the fake ffmpeg/ffprobe (see internal/fakeff), built once.
+var fakeFFmpeg string
+
 func TestMain(m *testing.M) {
-	if fakeff.Enabled() {
-		os.Exit(fakeff.Main(os.Args[1:], os.Stdout, os.Stderr))
-	}
-	os.Exit(m.Run())
+	os.Exit(fakeff.MainWithBuild(m.Run, &fakeFFmpeg))
 }
 
 // fakeOptions points the encoder at the fake and returns the log of the
 // command lines it receives.
 func fakeOptions(t *testing.T, o EncodeOptions) (EncodeOptions, func() [][]string) {
 	t.Helper()
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := fakeFFmpeg
 	log := filepath.Join(t.TempDir(), "ff.log")
 	t.Setenv(fakeff.EnvEnable, "1")
 	t.Setenv(fakeff.EnvLog, log)
@@ -345,7 +341,8 @@ func TestTargetUnreachableOrNotWorthIt(t *testing.T) {
 	}
 
 	// Reachable only at a low CRF, where the file would barely shrink.
-	t.Setenv(fakeff.EnvVMAFBase, "100") // VMAF 95 at CRF 10: size 100%
+	_ = os.Remove(filepath.Join(n, CacheFile)) // the cache would remember the first answer
+	t.Setenv(fakeff.EnvVMAFBase, "100")        // VMAF 95 at CRF 10: size 100%
 	plan, _ = BuildEncodePlan(o, n, "", opts)
 	if err := RunEncode(context.Background(), plan, EncodeRunOptions{}); err != nil {
 		t.Fatal(err)

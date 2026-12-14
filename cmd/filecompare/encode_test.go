@@ -10,20 +10,16 @@ import (
 	"github.com/philng/file-compare/internal/fakeff"
 )
 
-// The test binary doubles as a fake ffmpeg/ffprobe (see internal/fakeff).
+// fakeFFmpeg is the fake ffmpeg/ffprobe (see internal/fakeff), built once.
+var fakeFFmpeg string
+
 func TestMain(m *testing.M) {
-	if fakeff.Enabled() {
-		os.Exit(fakeff.Main(os.Args[1:], os.Stdout, os.Stderr))
-	}
-	os.Exit(m.Run())
+	os.Exit(fakeff.MainWithBuild(m.Run, &fakeFFmpeg))
 }
 
 func fakeFF(t *testing.T) (args []string, log func() string) {
 	t.Helper()
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := fakeFFmpeg
 	logPath := filepath.Join(t.TempDir(), "ff.log")
 	t.Setenv(fakeff.EnvEnable, "1")
 	t.Setenv(fakeff.EnvLog, logPath)
@@ -57,7 +53,7 @@ func TestEncodeCommand(t *testing.T) {
 		t.Fatalf("exit %d: %s\n%s", code, stderr.String(), stdout.String())
 	}
 	s := stdout.String()
-	for _, want := range []string{"target VMAF 95", "CRF 30: VMAF 95.00", "Encoded: CRF 30, VMAF 95.0", "Encoded:        1", "Skipped:        1"} {
+	for _, want := range []string{"target VMAF 95", "CRF 30: VMAF 95.00", "Encoded: CRF 30 (search), VMAF 95.0", "Encoded:        1", "Skipped:        1"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in:\n%s", want, s)
 		}
@@ -79,6 +75,7 @@ func TestEncodeToggleAndPresets(t *testing.T) {
 		{"compact preset", []string{"-preset", "compact", "-crf", "30"}, []string{"-preset 4", "psnr"}, []string{"libvmaf"}},
 		{"override speed and grain", []string{"-preset", "compact", "-speed", "8", "-film-grain", "0", "-crf", "30"}, []string{"-preset 8", "tune=0 "}, []string{"film-grain", "psnr"}},
 		{"search", nil, []string{"libvmaf", "-preset 6"}, nil},
+		{"batch off", []string{"-batch=false"}, []string{"libvmaf"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base := t.TempDir()
@@ -141,5 +138,27 @@ func TestEncodeFailureExitCode(t *testing.T) {
 	stdout.Reset()
 	if code := run(append([]string{"encode", "-crf", "30", o, n}, ff...), &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "libsvtav1") {
 		t.Errorf("exit %d: %s", code, stderr.String())
+	}
+}
+
+func TestComparePresetsCommand(t *testing.T) {
+	base := t.TempDir()
+	f := filepath.Join(base, "film.mkv")
+	mk(t, f, 600000)
+	ff, _ := fakeFF(t)
+	var stdout, stderr bytes.Buffer
+	if code := run(append([]string{"compare-presets", f, "-seconds", "30"}, ff...), &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	s := stdout.String()
+	for _, want := range []string{"File", "quality", "compact", "VMAF", "vs quality"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("missing %q in:\n%s", want, s)
+		}
+	}
+	for _, args := range [][]string{{"compare-presets"}, {"compare-presets", base}} {
+		if code := run(args, &stdout, &stderr); code != 2 {
+			t.Errorf("%v: exit %d", args, code)
+		}
 	}
 }
