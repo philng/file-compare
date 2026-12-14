@@ -30,22 +30,24 @@ import (
 type EncodePreset string
 
 const (
-	// PresetQuality favours speed and a safe quality margin.
-	PresetQuality EncodePreset = "quality"
-	// PresetCompact spends more encoding time for smaller files.
-	PresetCompact EncodePreset = "compact"
+	// PresetFast encodes faster, with a slightly higher VMAF target and
+	// bigger files.
+	PresetFast EncodePreset = "fast"
+	// PresetSmall spends about twice the encoding time for noticeably
+	// smaller files, at a slightly lower VMAF target.
+	PresetSmall EncodePreset = "small"
 )
 
 // EncodePresets lists the presets in the order they are offered.
-var EncodePresets = []EncodePreset{PresetQuality, PresetCompact}
+var EncodePresets = []EncodePreset{PresetFast, PresetSmall}
 
 // Describe is a one-line explanation of the preset.
 func (p EncodePreset) Describe() string {
 	switch p {
-	case PresetCompact:
+	case PresetSmall:
 		return "smaller files, about twice as slow: speed 4, VMAF 94, film grain 8"
 	default:
-		return "faster, extra quality margin: speed 6, VMAF 95, film grain 8"
+		return "faster, bigger files: speed 6, VMAF 95, film grain 8"
 	}
 }
 
@@ -101,9 +103,9 @@ type EncodeOptions struct {
 	AllFiles   bool
 }
 
-// DefaultEncodeOptions returns the quality preset.
+// DefaultEncodeOptions returns the fast preset.
 func DefaultEncodeOptions() EncodeOptions {
-	o, _ := EncodeOptionsFor(PresetQuality)
+	o, _ := EncodeOptionsFor(PresetFast)
 	return o
 }
 
@@ -116,11 +118,11 @@ func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 		Samples: 4, SampleSeconds: 20, ThresholdPercent: DefaultThresholdPercent, Batch: true,
 	}
 	switch p {
-	case PresetQuality, "":
-	case PresetCompact:
+	case PresetFast, "":
+	case PresetSmall:
 		o.Preset, o.TargetVMAF = 4, 94
 	default:
-		return o, fmt.Errorf("unknown preset %q (choose quality or compact)", p)
+		return o, fmt.Errorf("unknown preset %q (choose fast or small)", p)
 	}
 	return o, nil
 }

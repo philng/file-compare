@@ -182,9 +182,9 @@ func (m Model) handlePresetsKey(key string) (tea.Model, tea.Cmd) {
 			m.quitting = true
 			return m, tea.Quit
 		case "1", "2":
-			m.enc.preset = engine.PresetQuality
+			m.enc.preset = engine.PresetFast
 			if key == "2" {
-				m.enc.preset = engine.PresetCompact
+				m.enc.preset = engine.PresetSmall
 			}
 			m.applyPreset()
 			m.save()
@@ -212,7 +212,7 @@ func (m Model) presetsReportText() string {
 func (m Model) renderPresets(b *strings.Builder) {
 	switch m.step {
 	case stepPresetsSetup:
-		b.WriteString(titleStyle.Render("Compare presets") + dimStyle.Render("  tries quality and compact on samples of a typical file from each batch group") + "\n")
+		b.WriteString(titleStyle.Render("Compare presets") + dimStyle.Render("  tries fast and small on samples of a typical file from each batch group") + "\n")
 		b.WriteString(m.foldersLine() + "\n\n")
 		switch {
 		case m.pre.groupErr != nil:
@@ -285,6 +285,6 @@ func (m Model) renderPresets(b *strings.Builder) {
 			b.WriteString(okStyle.Render("Presets compared.") + "\n\n")
 		}
 		b.WriteString(m.report.View() + "\n")
-		b.WriteString(help("↑↓", "scroll", "1", "encode with quality", "2", "encode with compact", "enter", "back", "q", "quit"))
+		b.WriteString(help("↑↓", "scroll", "1", "encode with fast", "2", "encode with small", "enter", "back", "q", "quit"))
 	}
 }

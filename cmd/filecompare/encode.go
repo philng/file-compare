@@ -32,8 +32,8 @@ remembered in NEW/.filecompare-cache.json for reruns. Give -crf N (or -target-vm
 and use one fixed CRF for every file.
 
 Presets (-preset):
-  quality   %s
-  compact   %s
+  fast      %s
+  small     %s
 Any option below overrides the preset.
 
 Needs ffmpeg with libsvtav1 (and libvmaf for the search) and ffprobe.
@@ -45,11 +45,11 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("filecompare encode", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		fmt.Fprintf(stderr, encodeUsage, engine.PresetQuality.Describe(), engine.PresetCompact.Describe())
+		fmt.Fprintf(stderr, encodeUsage, engine.PresetFast.Describe(), engine.PresetSmall.Describe())
 		fs.PrintDefaults()
 	}
 	def := engine.DefaultEncodeOptions()
-	preset := fs.String("preset", string(engine.PresetQuality), "`name` of the defaults to start from: quality or compact")
+	preset := fs.String("preset", string(engine.PresetFast), "`name` of the defaults to start from: fast or small")
 	targetVMAF := fs.Float64("target-vmaf", def.TargetVMAF, "VMAF `score` each file should reach (0 turns the search off)")
 	crf := fs.Int("crf", def.CRF, "fixed CRF for every file; turns the search off (lower = better quality, bigger)")
 	speed := fs.Int("speed", def.Preset, "SVT-AV1 preset `0-13`: lower is slower and smaller")

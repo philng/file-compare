@@ -35,8 +35,8 @@ func TestComparePresets(t *testing.T) {
 	}{
 		// 4 samples × 20 s of a 600 s, 600000-byte file: 80000 bytes;
 		// the fake shrinks them to (60 - CRF) / 50.
-		{a, PresetQuality, 30, 48000}, {a, PresetCompact, 32, 44800},
-		{b, PresetQuality, 34, 41600}, {b, PresetCompact, 36, 38400},
+		{a, PresetFast, 30, 48000}, {a, PresetSmall, 32, 44800},
+		{b, PresetFast, 34, 41600}, {b, PresetSmall, 36, 38400},
 	}
 	for i, w := range want {
 		r := res[i]
@@ -54,7 +54,7 @@ func TestComparePresets(t *testing.T) {
 			t.Errorf("%d: time %s", i, r.EstimatedTime())
 		}
 	}
-	// The same spread-out 20 s samples the encode uses, and compact at speed 4.
+	// The same spread-out 20 s samples the encode uses, and small at speed 4.
 	var samples, speed4 int
 	for _, c := range cmds() {
 		if argValue(c, "-c:v") == "copy" {
@@ -130,7 +130,7 @@ func TestComparePresetsSavesClipsToWatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"dark-original", "busy-original", "dark-quality", "busy-quality", "dark-compact", "busy-compact"} {
+	for _, name := range []string{"dark-original", "busy-original", "dark-fast", "busy-fast", "dark-small", "busy-small"} {
 		if st, err := os.Stat(filepath.Join(clips, "My Film-"+name+".mkv")); err != nil || st.Size() == 0 {
 			t.Errorf("missing clip %s", name)
 		}

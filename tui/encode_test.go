@@ -40,7 +40,7 @@ func TestEncodeScreenEncodesMissingFiles(t *testing.T) {
 		t.Fatalf("step %d, err %v", m.step, m.enc.planErr)
 	}
 	s := screen(m)
-	for _, want := range []string{"To encode: ", "c.mkv", "d.mkv", "skip: Already done", "Preset: ", "quality", "VMAF 95"} {
+	for _, want := range []string{"To encode: ", "c.mkv", "d.mkv", "skip: Already done", "Preset: ", "fast", "VMAF 95"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("setup missing %q:\n%s", want, s)
 		}
@@ -79,8 +79,8 @@ func TestEncodeSettingsKeys(t *testing.T) {
 		t.Fatalf("defaults %+v", m.enc.opts)
 	}
 	m, _ = press(t, m, "p")
-	if m.enc.preset != engine.PresetCompact || m.enc.opts.Preset != 4 || m.enc.opts.TargetVMAF != 94 || m.enc.opts.FilmGrain != 8 {
-		t.Errorf("compact %+v", m.enc.opts)
+	if m.enc.preset != engine.PresetSmall || m.enc.opts.Preset != 4 || m.enc.opts.TargetVMAF != 94 || m.enc.opts.FilmGrain != 8 {
+		t.Errorf("small %+v", m.enc.opts)
 	}
 	m, _ = press(t, m, "+")
 	if m.enc.opts.TargetVMAF != 94.5 {
@@ -95,7 +95,7 @@ func TestEncodeSettingsKeys(t *testing.T) {
 		t.Errorf("crf %d", m.enc.opts.CRF)
 	}
 	m, _ = press(t, m, "p") // switching preset keeps the search off
-	if m.enc.preset != engine.PresetQuality || m.enc.opts.TargetVMAF != 0 {
+	if m.enc.preset != engine.PresetFast || m.enc.opts.TargetVMAF != 0 {
 		t.Errorf("after preset switch %+v", m.enc.opts)
 	}
 	m, _ = press(t, m, "b")
@@ -105,11 +105,11 @@ func TestEncodeSettingsKeys(t *testing.T) {
 
 	// Choices are remembered.
 	saved, _ := f.store.Load()
-	if saved.EncodePreset != "quality" || !saved.EncodeSearchOff {
+	if saved.EncodePreset != "fast" || !saved.EncodeSearchOff {
 		t.Errorf("saved %+v", saved)
 	}
 	m2 := f.encodeModel(t)
-	if m2.enc.opts.TargetVMAF != 0 || m2.enc.preset != engine.PresetQuality {
+	if m2.enc.opts.TargetVMAF != 0 || m2.enc.preset != engine.PresetFast {
 		t.Errorf("restored %+v", m2.enc.opts)
 	}
 

@@ -20,7 +20,7 @@ func WritePresetTable(w io.Writer, results []PresetResult, root string) {
 	totals := map[EncodePreset]*total{}
 	var order []EncodePreset
 	var prev string
-	var quality *PresetResult
+	var first *PresetResult
 	for i := range results {
 		r := results[i]
 		name := r.File
@@ -30,7 +30,7 @@ func WritePresetTable(w io.Writer, results []PresetResult, root string) {
 		if r.File == prev {
 			name = ""
 		} else {
-			quality = nil
+			first = nil
 		}
 		prev = r.File
 		if r.Note != "" {
@@ -38,12 +38,12 @@ func WritePresetTable(w io.Writer, results []PresetResult, root string) {
 			continue
 		}
 		vs := ""
-		if quality != nil && quality.EstimatedBytes() > 0 {
-			vs = fmt.Sprintf("  (%+.0f%% size, %.1f× time vs quality)", (float64(r.EstimatedBytes())/float64(quality.EstimatedBytes())-1)*100,
-				r.EstimatedTime().Seconds()/max(quality.EstimatedTime().Seconds(), 0.001))
+		if first != nil && first.EstimatedBytes() > 0 {
+			vs = fmt.Sprintf("  (%+.0f%% size, %.1f× time vs %s)", (float64(r.EstimatedBytes())/float64(first.EstimatedBytes())-1)*100,
+				r.EstimatedTime().Seconds()/max(first.EstimatedTime().Seconds(), 0.001), first.Preset)
 		}
-		if r.Preset == PresetQuality {
-			quality = &results[i]
+		if r.Preset == PresetFast {
+			first = &results[i]
 		}
 		est := r.EstimatedBytes()
 		fmt.Fprintf(tw, "%s\t%s\t%d\t%.2f\t%.2f\t%s\t%.0f%%\t%s\t%s\n", name, r.Preset, r.CRF, r.VMAF, r.LowVMAF,

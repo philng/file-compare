@@ -20,7 +20,7 @@ across the file that "filecompare encode" uses, and prints the CRF chosen,
 VMAF score, and the estimated size and encode time of the whole file, with a
 total for all files. Pick two or three files that represent
 your library (a grainy film, a clean show, animation) to see whether the
-compact preset's smaller files are worth its longer encodes. Nothing is
+small preset's smaller files are worth its longer encodes. Nothing is
 written next to your files.
 
 Given a folder instead (your Original folder), it sorts its videos into the
@@ -33,8 +33,8 @@ also saves the darkest and the busiest 10 seconds of each file, as the
 original and as each preset encodes them, into -clips to watch on your TV.
 
 Presets:
-  quality   %s
-  compact   %s
+  fast      %s
+  small     %s
 
 Options:
 `
@@ -43,7 +43,7 @@ func runComparePresets(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("filecompare compare-presets", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		fmt.Fprintf(stderr, presetsUsage, engine.PresetQuality.Describe(), engine.PresetCompact.Describe())
+		fmt.Fprintf(stderr, presetsUsage, engine.PresetFast.Describe(), engine.PresetSmall.Describe())
 		fs.PrintDefaults()
 	}
 	clipsDir := fs.String("clips", "filecompare-clips", "`folder` for the dark- and busy-scene clips to watch (empty: don't save any)")
