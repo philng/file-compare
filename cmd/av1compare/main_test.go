@@ -118,3 +118,21 @@ func TestNoArgsOpensTUIOnlyInTerminal(t *testing.T) {
 		t.Error("threshold should not count as set when not given")
 	}
 }
+
+func TestWarningsPrintedEvenWhenQuiet(t *testing.T) {
+	base := t.TempDir()
+	o, n, out := filepath.Join(base, "o"), filepath.Join(base, "n"), filepath.Join(base, "out")
+	mk(t, filepath.Join(o, "a.mkv"), 1000)
+	os.MkdirAll(n, 0o755)
+	if err := os.Symlink(filepath.Join(o, "a.mkv"), filepath.Join(n, "a.mkv")); err != nil {
+		t.Skip(err)
+	}
+	var buf bytes.Buffer
+	if code := run([]string{"-q", "-n", o, n, out}, &buf, &buf); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	s := buf.String()
+	if !strings.Contains(s, "Warning (New)") || !strings.Contains(s, "Skipped (warnings):     1") {
+		t.Errorf("output:\n%s", s)
+	}
+}

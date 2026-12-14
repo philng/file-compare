@@ -93,6 +93,8 @@ type Model struct {
 	planErr error
 	table   table.Model
 	confirm bool
+	// showWarnings swaps the preview table for the list of skipped items.
+	showWarnings bool
 
 	dryRun   bool
 	cancel   context.CancelFunc
@@ -202,6 +204,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case planMsg:
 		m.plan, m.planErr = msg.plan, msg.err
+		if msg.plan == nil || len(msg.plan.Warnings) == 0 {
+			m.showWarnings = false
+		}
 		if msg.err == nil {
 			m.fillTable()
 		}
@@ -303,6 +308,9 @@ func (m Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.opts.ThresholdPercent = max(0, m.opts.ThresholdPercent+delta)
 			m.save()
 			return m, m.buildPlan()
+		case "w":
+			m.showWarnings = !m.showWarnings && len(m.plan.Warnings) > 0
+			return m, nil
 		case "c":
 			m.opts.CopyMissing = !m.opts.CopyMissing
 			m.save()
@@ -409,10 +417,17 @@ func (m Model) foldersLine() string {
 }
 
 func summaryLine(s engine.Summary) string {
-	return fmt.Sprintf("Pairs: %d · AV1 kept: %s · original kept: %d · missing AV1: %d · missing original: %d · errors: %s · saves %s of %s (%.1f%%)",
+	return fmt.Sprintf("Pairs: %d · AV1 kept: %s · original kept: %d · missing AV1: %d · missing original: %d · errors: %s · skipped: %s · saves %s of %s (%.1f%%)",
 		s.Pairs, okStyle.Render(itoa(s.KeptNew)), s.KeptOriginal, s.MissingNew, s.MissingOriginal,
-		errCount(s.Errors+s.Failed+s.Cancelled),
+		errCount(s.Errors+s.Failed+s.Cancelled), warnCount(s.Warnings),
 		engine.HumanSize(s.SavedBytes()), engine.HumanSize(s.OriginalBytes), s.SavedPercent())
+}
+
+func warnCount(n int) string {
+	if n > 0 {
+		return warnStyle.Render(itoa(n))
+	}
+	return "0"
 }
 
 func errCount(n int) string {
@@ -473,12 +488,24 @@ func (m Model) render() string {
 		}
 		s := engine.Summarize(m.plan)
 		b.WriteString(summaryLine(s) + "\n")
-		b.WriteString(m.table.View() + "\n")
+		if n := len(m.plan.Warnings); n > 0 {
+			b.WriteString(warnStyle.Render(fmt.Sprintf("⚠ %d item(s) were skipped while scanning and will not be compared. Press w to %s them.",
+				n, map[bool]string{false: "see", true: "hide"}[m.showWarnings])) + "\n")
+		}
+		if m.showWarnings {
+			b.WriteString(m.warningsView(max(3, m.height-12)) + "\n")
+		} else {
+			b.WriteString(m.table.View() + "\n")
+		}
 		if m.confirm {
 			b.WriteString(warnStyle.Render(fmt.Sprintf("Copy %d files (%s) into %s? Nothing is deleted or overwritten. y/n",
 				s.Planned, engine.HumanSize(plannedBytes(m.plan)), m.dirs[2])))
 		} else {
-			b.WriteString(help("↑↓", "scroll", "d", "dry run", "r", "run", "+/-", "threshold", "c", "copy missing", "esc", "folders", "q", "quit"))
+			pairs := []string{"↑↓", "scroll", "d", "dry run", "r", "run", "+/-", "threshold", "c", "copy missing"}
+			if len(m.plan.Warnings) > 0 {
+				pairs = append(pairs, "w", "skipped items")
+			}
+			b.WriteString(help(append(pairs, "esc", "folders", "q", "quit")...))
 		}
 
 	case stepRunning:
@@ -547,6 +574,18 @@ func plannedBytes(p *engine.Plan) int64 {
 	return n
 }
 
+func (m Model) warningsView(rows int) string {
+	var lines []string
+	for _, w := range m.plan.Warnings {
+		lines = append(lines, warnStyle.Render(w.Folder+": ")+w.Rel+dimStyle.Render("  "+w.Message))
+	}
+	if len(lines) > rows {
+		extra := len(lines) - rows + 1
+		lines = append(lines[:rows-1], dimStyle.Render(fmt.Sprintf("… %d more (all are listed in the report)", extra)))
+	}
+	return strings.Join(lines, "\n")
+}
+
 // reportText lists what needs attention after a run.
 func (m Model) reportText() string {
 	var b strings.Builder
@@ -562,6 +601,13 @@ func (m Model) reportText() string {
 		}
 		b.WriteString(titleStyle.Render(fmt.Sprintf("%s (%d)", title, len(rows))) + "\n")
 		b.WriteString(strings.Join(rows, "\n") + "\n\n")
+	}
+	if len(m.plan.Warnings) > 0 {
+		b.WriteString(titleStyle.Render(fmt.Sprintf("Skipped while scanning, not compared (%d)", len(m.plan.Warnings))) + "\n")
+		for _, w := range m.plan.Warnings {
+			b.WriteString("  " + w.Folder + ": " + w.Rel + dimStyle.Render("  "+w.Message) + "\n")
+		}
+		b.WriteString("\n")
 	}
 	section("Errors", func(d *engine.Decision) bool {
 		return d.Status == engine.Error || d.Outcome == engine.Failed || d.Outcome == engine.Cancelled
