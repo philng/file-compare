@@ -624,3 +624,24 @@ func TestCompressionPercent(t *testing.T) {
 		t.Errorf("csv compression column: %v", rows)
 	}
 }
+
+func TestHTMLReportUsesSharedDarkTheme(t *testing.T) {
+	o, n, out := dirs(t)
+	makeFile(t, filepath.Join(o, "a.mkv"), 100)
+	makeFile(t, filepath.Join(n, "a.mkv"), 10)
+	h := RenderHTML(plan(t, o, n, out, DefaultOptions()), time.Now())
+	if !strings.HasPrefix(h, HTMLHead("filecompare report")) {
+		t.Error("report does not start with the shared head")
+	}
+	for _, want := range []string{"color-scheme:dark", "background:#0d1117"} {
+		if !strings.Contains(ReportCSS, want) {
+			t.Errorf("theme lacks %q", want)
+		}
+	}
+	if strings.Contains(ReportCSS, "prefers-color-scheme") || strings.Contains(ReportCSS, "background:#fff}") {
+		t.Error("theme should be dark always, not follow the system")
+	}
+	if !strings.Contains(HTMLHead("a<b"), "<title>a&lt;b</title>") {
+		t.Error("title not escaped")
+	}
+}
