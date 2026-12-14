@@ -70,6 +70,9 @@ type Config struct {
 	// Encode supplies the ffmpeg and ffprobe programs for the encode screen
 	// (empty means "ffmpeg" and "ffprobe" on PATH).
 	Encode engine.EncodeOptions
+	// SetupFFmpeg, if set, lets the encode screen download filecompare's
+	// own ffmpeg when the one in use can't encode.
+	SetupFFmpeg SetupFFmpegFunc
 	// Now is used for report timestamps; nil means time.Now.
 	Now func() time.Time
 	// Version is recorded in each run log.
@@ -372,7 +375,8 @@ func (m Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case "e":
 			m.step, m.enc.plan, m.enc.planErr, m.enc.confirm = stepEncodeSetup, nil, nil, false
-			return m, m.buildEncodePlan()
+			m.enc.ff = ffmpegState{}
+			return m, tea.Batch(m.buildEncodePlan(), m.checkTools())
 		case "c":
 			m.opts.IncludeMissing = !m.opts.IncludeMissing
 			m.save()

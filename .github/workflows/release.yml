@@ -3,7 +3,8 @@ name: release
 #   1. Actions > release > Run workflow, and enter a version such as 0.2.0.
 #      The current main is tested on Linux, macOS and Windows, then tagged.
 #   2. Push a tag yourself: git tag v0.2.0 && git push origin v0.2.0
-# Either way nothing is published unless the tests pass on Linux and Windows.
+# Either way nothing is published unless the tests pass on Linux and Windows,
+# and `filecompare setup-ffmpeg` really downloads a working ffmpeg on both.
 # macOS is not part of the gate (its runners are slow and billed at 10x); run
 # Actions > tests > Run workflow to test it on demand. macOS binaries are
 # still built and published.
@@ -59,8 +60,15 @@ jobs:
       platforms: '["ubuntu-latest","windows-latest"]'
       ref: ${{ needs.prepare.outputs.sha }}
 
+  # The real setup-ffmpeg download and an encode with it, on Linux and Windows.
+  setup-ffmpeg:
+    needs: prepare
+    uses: ./.github/workflows/setup-ffmpeg.yml
+    with:
+      ref: ${{ needs.prepare.outputs.sha }}
+
   publish:
-    needs: [prepare, checks]
+    needs: [prepare, checks, setup-ffmpeg]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6

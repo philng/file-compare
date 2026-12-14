@@ -123,6 +123,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		tools := fftools.Resolve("", "")
 		cfg.Encode.FFmpeg, cfg.Encode.FFprobe = tools.FFmpeg, tools.FFprobe
+		if pin, ok := fftools.CurrentPin(); ok {
+			cfg.SetupFFmpeg = func(ctx context.Context, progress func(done, total int64)) (fftools.Tools, error) {
+				return fftools.Install(ctx, pin, fftools.InstallOptions{Progress: progress, Verify: verifyTools})
+			}
+		}
 		fs.Visit(func(f *flag.Flag) { cfg.ThresholdSet = cfg.ThresholdSet || f.Name == "threshold" })
 		if err := startTUI(cfg); err != nil {
 			fmt.Fprintln(stderr, "error:", err)
