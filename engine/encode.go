@@ -11,12 +11,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // This file re-encodes the files in the Original folder to AV1 (SVT-AV1 via
@@ -41,28 +41,16 @@ var EncodePresets = []EncodePreset{PresetQuality, PresetCompact}
 func (p EncodePreset) Describe() string {
 	switch p {
 	case PresetCompact:
-		return "smaller files, about twice as slow: speed 4, VMAF 94, film grain only on grainy sources"
+		return "smaller files, about twice as slow: speed 4, VMAF 94, film grain 8"
 	default:
 		return "faster, extra quality margin: speed 6, VMAF 95, film grain 8"
 	}
 }
 
-// FilmGrainAuto measures each source and turns film-grain synthesis on only
-// for grainy ones.
-const FilmGrainAuto = -1
-
 // FilmGrainKeep turns film-grain synthesis off and keeps the source's real
 // grain, at the cost of a bigger file: SVT-AV1's temporal filtering, which
 // smooths grain away, is turned off too.
 const FilmGrainKeep = -2
-
-// Grain detection thresholds: the luma PSNR between a sample and a strongly
-// denoised (hqdn3d) copy of it. Clean sources change little when denoised (high
-// PSNR); grainy ones change a lot.
-const (
-	grainHeavyPSNR = 38.0 // below this: heavy grain, film-grain 15
-	grainLightPSNR = 43.0 // below this: some grain, film-grain 10
-)
 
 // EncodeOptions control encoding.
 type EncodeOptions struct {
@@ -83,8 +71,8 @@ type EncodeOptions struct {
 	// MinCRF and MaxCRF bound the search.
 	MinCRF, MaxCRF int
 	// FilmGrain is SVT-AV1's film-grain denoise level (0 off, up to 50),
-	// FilmGrainAuto or FilmGrainKeep. A .filecompare-batch file can
-	// override it for a folder with grain=N|auto|keep.
+	// or FilmGrainKeep. A .filecompare-batch file can override it for a
+	// folder with grain=N|keep.
 	FilmGrain int
 	// KeyframeSeconds sets the keyframe interval, scaled to each file's
 	// frame rate (scene cuts still get their own keyframes).
@@ -93,10 +81,14 @@ type EncodeOptions struct {
 	// for the search and for grain detection.
 	Samples       int
 	SampleSeconds float64
-	// MaxEncodedPercent skips a file when the search predicts the AV1 video
-	// will be more than this percentage of the original's video size, as
-	// the saving would not be worth hours of encoding. 0 disables the check.
-	MaxEncodedPercent float64
+	// ThresholdPercent is the comparison rule (see Decide): the original is
+	// kept unless it is more than this much larger than the AV1 file. In
+	// target mode, a file whose predicted AV1 size would lose that
+	// comparison is not encoded, as the hours of encoding would be thrown
+	// away. Close calls are re-checked with extra samples first.
+	ThresholdPercent float64
+	// AlwaysEncode turns that check off.
+	AlwaysEncode bool
 	// Batch reuses the CRF found for similar files (see GroupKey): later
 	// files of a group only check one sample, and search near the group's
 	// CRF if the score drifts.
@@ -119,12 +111,12 @@ func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 		FFmpeg: "ffmpeg", FFprobe: "ffprobe",
 		Preset: 6, TargetVMAF: 95, LowVMAFMargin: 5, CRF: 30, MinCRF: 10, MaxCRF: 55,
 		FilmGrain: 8, KeyframeSeconds: 10,
-		Samples: 4, SampleSeconds: 20, MaxEncodedPercent: 85, Batch: true,
+		Samples: 4, SampleSeconds: 20, ThresholdPercent: DefaultThresholdPercent, Batch: true,
 	}
 	switch p {
 	case PresetQuality, "":
 	case PresetCompact:
-		o.Preset, o.TargetVMAF, o.FilmGrain = 4, 94, FilmGrainAuto
+		o.Preset, o.TargetVMAF = 4, 94
 	default:
 		return o, fmt.Errorf("unknown preset %q (choose quality or compact)", p)
 	}
@@ -141,29 +133,27 @@ func (o EncodeOptions) validate() error {
 		return errors.New("CRF must be between 1 and 63")
 	case o.TargetVMAF > 0 && (o.MinCRF < 1 || o.MaxCRF > 63 || o.MinCRF > o.MaxCRF):
 		return errors.New("the CRF search range must be within 1–63, minimum first")
-	case o.FilmGrain != FilmGrainAuto && o.FilmGrain != FilmGrainKeep && (o.FilmGrain < 0 || o.FilmGrain > 50):
-		return errors.New("film grain must be auto, keep, or between 0 and 50")
+	case o.FilmGrain != FilmGrainKeep && (o.FilmGrain < 0 || o.FilmGrain > 50):
+		return errors.New("film grain must be keep or between 0 and 50")
 	case o.KeyframeSeconds <= 0:
 		return errors.New("keyframe interval must be positive")
 	case o.needsSamples() && (o.Samples < 1 || o.SampleSeconds <= 0):
 		return errors.New("at least one sample of positive length is needed")
 	case o.LowVMAFMargin < 0:
 		return errors.New("the low-VMAF margin must be zero or positive")
-	case o.MaxEncodedPercent < 0:
-		return errors.New("maximum encoded size must be zero (off) or positive")
+	case o.ThresholdPercent < 0:
+		return errors.New("the threshold must be zero or positive")
 	}
 	return nil
 }
 
 func (o EncodeOptions) needsSamples() bool {
-	return o.TargetVMAF > 0 || o.FilmGrain == FilmGrainAuto
+	return o.TargetVMAF > 0
 }
 
 // GrainLabel names a film-grain setting.
 func GrainLabel(g int) string {
 	switch g {
-	case FilmGrainAuto:
-		return "auto"
 	case FilmGrainKeep:
 		return "keep real grain"
 	}
@@ -204,13 +194,55 @@ type EncodeJob struct {
 	// CRFFrom says how the CRF was chosen: FromFixed, FromSearch,
 	// FromBatch, FromNarrowed or FromCache.
 	CRFFrom string
-	// GrainPSNR is the grain measurement when film grain is auto (dB;
-	// lower means grainier).
-	GrainPSNR float64
-	// VMAF and PredictedPercent come from the sample encodes (0 if none).
-	VMAF             float64
+	// VMAF and LowVMAF (worst 5% of frames) come from the sample encodes,
+	// and PredictedPercent is the AV1 video size they showed as a
+	// percentage of the original's video (0 if none).
+	VMAF, LowVMAF    float64
 	PredictedPercent float64
-	OutputSize       int64
+	// PredictedBytes is the whole AV1 file (audio and subtitles included)
+	// the samples predict; 0 if not predicted.
+	PredictedBytes int64
+	// ExtraSamples is how many extra samples re-checked a close call.
+	ExtraSamples int
+	// NotWorth marks a file skipped because its predicted AV1 size would
+	// lose the comparison.
+	NotWorth bool
+	// Group is the batch the file belongs to (see GroupKey), in target mode.
+	Group      string
+	OutputSize int64
+	// EncodeTime is the time spent on the file: search and full encode.
+	EncodeTime time.Duration
+
+	sizes sampleSizes
+}
+
+// sampleSizes adds up the sample encodes behind a prediction.
+type sampleSizes struct {
+	Src     int64   `json:"src_bytes"`
+	Enc     int64   `json:"enc_bytes"`
+	Seconds float64 `json:"seconds"`
+}
+
+func (s sampleSizes) add(o sampleSizes) sampleSizes {
+	return sampleSizes{s.Src + o.Src, s.Enc + o.Enc, s.Seconds + o.Seconds}
+}
+
+func (s sampleSizes) percent() float64 {
+	if s.Src <= 0 {
+		return 0
+	}
+	return float64(s.Enc) / float64(s.Src) * 100
+}
+
+// predictBytes estimates the whole AV1 file: the original with its video
+// (at the samples' bitrate) shrunk to the samples' ratio. Audio and
+// subtitles are copied, so they stay the same size.
+func (s sampleSizes) predictBytes(fileSize int64, duration float64) int64 {
+	if s.Src <= 0 || s.Seconds <= 0 || duration <= 0 {
+		return 0
+	}
+	video := math.Min(float64(fileSize), float64(s.Src)/s.Seconds*duration)
+	return int64(float64(fileSize) - video*(1-float64(s.Enc)/float64(s.Src)))
 }
 
 // Name is the path shown in reports.
@@ -348,11 +380,12 @@ type EncodeEventKind int
 const (
 	// EncodeJobStarted is sent before a file is handled.
 	EncodeJobStarted EncodeEventKind = iota
-	// EncodeGrain reports the film-grain level chosen by detection.
-	EncodeGrain
 	// EncodeSearchStep reports one CRF tried by the search (CRF, VMAF,
 	// Percent = predicted size as % of the original's video).
 	EncodeSearchStep
+	// EncodeRecheck says a close call is being re-checked with extra
+	// samples (Percent = how many) before the file is skipped.
+	EncodeRecheck
 	// EncodeProgress reports progress of the full encode (Percent, Speed).
 	EncodeProgress
 	// EncodeJobFinished is sent once a file is handled; Job.Status is final.
@@ -466,6 +499,8 @@ func cancelRest(jobs []*EncodeJob) {
 }
 
 func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *EncodeJob, emit func(EncodeEvent)) error {
+	start := time.Now()
+	defer func() { j.EncodeTime = time.Since(start) }()
 	o, err := applyBatchSettings(plan.Options, plan.OriginalRoot, j.Source.Rel)
 	if err != nil {
 		return err
@@ -505,27 +540,25 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 			return nil
 		}
 		j.CRF = crf
-		if o.MaxEncodedPercent > 0 && j.PredictedPercent > o.MaxEncodedPercent {
-			j.Status = EncodeSkipped
-			j.Note = fmt.Sprintf("AV1 would be about %.0f%% of the original's video size (over the %g%% limit); not worth encoding", j.PredictedPercent, o.MaxEncodedPercent)
+		rechecked := j.ExtraSamples
+		worth, err := worthEncoding(ctx, o, j, emit)
+		if err != nil {
+			return err
+		}
+		if j.ExtraSamples != rechecked { // keep the re-check for later runs
+			if err := batch.store(j, o.fingerprint(), j.Group, j.CRF); err != nil {
+				return fmt.Errorf("saving the search cache: %w", err)
+			}
+		}
+		if !worth {
+			j.Status, j.NotWorth = EncodeSkipped, true
+			j.Note = fmt.Sprintf("Not worth encoding: AV1 predicted at about %s (%.0f%% of the original), which would lose the comparison at the %g%% threshold",
+				HumanSize(j.PredictedBytes), float64(j.PredictedBytes)/float64(j.Source.Size)*100, o.ThresholdPercent)
+			if j.ExtraSamples > 0 {
+				j.Note += fmt.Sprintf(" (re-checked with %d more samples)", j.ExtraSamples)
+			}
 			return nil
 		}
-	} else if o.FilmGrain == FilmGrainAuto {
-		work, err := os.MkdirTemp("", "filecompare-encode-")
-		if err != nil {
-			return err
-		}
-		defer func() { _ = os.RemoveAll(work) }()
-		samples, err := extractSamples(ctx, o, j.Source.Path, info, work)
-		if err != nil {
-			return err
-		}
-		psnr, err := grainPSNR(ctx, o.FFmpeg, samples)
-		if err != nil {
-			return err
-		}
-		j.GrainPSNR, j.FilmGrain = psnr, grainLevel(psnr)
-		emit(EncodeEvent{Kind: EncodeGrain})
 	}
 
 	if _, err := os.Lstat(j.Dest); err == nil {
@@ -591,6 +624,70 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 		j.addNote(fmt.Sprintf("Dolby Vision (profile %d) layer dropped; the HDR base layer is kept", info.DolbyVision))
 	}
 	return nil
+}
+
+// closeCallPoints is how near the threshold (in percentage points of the
+// comparison margin) a prediction must land to be re-checked with extra
+// samples before a file is skipped. Sample predictions are typically
+// within about 10% of the real size.
+const closeCallPoints = 5
+
+// margin is how much larger the original is than the AV1 file, in percent,
+// the number the comparison checks against its threshold.
+func margin(original, encoded int64) float64 {
+	if encoded <= 0 {
+		return math.Inf(1)
+	}
+	return (float64(original)/float64(encoded) - 1) * 100
+}
+
+// worthEncoding predicts the whole AV1 file from the samples and reports
+// whether it would win the comparison. A close loss is re-checked with
+// extra samples from other parts of the file first, so a skip that would
+// waste a winner needs more evidence; a clear loss is skipped at once.
+func worthEncoding(ctx context.Context, o EncodeOptions, j *EncodeJob, emit func(EncodeEvent)) (bool, error) {
+	j.PredictedBytes = j.sizes.predictBytes(j.Source.Size, j.Info.Duration)
+	if o.AlwaysEncode || j.PredictedBytes <= 0 {
+		return true, nil
+	}
+	m := margin(j.Source.Size, j.PredictedBytes)
+	if m > o.ThresholdPercent {
+		return true, nil
+	}
+	if m < o.ThresholdPercent-closeCallPoints || wholeFileSample(o, j.Info) || j.ExtraSamples > 0 {
+		return false, nil
+	}
+	work, err := os.MkdirTemp("", "filecompare-recheck-")
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = os.RemoveAll(work) }()
+	spots := extraSampleSpots(max(o.Samples, 1))
+	emit(EncodeEvent{Kind: EncodeRecheck, CRF: j.CRF, Percent: float64(len(spots))})
+	extra, err := extractSamplesAt(ctx, o, j.Source.Path, j.Info, work, "extra", spots)
+	if err != nil {
+		return false, err
+	}
+	sizes := j.sizes
+	for i, smp := range extra {
+		enc := filepath.Join(work, fmt.Sprintf("extra-enc%d.mkv", i))
+		args := []string{"-hide_banner", "-nostdin", "-y", "-i", smp.path, "-map", "0:v:0"}
+		args = append(args, videoArgs(o, j.Info, j.CRF, j.FilmGrain)...)
+		args = append(args, "-an", "-f", "matroska", enc)
+		if err := runFFmpeg(ctx, o.FFmpeg, args, nil); err != nil {
+			return false, fmt.Errorf("encoding an extra sample: %w", err)
+		}
+		st, err := os.Stat(enc)
+		if err != nil {
+			return false, err
+		}
+		sizes = sizes.add(sampleSizes{Src: smp.size, Enc: st.Size(), Seconds: smp.seconds})
+	}
+	j.ExtraSamples = len(extra)
+	j.sizes = sizes
+	j.PredictedPercent = sizes.percent()
+	j.PredictedBytes = sizes.predictBytes(j.Source.Size, j.Info.Duration)
+	return margin(j.Source.Size, j.PredictedBytes) > o.ThresholdPercent, nil
 }
 
 // verifyEncode checks a finished encode against its source, so a truncated
@@ -660,25 +757,60 @@ func videoArgs(o EncodeOptions, info *MediaInfo, crf, grain int) []string {
 }
 
 type sample struct {
-	path string
-	size int64
+	path    string
+	size    int64
+	seconds float64
 }
 
 // extractSamples copies short stretches of the video stream, spread across
 // the file, without re-encoding them. A short file is used whole.
 func extractSamples(ctx context.Context, o EncodeOptions, src string, info *MediaInfo, work string) ([]sample, error) {
-	n, secs := o.Samples, o.SampleSeconds
-	whole := info.Duration <= 0 || info.Duration < float64(n)*secs*2
+	if wholeFileSample(o, info) {
+		return extractSamplesAt(ctx, o, src, info, work, "sample", nil)
+	}
+	at := make([]float64, o.Samples)
+	for i := range at {
+		at[i] = float64(i+1) / float64(o.Samples+1)
+	}
+	return extractSamplesAt(ctx, o, src, info, work, "sample", at)
+}
+
+// wholeFileSample reports whether a file is too short to sample: it is
+// then used whole.
+func wholeFileSample(o EncodeOptions, info *MediaInfo) bool {
+	return info.Duration <= 0 || info.Duration < float64(o.Samples)*o.SampleSeconds*2
+}
+
+// extraSampleSpots are where the re-check of a close call samples: between
+// and beyond the usual sample spots, so it sees other parts of the file.
+func extraSampleSpots(n int) []float64 {
+	step := 1 / float64(n+1)
+	spots := []float64{step / 2}
+	for _, f := range []float64{0.5 + step/2*float64(n%2), 1 - step/2} {
+		if f != spots[len(spots)-1] {
+			spots = append(spots, f)
+		}
+	}
+	return spots
+}
+
+// extractSamplesAt takes a sample centred at each fraction of the file, or
+// the whole video stream when at is nil.
+func extractSamplesAt(ctx context.Context, o EncodeOptions, src string, info *MediaInfo, work, prefix string, at []float64) ([]sample, error) {
+	n, secs := len(at), o.SampleSeconds
+	whole := at == nil
 	if whole {
 		n = 1
 	}
 	var out []sample
 	for i := 0; i < n; i++ {
-		p := filepath.Join(work, fmt.Sprintf("sample%d.mkv", i))
+		p := filepath.Join(work, fmt.Sprintf("%s%d.mkv", prefix, i))
 		args := []string{"-hide_banner", "-nostdin", "-y"}
+		length := info.Duration
 		if !whole {
-			start := info.Duration*float64(i+1)/float64(n+1) - secs/2
-			args = append(args, "-ss", strconv.FormatFloat(math.Max(0, start), 'f', 3, 64), "-t", strconv.FormatFloat(secs, 'f', 3, 64))
+			start := math.Max(0, info.Duration*at[i]-secs/2)
+			length = math.Min(secs, info.Duration-start)
+			args = append(args, "-ss", strconv.FormatFloat(start, 'f', 3, 64), "-t", strconv.FormatFloat(secs, 'f', 3, 64))
 		}
 		args = append(args, "-i", src, "-map", fmt.Sprintf("0:v:%d", info.VideoIndex), "-c:v", "copy", "-an", "-sn", "-dn", "-f", "matroska", p)
 		if err := runFFmpeg(ctx, o.FFmpeg, args, nil); err != nil {
@@ -688,57 +820,16 @@ func extractSamples(ctx context.Context, o EncodeOptions, src string, info *Medi
 		if err != nil || st.Size() == 0 {
 			return nil, errors.New("taking a sample: ffmpeg produced no output")
 		}
-		out = append(out, sample{path: p, size: st.Size()})
+		out = append(out, sample{path: p, size: st.Size(), seconds: length})
 	}
 	return out, nil
-}
-
-var (
-	psnrRe = regexp.MustCompile(`PSNR y:([0-9.]+|inf)`)
-)
-
-// grainPSNR compares each sample with a denoised copy of itself and
-// returns the mean luma PSNR. This is a heuristic: it was calibrated on
-// generated noise, where clean video scores about 47 dB and grain-like
-// noise 34–41 dB.
-func grainPSNR(ctx context.Context, ffmpeg string, samples []sample) (float64, error) {
-	var sum float64
-	for _, s := range samples {
-		var stderr strings.Builder
-		args := []string{"-hide_banner", "-nostdin", "-i", s.path,
-			"-lavfi", "[0:v]split[a][b];[b]hqdn3d=10:8:15:12[d];[a][d]psnr", "-f", "null", "-"}
-		if err := runFFmpegCapture(ctx, ffmpeg, args, nil, &stderr); err != nil {
-			return 0, fmt.Errorf("measuring film grain: %w", err)
-		}
-		m := psnrRe.FindAllStringSubmatch(stderr.String(), -1)
-		if m == nil {
-			return 0, errors.New("measuring film grain: ffmpeg reported no PSNR")
-		}
-		v := 99.0 // "inf": identical, no grain at all
-		if last := m[len(m)-1][1]; last != "inf" {
-			v, _ = strconv.ParseFloat(last, 64)
-		}
-		sum += v
-	}
-	return sum / float64(len(samples)), nil
-}
-
-// grainLevel maps the denoise PSNR to an SVT-AV1 film-grain level.
-func grainLevel(psnr float64) int {
-	switch {
-	case psnr < grainHeavyPSNR:
-		return 15
-	case psnr < grainLightPSNR:
-		return 10
-	default:
-		return 0
-	}
 }
 
 type sampleResult struct {
 	vmaf    float64 // mean over all sample frames
 	low     float64 // 5th percentile of frame scores
 	percent float64
+	sizes   sampleSizes
 }
 
 type searcher struct {
@@ -783,7 +874,7 @@ func (s *searcher) try(ctx context.Context, crf int) (sampleResult, error) {
 		return r, nil
 	}
 	var frames []float64
-	var encBytes, srcBytes int64
+	var sizes sampleSizes
 	for i, smp := range s.samples {
 		enc := filepath.Join(s.work, fmt.Sprintf("enc%d-crf%d.mkv", i, crf))
 		args := []string{"-hide_banner", "-nostdin", "-y", "-i", smp.path, "-map", "0:v:0"}
@@ -802,13 +893,9 @@ func (s *searcher) try(ctx context.Context, crf int) (sampleResult, error) {
 		}
 		_ = os.Remove(enc)
 		frames = append(frames, v...)
-		encBytes += st.Size()
-		srcBytes += smp.size
+		sizes = sizes.add(sampleSizes{Src: smp.size, Enc: st.Size(), Seconds: smp.seconds})
 	}
-	r := sampleResult{vmaf: mean(frames), low: percentile(frames, 5)}
-	if srcBytes > 0 {
-		r.percent = float64(encBytes) / float64(srcBytes) * 100
-	}
+	r := sampleResult{vmaf: mean(frames), low: percentile(frames, 5), percent: sizes.percent(), sizes: sizes}
 	s.tried[crf] = r
 	s.emit(EncodeEvent{Kind: EncodeSearchStep, CRF: crf, VMAF: r.vmaf, LowVMAF: r.low, Percent: r.percent})
 	return r, nil
@@ -991,13 +1078,16 @@ func (t *tailBuffer) String() string {
 // EncodeSummary totals an encode run.
 type EncodeSummary struct {
 	Total, Queued, Encoded, Skipped, Failed, Cancelled int
+	NotWorth                                           int   // of Skipped: predicted to lose the comparison
 	SourceBytes, OutputBytes                           int64 // encoded files only
+	Time                                               time.Duration
 }
 
 // SummarizeEncode totals a plan.
 func SummarizeEncode(p *EncodePlan) EncodeSummary {
 	s := EncodeSummary{Total: len(p.Jobs)}
 	for _, j := range p.Jobs {
+		s.Time += j.EncodeTime
 		switch j.Status {
 		case EncodeQueued:
 			s.Queued++
@@ -1007,6 +1097,9 @@ func SummarizeEncode(p *EncodePlan) EncodeSummary {
 			s.OutputBytes += j.OutputSize
 		case EncodeSkipped:
 			s.Skipped++
+			if j.NotWorth {
+				s.NotWorth++
+			}
 		case EncodeFailed:
 			s.Failed++
 		case EncodeCancelled:

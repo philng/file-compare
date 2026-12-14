@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/philng/file-compare/internal/fakeff"
 )
@@ -16,7 +17,6 @@ func TestComparePresets(t *testing.T) {
 	makeVideoFile(t, a, 110, 600000)
 	makeVideoFile(t, b, 112, 600000)
 	opts, cmds := fakeOptions(t, DefaultEncodeOptions())
-	t.Setenv(fakeff.EnvGrainPSNR, "40") // grainy: compact picks film grain 10
 	var seen int
 	res, err := ComparePresets(context.Background(), []string{a, b}, PresetCompareOptions{
 		FFmpeg: opts.FFmpeg, FFprobe: opts.FFprobe, OnResult: func(PresetResult) { seen++ },
@@ -31,35 +31,72 @@ func TestComparePresets(t *testing.T) {
 		file   string
 		preset EncodePreset
 		crf    int
-		grain  int
+		bytes  int64
 	}{
-		{a, PresetQuality, 30, 8}, {a, PresetCompact, 32, 10},
-		{b, PresetQuality, 34, 8}, {b, PresetCompact, 36, 10},
+		// 4 samples × 20 s of a 600 s, 600000-byte file: 80000 bytes;
+		// the fake shrinks them to (60 - CRF) / 50.
+		{a, PresetQuality, 30, 48000}, {a, PresetCompact, 32, 44800},
+		{b, PresetQuality, 34, 41600}, {b, PresetCompact, 36, 38400},
 	}
 	for i, w := range want {
 		r := res[i]
-		if r.File != w.file || r.Preset != w.preset || r.CRF != w.crf || r.FilmGrain != w.grain || r.Note != "" {
+		if r.File != w.file || r.Preset != w.preset || r.CRF != w.crf || r.Note != "" || r.Bytes != w.bytes {
 			t.Errorf("%d: %+v", i, r)
 		}
-		if r.VMAF < 94 || r.Bytes == 0 || r.ClipBytes != 60000 || r.Percent() <= 0 {
+		if r.VMAF < 94 || r.SampleBytes != 80000 || r.SampleSeconds != 80 || r.FileBytes != 600000 || r.Duration != 600 {
 			t.Errorf("%d: %+v", i, r)
+		}
+		// All of the fake file is video, so the estimate scales it all.
+		if est := r.EstimatedBytes(); est != 600000*w.bytes/80000 {
+			t.Errorf("%d: estimated %d", i, est)
+		}
+		if r.EstimatedTime() < r.SearchTime {
+			t.Errorf("%d: time %s", i, r.EstimatedTime())
 		}
 	}
-	// One 60 s clip from the middle of each file; compact uses speed 4.
-	var clips, speed4 int
+	// The same spread-out 20 s samples the encode uses, and compact at speed 4.
+	var samples, speed4 int
 	for _, c := range cmds() {
 		if argValue(c, "-c:v") == "copy" {
-			clips++
-			if argValue(c, "-t") != "60.000" || argValue(c, "-ss") != "270.000" {
-				t.Errorf("clip: %v", c)
+			samples++
+			if argValue(c, "-t") != "20.000" {
+				t.Errorf("sample: %v", c)
 			}
 		}
 		if argValue(c, "-preset") == "4" {
 			speed4++
 		}
 	}
-	if clips != 2 || speed4 == 0 {
-		t.Errorf("clips %d, speed-4 encodes %d", clips, speed4)
+	if samples != 2*2*4 || speed4 == 0 {
+		t.Errorf("samples %d, speed-4 encodes %d", samples, speed4)
+	}
+}
+
+func TestPresetEstimates(t *testing.T) {
+	const mb = 1 << 20
+	r := PresetResult{
+		FileBytes: 5000 * mb, Duration: 3600, // a film with big audio tracks
+		SampleSeconds: 80, SampleBytes: 80 * mb, Bytes: 20 * mb, // video 1 MB/s -> 0.25 MB/s
+		SearchTime: 2 * time.Minute, SampleEncodeTime: 10 * time.Second,
+	}
+	// Only the video shrinks: 5000 MB - 0.75 MB/s × 3600 s.
+	if got, want := r.EstimatedBytes(), int64(5000*mb-2700*mb); got != want {
+		t.Errorf("bytes %d, want %d", got, want)
+	}
+	// Search, plus 10 s per 80 s of video over 3600 s.
+	if got := r.EstimatedTime(); got != 2*time.Minute+450*time.Second {
+		t.Errorf("time %s", got)
+	}
+	if r.Percent() != 25 {
+		t.Errorf("percent %v", r.Percent())
+	}
+	// Never less than the AV1 video alone.
+	r.FileBytes = 10 * mb
+	if got := r.EstimatedBytes(); got != int64(0.25*mb*3600) {
+		t.Errorf("floor %d", got)
+	}
+	if (PresetResult{}).EstimatedBytes() != 0 || (PresetResult{}).EstimatedTime() != 0 {
+		t.Error("empty result")
 	}
 }
 

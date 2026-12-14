@@ -20,7 +20,11 @@ type (
 		err  error
 	}
 	encodeEventMsg struct{ ev engine.EncodeEvent }
-	encodeDoneMsg  struct{ err error }
+	encodeDoneMsg  struct {
+		err               error
+		htmlPath, csvPath string
+		reportErr         error
+	}
 )
 
 // encodeState is the part of Model used by the encode screens.
@@ -42,6 +46,9 @@ type encodeState struct {
 	prog    engine.EncodeEvent
 	runErr  error
 	started time.Time
+
+	htmlPath, csvPath string
+	reportErr         error
 }
 
 // initEncode sets the encode options from the config and saved settings.
@@ -75,11 +82,13 @@ func (m *Model) applyPreset() {
 		o.TargetVMAF = 0
 	}
 	o.Batch = m.enc.batch
+	o.ThresholdPercent = m.opts.ThresholdPercent
 	m.enc.opts = o
 }
 
 func (m Model) buildEncodePlan() tea.Cmd {
 	dirs, opts := m.dirs, m.enc.opts
+	opts.ThresholdPercent = m.opts.ThresholdPercent // the comparison's rule
 	return func() tea.Msg {
 		p, err := engine.BuildEncodePlan(dirs[0], dirs[1], dirs[2], opts)
 		return encodePlanMsg{p, err}
@@ -94,7 +103,7 @@ func (m *Model) startEncode() tea.Cmd {
 	m.enc.started = m.now()
 	ch := make(chan tea.Msg, 64)
 	m.enc.events = ch
-	plan := m.enc.plan
+	plan, started := m.enc.plan, m.enc.started
 	go func() {
 		var lastSent time.Time
 		err := engine.RunEncode(ctx, plan, engine.EncodeRunOptions{OnEvent: func(e engine.EncodeEvent) {
@@ -104,7 +113,8 @@ func (m *Model) startEncode() tea.Cmd {
 			lastSent = time.Now()
 			ch <- encodeEventMsg{e}
 		}})
-		ch <- encodeDoneMsg{err}
+		html, csv, rerr := engine.WriteEncodeReports(plan, plan.NewRoot, started)
+		ch <- encodeDoneMsg{err: err, htmlPath: html, csvPath: csv, reportErr: rerr}
 	}()
 	return waitFor(ch)
 }
@@ -119,7 +129,7 @@ func (m Model) updateEncode(msg tea.Msg) (Model, tea.Cmd, bool) {
 		switch e.Kind {
 		case engine.EncodeJobStarted:
 			m.enc.current, m.enc.index, m.enc.steps, m.enc.prog = e.Job, e.Index, nil, engine.EncodeEvent{}
-		case engine.EncodeSearchStep:
+		case engine.EncodeSearchStep, engine.EncodeRecheck:
 			m.enc.steps = append(m.enc.steps, e)
 		case engine.EncodeProgress:
 			m.enc.prog = e
@@ -127,6 +137,7 @@ func (m Model) updateEncode(msg tea.Msg) (Model, tea.Cmd, bool) {
 		return m, waitFor(m.enc.events), true
 	case encodeDoneMsg:
 		m.enc.runErr, m.enc.cancel, m.step = msg.err, nil, stepEncodeDone
+		m.enc.htmlPath, m.enc.csvPath, m.enc.reportErr = msg.htmlPath, msg.csvPath, msg.reportErr
 		m.report.SetContent(m.encodeReportText())
 		m.resize()
 		return m, nil, true
@@ -221,10 +232,7 @@ func (m Model) encodeSettingsLine() string {
 	if o.TargetVMAF == 0 {
 		search = fmt.Sprintf("off, fixed CRF %d", o.CRF)
 	}
-	grain := fmt.Sprint(o.FilmGrain)
-	if o.FilmGrain == engine.FilmGrainAuto {
-		grain = "auto"
-	}
+	grain := engine.GrainLabel(o.FilmGrain)
 	batch := "off"
 	if o.Batch {
 		batch = "on"
@@ -290,10 +298,11 @@ func (m Model) renderEncode(b *strings.Builder) {
 			b.WriteString("Starting…\n\n")
 		} else {
 			fmt.Fprintf(b, "%d/%d  %s  %s\n\n", m.enc.index, m.enc.total, j.Name(), dimStyle.Render(engine.HumanSize(j.Source.Size)))
-			if j.FilmGrain != m.enc.opts.FilmGrain && m.enc.opts.FilmGrain == engine.FilmGrainAuto {
-				b.WriteString(dimStyle.Render(fmt.Sprintf("Film grain %d (measured %.1f dB)", j.FilmGrain, j.GrainPSNR)) + "\n")
-			}
 			for _, s := range m.enc.steps {
+				if s.Kind == engine.EncodeRecheck {
+					b.WriteString(warnStyle.Render(fmt.Sprintf("Close to the %g%% threshold: re-checking CRF %d with %.0f more samples", m.opts.ThresholdPercent, s.CRF, s.Percent)) + "\n")
+					continue
+				}
 				b.WriteString(dimStyle.Render(fmt.Sprintf("Tried CRF %d: VMAF %.2f, about %.0f%% of original", s.CRF, s.VMAF, s.Percent)) + "\n")
 			}
 			if m.enc.prog.Kind == engine.EncodeProgress {
@@ -327,7 +336,16 @@ func (m Model) renderEncode(b *strings.Builder) {
 			fmt.Fprintf(b, " · %s → %s (%.1f%% smaller)", engine.HumanSize(s.SourceBytes), engine.HumanSize(s.OutputBytes),
 				100-float64(s.OutputBytes)/float64(s.SourceBytes)*100)
 		}
+		if s.NotWorth > 0 {
+			fmt.Fprintf(b, "\n%s", dimStyle.Render(fmt.Sprintf("%d not worth encoding: predicted to lose the comparison at the %g%% threshold", s.NotWorth, m.enc.plan.Options.ThresholdPercent)))
+		}
 		b.WriteString("\n\n" + m.report.View() + "\n")
+		switch {
+		case m.enc.reportErr != nil:
+			b.WriteString(errStyle.Render("Report not written: "+m.enc.reportErr.Error()) + "\n")
+		case m.enc.htmlPath != "":
+			b.WriteString(dimStyle.Render("Report: ") + m.enc.htmlPath + "\n" + dimStyle.Render("        ") + m.enc.csvPath + "\n")
+		}
 		b.WriteString(help("↑↓", "scroll", "enter", "compare now", "q", "quit"))
 	}
 }
