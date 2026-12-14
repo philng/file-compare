@@ -1,0 +1,70 @@
+name: ffmpeg-pins
+# Prints the names and SHA-256 hashes of ffmpeg builds that
+# internal/fftools/pins.go could pin, and checks the macOS builds can do
+# what encode needs. Run it when bumping the pins: Actions > ffmpeg-pins >
+# Run workflow. It changes nothing.
+on:
+  workflow_dispatch:
+    inputs:
+      btbn_tag:
+        description: BtbN/FFmpeg-Builds release tag (a month-end autobuild-...)
+        type: string
+        default: ""
+      macos_arm64:
+        description: Martin Riedl macOS arm64 release folder, e.g. 1795207104_9.1
+        type: string
+        default: ""
+      macos_amd64:
+        description: Martin Riedl macOS amd64 release folder, e.g. 1795212433_9.1
+        type: string
+        default: ""
+permissions:
+  contents: read
+jobs:
+  btbn:
+    if: inputs.btbn_tag != ''
+    runs-on: ubuntu-latest
+    steps:
+      - name: BtbN checksums
+        env:
+          TAG: ${{ inputs.btbn_tag }}
+        run: |
+          curl -fsSL "https://github.com/BtbN/FFmpeg-Builds/releases/download/$TAG/checksums.sha256" \
+            | grep -E -- '-(linux64|linuxarm64|win64|winarm64)-gpl-[0-9.]+\.(tar\.xz|zip)$' | tee -a "$GITHUB_STEP_SUMMARY"
+  macos:
+    if: inputs.macos_arm64 != '' || inputs.macos_amd64 != ''
+    runs-on: macos-latest # Apple Silicon, so the arm64 build is also run
+    steps:
+      - name: Download, hash and check
+        env:
+          ARM64: ${{ inputs.macos_arm64 }}
+          AMD64: ${{ inputs.macos_amd64 }}
+        run: |
+          set -euo pipefail
+          base=https://ffmpeg.martin-riedl.de/download/macos
+          for arch in arm64 amd64; do
+            folder=$ARM64; [ "$arch" = amd64 ] && folder=$AMD64
+            [ -n "$folder" ] || continue
+            mkdir -p "$arch"
+            for prog in ffmpeg ffprobe; do
+              url="$base/$arch/$folder/$prog.zip"
+              curl -fsSL -o "$arch/$prog.zip" "$url"
+              sum=$(shasum -a 256 "$arch/$prog.zip" | cut -d' ' -f1)
+              published=$(curl -fsSL "$url.sha256" | tr -s ' ' | cut -d' ' -f1)
+              echo "$sum  $url  (published: $published)" | tee -a "$GITHUB_STEP_SUMMARY"
+              [ "$sum" = "$published" ] || { echo "::error::$url hash differs from its .sha256"; exit 1; }
+              unzip -l "$arch/$prog.zip"
+              unzip -o -q "$arch/$prog.zip" -d "$arch"
+            done
+          done
+          if [ -n "$ARM64" ]; then
+            ./arm64/ffmpeg -hide_banner -version | head -1
+            ./arm64/ffmpeg -hide_banner -encoders | grep libsvtav1
+            ./arm64/ffmpeg -hide_banner -filters | grep libvmaf
+            for model in vmaf_v0.6.1 vmaf_4k_v0.6.1; do
+              ./arm64/ffmpeg -hide_banner -loglevel error -nostdin -f lavfi -i testsrc2=s=64x64:d=0.2 \
+                -f lavfi -i testsrc2=s=64x64:d=0.2 -lavfi "[0:v][1:v]libvmaf=model=version=$model" -f null -
+              echo "VMAF model $model works"
+            done
+            ./arm64/ffprobe -hide_banner -version | head -1
+          fi
