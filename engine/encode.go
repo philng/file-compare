@@ -1015,6 +1015,8 @@ type searcher struct {
 	grain   int
 	emit    func(EncodeEvent)
 	tried   map[int]sampleResult
+	// measure, if set, replaces encoding and scoring the samples (tests).
+	measure func(crf int) sampleResult
 	// keep keeps each CRF's sample encodes (sampleResult.encodes) instead
 	// of deleting them once scored; drop deletes the ones not needed.
 	keep     bool
@@ -1030,12 +1032,12 @@ type searcher struct {
 const vmafShare = 0.25
 
 // fallbackSlope is the assumed VMAF lost per CRF step until the search
-// has two scores to measure it from.
-const fallbackSlope = 0.5
+// has two scores to measure it from (around 0.3 to 0.5 near VMAF 95).
+const fallbackSlope = 0.35
 
 // maxGuessStep limits how far the search's first guess jumps from the
 // first CRF tried.
-const maxGuessStep = 8
+const maxGuessStep = 15
 
 // search finds the highest CRF in lo..hi (smallest file) whose samples
 // still reach the target VMAF, starting from start. Each next CRF is
@@ -1048,13 +1050,14 @@ func (s *searcher) search(ctx context.Context, lo, hi, start int) (int, sampleRe
 	best := -1
 	mid := min(max(start, lo), hi)
 	s.expect = s.trials + min(4, rangeTrials(lo, hi))
-	first := s.trials
+	same, lastPass := 0, false
 	for lo <= hi {
 		r, err := s.try(ctx, mid)
 		if err != nil {
 			return 0, r, err
 		}
-		if s.passes(r) {
+		pass := s.passes(r)
+		if pass {
 			best, lo = mid, mid+1
 		} else {
 			hi = mid - 1
@@ -1062,12 +1065,19 @@ func (s *searcher) search(ctx context.Context, lo, hi, start int) (int, sampleRe
 		if lo > hi {
 			break
 		}
-		// Interpolated guesses usually finish within three tries; if not,
-		// every other try bisects so a misleading score can't stall it.
-		if n := s.trials - first; n >= 3 && n%2 == 1 {
-			mid = (lo + hi) / 2
+		if s.trials > 1 && pass == lastPass {
+			same++
 		} else {
-			mid = s.guess(lo, hi)
+			same = 0
+		}
+		lastPass = pass
+		// Tries landing on the same side of the answer again and again
+		// mean the line is a poor fit: guess pulls harder towards the
+		// other side each time (see guess), and in the end bisects.
+		if same >= 3 && best >= 0 && s.failSeen() {
+			mid, same = (lo+hi)/2, 0
+		} else {
+			mid = s.guess(lo, hi, same, pass)
 		}
 		s.expect = s.trials + min(2, rangeTrials(lo, hi))
 	}
@@ -1092,11 +1102,31 @@ func (s *searcher) slack(r sampleResult) float64 {
 	return min(r.vmaf-s.o.TargetVMAF, r.low-(s.o.TargetVMAF-s.o.LowVMAFMargin))
 }
 
+// bracketAim is how far past the target (in VMAF points) the search
+// aims while every try so far is on one side of it, so the next try is
+// likely to land on the other side and bracket the answer. VMAF is not a
+// straight line in the CRF, so aiming exactly at the target tends to
+// creep up on it one side at a time.
+const bracketAim = 0.2
+
+// failSeen reports whether any CRF tried so far failed.
+func (s *searcher) failSeen() bool {
+	for _, r := range s.tried {
+		if !s.passes(r) {
+			return true
+		}
+	}
+	return false
+}
+
 // guess predicts the highest passing CRF in lo..hi from the CRFs tried so
 // far: interpolated between the closest pass and fail when there are
-// both, else extrapolated from the two tries nearest the answer, or from
-// a single try at fallbackSlope.
-func (s *searcher) guess(lo, hi int) int {
+// both; else extrapolated, from the two tries nearest the answer or from
+// one try at fallbackSlope, aiming bracketAim past the target.
+// same > 0 says the last tries all landed on one side (passed, or
+// failed): the other side's score then counts for less, by half each
+// time, so the guess moves towards it (the Illinois method).
+func (s *searcher) guess(lo, hi, same int, lastPassed bool) int {
 	crfs := make([]int, 0, len(s.tried))
 	for crf := range s.tried {
 		crfs = append(crfs, crf)
@@ -1110,27 +1140,50 @@ func (s *searcher) guess(lo, hi int) int {
 			fail = crf
 		}
 	}
-	// a and b are the two tries to draw the line through.
+	// a and b are the two tries to draw the line through, aim the slack
+	// to find on it.
 	var a, b int
+	aim := 0.0
 	switch {
 	case pass >= 0 && fail >= 0:
-		a, b = pass, fail
-	case len(crfs) >= 2 && fail < 0: // all passed: the two highest
-		a, b = crfs[len(crfs)-2], crfs[len(crfs)-1]
-	case len(crfs) >= 2: // all failed: the two lowest
-		a, b = crfs[0], crfs[1]
-	case len(crfs) == 1:
-		sl := s.slack(s.tried[crfs[0]])
-		step := math.Max(-maxGuessStep, math.Min(maxGuessStep, sl/fallbackSlope))
-		return clampGuess(float64(crfs[0])+step, lo, hi)
-	default:
-		return (lo + hi) / 2
+		sa, sb := s.slack(s.tried[pass]), s.slack(s.tried[fail])
+		w := math.Pow(0.5, float64(same))
+		if lastPassed {
+			sb *= w
+		} else {
+			sa *= w
+		}
+		if sa-sb <= 0 {
+			return (lo + hi) / 2
+		}
+		// Rounded, not floored: the next try then tends to land just
+		// past the answer as often as just before it.
+		return clampGuess(float64(pass)+sa/(sa-sb)*float64(fail-pass)+0.5, lo, hi)
+	case fail < 0: // all passed: look higher, aiming for a fail
+		aim = -bracketAim
+		if len(crfs) >= 2 {
+			a, b = crfs[len(crfs)-2], crfs[len(crfs)-1]
+		} else {
+			a, b = crfs[0], -1
+		}
+	default: // all failed: look lower, aiming for a pass
+		aim = bracketAim
+		if len(crfs) >= 2 {
+			a, b = crfs[0], crfs[1]
+		} else {
+			a, b = crfs[0], -1
+		}
 	}
-	sa, sb := s.slack(s.tried[a]), s.slack(s.tried[b])
+	sa := s.slack(s.tried[a])
+	if b < 0 {
+		step := math.Max(-maxGuessStep, math.Min(maxGuessStep, (sa-aim)/fallbackSlope))
+		return clampGuess(float64(a)+step, lo, hi)
+	}
+	sb := s.slack(s.tried[b])
 	if sa <= sb { // scores not falling as the CRF rises: no line to follow
 		return (lo + hi) / 2
 	}
-	return clampGuess(float64(a)+sa/(sa-sb)*float64(b-a), lo, hi)
+	return clampGuess(float64(a)+(sa-aim)/(sa-sb)*float64(b-a), lo, hi)
 }
 
 // clampGuess rounds a predicted CRF down, into lo..hi.
@@ -1184,6 +1237,12 @@ func progressPercent(seconds float64, report func(pct float64)) func(string) {
 // try encodes every sample at crf and scores it against the sample.
 func (s *searcher) try(ctx context.Context, crf int) (sampleResult, error) {
 	if r, ok := s.tried[crf]; ok {
+		return r, nil
+	}
+	if s.measure != nil {
+		r := s.measure(crf)
+		s.tried[crf] = r
+		s.trials++
 		return r, nil
 	}
 	var frames []float64

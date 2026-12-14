@@ -1,0 +1,97 @@
+package engine
+
+import (
+	"context"
+	"math"
+	"sort"
+	"testing"
+)
+
+// simSearch runs the CRF search against a synthetic VMAF curve.
+func simSearch(t *testing.T, o EncodeOptions, start int, mean, low func(c float64) float64) (crf int, tries []int) {
+	t.Helper()
+	s := &searcher{o: o, tried: map[int]sampleResult{}, emit: func(EncodeEvent) {},
+		measure: func(c int) sampleResult {
+			tries = append(tries, c)
+			return sampleResult{vmaf: mean(float64(c)), low: low(float64(c))}
+		}}
+	crf, _, err := s.search(context.Background(), o.MinCRF, o.MaxCRF, start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return crf, tries
+}
+
+// piecewise interpolates VMAF scores measured at some CRFs, extending the
+// end segments.
+func piecewise(pts map[int]float64) func(c float64) float64 {
+	var xs []int
+	for x := range pts {
+		xs = append(xs, x)
+	}
+	sort.Ints(xs)
+	return func(c float64) float64 {
+		i := 1
+		for i < len(xs)-1 && c > float64(xs[i]) {
+			i++
+		}
+		x0, x1 := float64(xs[i-1]), float64(xs[i])
+		return pts[xs[i-1]] + (c-x0)*(pts[xs[i]]-pts[xs[i-1]])/(x1-x0)
+	}
+}
+
+// The search finds the highest passing CRF on curves of many shapes, in
+// few tries: about 4 on average over shapes chosen to be awkward, never
+// more than 5 (bisection of 10–55 takes 5 or 6 every time; v0.3.0 took
+// 4.84 on average, up to 7).
+func TestSearchOnCurvedScores(t *testing.T) {
+	o := DefaultEncodeOptions()
+	type curve struct {
+		name      string
+		mean, low func(c float64) float64
+	}
+	var curves []curve
+	// Scores from a real search of a 1080p video (fast, Windows): VMAF
+	// falls more slowly at low CRFs than a straight line predicts.
+	real := piecewise(map[int]float64{15: 95.91, 19: 95.15, 20: 94.83, 21: 94.65, 24: 94.07, 30: 92.12})
+	curves = append(curves, curve{"real", real, func(c float64) float64 { return real(c) - 2 }})
+	// 95 at CRF `at`, falling slope points per CRF there, bent by the
+	// power p: below 1 it flattens at high CRFs, above 1 it steepens.
+	for _, p := range []float64{0.5, 0.75, 1, 1.5, 2} {
+		for _, slope := range []float64{0.2, 0.35, 0.5, 0.8} {
+			for _, at := range []float64{12, 17, 23, 29, 34, 41, 50} {
+				for _, gap := range []float64{2, 5.5} { // worst 5% close, or binding
+					p, slope, at, gap := p, slope, at, gap
+					amp := slope / (p * math.Pow(at, p-1))
+					f := func(c float64) float64 { return 95 - amp*(math.Pow(c, p)-math.Pow(at, p)) }
+					curves = append(curves, curve{"synthetic", f, func(c float64) float64 { return f(c) - gap - 0.03*(c-at) }})
+				}
+			}
+		}
+	}
+	total, worst := 0, 0
+	for _, cv := range curves {
+		want := -1
+		for c := o.MinCRF; c <= o.MaxCRF; c++ {
+			if cv.mean(float64(c)) >= o.TargetVMAF && cv.low(float64(c)) >= o.TargetVMAF-o.LowVMAFMargin {
+				want = c
+			}
+		}
+		crf, tries := simSearch(t, o, o.CRF, cv.mean, cv.low)
+		if crf != want {
+			t.Errorf("%s: CRF %d, want %d (tries %v)", cv.name, crf, want, tries)
+		}
+		if cv.name == "real" { // v0.3.0 took 6: 30 24 21 15 19 20
+			if len(tries) > 4 {
+				t.Errorf("real scores: %d tries %v", len(tries), tries)
+			}
+		}
+		total += len(tries)
+		worst = max(worst, len(tries))
+	}
+	avg := float64(total) / float64(len(curves))
+	t.Logf("%d curves: average %.2f tries, worst %d", len(curves), avg, worst)
+	if avg > 4.1 || worst > 5 {
+		t.Errorf("average %.2f, worst %d", avg, worst)
+	}
+}
