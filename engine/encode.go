@@ -485,7 +485,9 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 		j.Note = "Dolby Vision profile 5 has no HDR10 fallback, so the AV1 colours would be wrong; not encoded"
 		return nil
 	}
-	if info.HDR() {
+	// Read HDR10 metadata whenever the video could carry it: some files
+	// have it without tagging the transfer function on the stream.
+	if info.HDR() || strings.Contains(info.PixFmt, "10") || strings.Contains(info.PixFmt, "12") {
 		if err := ProbeHDR10(ctx, o.FFprobe, j.Source.Path, info); err != nil {
 			return err
 		}
