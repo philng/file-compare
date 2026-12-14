@@ -45,8 +45,11 @@ func TestDryRunThenRealRun(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(out, "a.mkv")); err == nil {
 		t.Fatal("dry run copied a file")
 	}
-	if !hasPrefix(out, "filecompare-dryrun", ".html") || !hasPrefix(out, "filecompare-dryrun", ".csv") {
-		t.Error("dry-run report missing")
+	if !hasPrefix(out, "filecompare-dryrun", ".html") || !hasPrefix(out, "filecompare-dryrun", ".csv") || !hasPrefix(out, "filecompare-dryrun", ".jsonl") {
+		t.Error("dry-run report or log missing")
+	}
+	if !strings.Contains(stdout.String(), "Space needed in Output:") || !strings.Contains(stdout.String(), "Log:") {
+		t.Errorf("no space or log line: %s", stdout.String())
 	}
 
 	stdout.Reset()
@@ -57,8 +60,32 @@ func TestDryRunThenRealRun(t *testing.T) {
 	if err != nil || info.Size() != 100 {
 		t.Fatal("file not copied")
 	}
-	if !hasPrefix(out, "filecompare-report", ".html") {
-		t.Error("report missing")
+	if !hasPrefix(out, "filecompare-report", ".html") || !hasPrefix(out, "filecompare-report", ".jsonl") {
+		t.Error("report or log missing")
+	}
+	if _, err := os.Stat(filepath.Join(out, ".filecompare.lock")); !os.IsNotExist(err) {
+		t.Error("lock left behind")
+	}
+}
+
+func TestLockedFolderFailsRun(t *testing.T) {
+	base := t.TempDir()
+	o, n, out := filepath.Join(base, "o"), filepath.Join(base, "n"), filepath.Join(base, "out")
+	mk(t, filepath.Join(o, "a.mkv"), 1000)
+	mk(t, filepath.Join(n, "a.mkv"), 100)
+	host, _ := os.Hostname()
+	mk(t, filepath.Join(out, ".filecompare.lock"), 0)
+	os.WriteFile(filepath.Join(out, ".filecompare.lock"),
+		[]byte(`{"pid":1,"host":"`+host+`-elsewhere","started":"2026-12-14T00:00:00Z","what":"filecompare encode"}`), 0o644)
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{o, n, out}, &stdout, &stderr); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	if !strings.Contains(stderr.String(), "in use by another filecompare run") {
+		t.Errorf("stderr: %s", stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(n, "a.mkv")); err != nil {
+		t.Error("file moved despite the lock")
 	}
 }
 

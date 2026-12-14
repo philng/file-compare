@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/x/exp/teatest/v2"
 
 	"github.com/philng/file-compare/engine"
+	"github.com/philng/file-compare/internal/safety"
 	"github.com/philng/file-compare/internal/settings"
 )
 
@@ -149,7 +150,8 @@ func TestFullRunMovesWinners(t *testing.T) {
 		t.Error("missing-AV1 file moved without include-missing")
 	}
 	s = screen(m)
-	if !strings.Contains(s, "Done.") || !strings.Contains(s, "Moved 2 files") || !strings.Contains(s, "filecompare-report-") {
+	if !strings.Contains(s, "Done.") || !strings.Contains(s, "Moved 2 files") || !strings.Contains(s, "filecompare-report-") ||
+		!strings.Contains(s, "Log:") || !strings.Contains(s, ".jsonl") {
 		t.Errorf("done screen:\n%s", s)
 	}
 	if !strings.Contains(m.reportText(), "c.mkv") {
@@ -162,6 +164,25 @@ func TestFullRunMovesWinners(t *testing.T) {
 	}
 	if info, err := os.Stat(filepath.Join(f.n, "b.mkv")); err != nil || info.Size() != 950 {
 		t.Error("losing AV1 copy changed")
+	}
+}
+
+func TestLockedFolderStopsRunAndSaysWhy(t *testing.T) {
+	f := setup(t)
+	unlock, _, err := safety.Lock("filecompare encode", f.n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	m, _ := press(t, f.model(), "enter", "enter", "enter", "r", "y")
+	if m.step != stepDone {
+		t.Fatalf("step %d", m.step)
+	}
+	if s := screen(m); !strings.Contains(s, "Stopped:") || !strings.Contains(s, "in use") {
+		t.Errorf("done screen:\n%s", s)
+	}
+	if _, err := os.Stat(filepath.Join(f.n, "a.mkv")); err != nil {
+		t.Error("moved despite the lock")
 	}
 }
 
