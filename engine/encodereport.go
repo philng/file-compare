@@ -13,7 +13,7 @@ import (
 
 // EncodeCSVColumns is the header of the encode report's CSV.
 var EncodeCSVColumns = []string{
-	"file", "status", "crf", "crf_source", "batch_group", "vmaf", "vmaf_worst_5_percent", "film_grain",
+	"file", "status", "crf", "crf_source", "batch_group", "vmaf", "vmaf_worst_5_percent", "film_grain", "speed",
 	"original_bytes", "av1_bytes", "predicted_av1_bytes", "saved_percent", "extra_samples", "encode_seconds", "output_path", "note",
 }
 
@@ -26,7 +26,7 @@ func savedPercent(j *EncodeJob) (float64, bool) {
 
 // encodeCells are a job's values, shared by the CSV and the HTML.
 type encodeCells struct {
-	crf, vmaf, low, grain, out, predicted, saved, secs string
+	crf, vmaf, low, grain, speed, out, predicted, saved, secs, note string
 }
 
 func cellsOf(j *EncodeJob) encodeCells {
@@ -34,6 +34,11 @@ func cellsOf(j *EncodeJob) encodeCells {
 	if j.CRF > 0 && j.Status != EncodeQueued && j.Info != nil {
 		c.crf = strconv.Itoa(j.CRF)
 		c.grain = GrainLabel(j.FilmGrain)
+		c.speed = strconv.Itoa(j.Speed)
+	}
+	c.note = j.Note
+	if j.Settled != "" {
+		c.note = strings.TrimPrefix(c.note+"; "+j.Settled, "; ")
 	}
 	if j.VMAF > 0 {
 		c.vmaf = strconv.FormatFloat(j.VMAF, 'f', 2, 64)
@@ -83,11 +88,11 @@ func WriteEncodeCSV(p *EncodePlan, path string) error {
 		if j.ExtraSamples > 0 {
 			extra = strconv.Itoa(j.ExtraSamples)
 		}
-		_ = w.Write([]string{j.Name(), encodeStatus(j), c.crf, j.CRFFrom, j.Group, c.vmaf, c.low, c.grain,
-			strconv.FormatInt(j.Source.Size, 10), c.out, c.predicted, c.saved, extra, c.secs, out, j.Note})
+		_ = w.Write([]string{j.Name(), encodeStatus(j), c.crf, j.CRFFrom, j.Group, c.vmaf, c.low, c.grain, c.speed,
+			strconv.FormatInt(j.Source.Size, 10), c.out, c.predicted, c.saved, extra, c.secs, out, c.note})
 	}
 	for _, wr := range p.Warnings {
-		_ = w.Write([]string{wr.Rel, "warning", "", "", "", "", "", "", "", "", "", "", "", "", "", wr.Folder + ": " + wr.Message})
+		_ = w.Write([]string{wr.Rel, "warning", "", "", "", "", "", "", "", "", "", "", "", "", "", "", wr.Folder + ": " + wr.Message})
 	}
 	w.Flush()
 	if err := w.Error(); err != nil {
@@ -125,7 +130,7 @@ func encodeSection(b *strings.Builder, title, intro string, rows []*EncodeJob, e
 	if intro != "" {
 		fmt.Fprintf(b, "<p>%s</p>", esc(intro))
 	}
-	b.WriteString("<table><tr><th>File</th><th>Status</th><th>CRF</th><th>VMAF</th><th>Worst 5%</th><th>Film grain</th>" +
+	b.WriteString("<table><tr><th>File</th><th>Status</th><th>CRF</th><th>VMAF</th><th>Worst 5%</th><th>Film grain</th><th>Speed</th>" +
 		"<th>Original</th><th>AV1</th><th>Saved %</th><th>Time</th><th>Batch group</th><th>Note</th></tr>\n")
 	for _, j := range rows {
 		c := cellsOf(j)
@@ -145,10 +150,10 @@ func encodeSection(b *strings.Builder, title, intro string, rows []*EncodeJob, e
 			saved += "%"
 		}
 		status := strings.ReplaceAll(encodeStatus(j), "_", " ")
-		fmt.Fprintf(b, "<tr><td>%s</td><td class='%s'>%s</td><td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td><td>%s</td>"+
+		fmt.Fprintf(b, "<tr><td>%s</td><td class='%s'>%s</td><td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td><td>%s</td><td class='n'>%s</td>"+
 			"<td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td><td class='dim'>%s</td><td>%s</td></tr>\n",
-			esc(j.Name()), encodeStatusClass[j.Status], esc(status), crf, c.vmaf, c.low, esc(c.grain),
-			HumanSize(j.Source.Size), av1, saved, shortDuration(j.EncodeTime), esc(j.Group), esc(j.Note))
+			esc(j.Name()), encodeStatusClass[j.Status], esc(status), crf, c.vmaf, c.low, esc(c.grain), c.speed,
+			HumanSize(j.Source.Size), av1, saved, shortDuration(j.EncodeTime), esc(j.Group), esc(c.note))
 	}
 	b.WriteString("</table>\n")
 }

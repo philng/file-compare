@@ -18,6 +18,7 @@ import (
 func realFFmpeg(t *testing.T, needVMAF bool) EncodeOptions {
 	t.Helper()
 	opts := DefaultEncodeOptions()
+	opts.MinSizeBytes, opts.LeanBitsPerPixel = 0, 0 // the test videos are tiny
 	if !needVMAF {
 		opts.TargetVMAF = 0
 	}
@@ -117,7 +118,7 @@ func TestRealFFmpegTargetQuality(t *testing.T) {
 	if j.Status != EncodeDone {
 		t.Fatalf("%s: %s", j.Status, j.Note)
 	}
-	if steps < 2 || j.VMAF < 90 || j.CRF < opts.MinCRF || j.CRF > opts.MaxCRF {
+	if steps < 2 || j.VMAF < opts.floorVMAF() || j.CRF < opts.MinCRF || j.CRF > opts.MaxCRF {
 		t.Errorf("steps %d, job %+v", steps, j)
 	}
 	t.Logf("chose CRF %d (VMAF %.2f)", j.CRF, j.VMAF)

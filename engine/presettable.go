@@ -42,8 +42,11 @@ func WritePresetTable(w io.Writer, results []PresetResult, root string) {
 			vs = fmt.Sprintf("  (%+.0f%% size, %.1f× time vs %s)", (float64(r.EstimatedBytes())/float64(first.EstimatedBytes())-1)*100,
 				r.EstimatedTime().Seconds()/max(first.EstimatedTime().Seconds(), 0.001), first.Preset)
 		}
-		if r.Preset == PresetFast {
-			first = &results[i]
+		if first == nil {
+			first = &results[i] // the file's first preset is the baseline
+		}
+		if r.Settled != "" {
+			vs += "  " + r.Settled
 		}
 		est := r.EstimatedBytes()
 		fmt.Fprintf(tw, "%s\t%s\t%d\t%.2f\t%.2f\t%s\t%.0f%%\t%s\t%s\n", name, r.Preset, r.CRF, r.VMAF, r.LowVMAF,

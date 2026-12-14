@@ -37,19 +37,58 @@ const (
 )
 
 type cacheEntry struct {
-	Size     int64       `json:"size"`
-	ModTime  int64       `json:"mtime"`
-	Settings string      `json:"settings"`
-	Group    string      `json:"group"`
-	CRF      int         `json:"crf"` // -1: target not reachable
-	Grain    int         `json:"film_grain"`
-	VMAF     float64     `json:"vmaf"`
-	Percent  float64     `json:"percent"`
-	LowVMAF  float64     `json:"low_vmaf"`
-	Samples  sampleSizes `json:"samples"`
+	Size     int64  `json:"size"`
+	ModTime  int64  `json:"mtime"`
+	Settings string `json:"settings"`
+	Group    string `json:"group"`
+	CRF      int    `json:"crf"` // -1: target not reachable
+	Speed    int    `json:"speed"`
+	Settled  string `json:"settled,omitempty"`
+	// Points are the scores the last full search measured, kept so a
+	// search under new settings (a new target, say) can start from them;
+	// PointsKey says what they were measured with (see pointsKey).
+	Points    []cachePoint `json:"points,omitempty"`
+	PointsKey string       `json:"points_key,omitempty"`
+	Grain     int          `json:"film_grain"`
+	VMAF      float64      `json:"vmaf"`
+	Percent   float64      `json:"percent"`
+	LowVMAF   float64      `json:"low_vmaf"`
+	Samples   sampleSizes  `json:"samples"`
 	// Extra is how many extra samples re-checked a close call; their
 	// sizes are in Samples.
 	Extra int `json:"extra_samples,omitempty"`
+}
+
+// cachePoint is one CRF a search scored.
+type cachePoint struct {
+	CRF     int     `json:"crf"`
+	VMAF    float64 `json:"vmaf"`
+	Low     float64 `json:"low"`
+	Src     int64   `json:"src,omitempty"`
+	Enc     int64   `json:"enc,omitempty"`
+	Seconds float64 `json:"seconds,omitempty"`
+}
+
+// pointsKey captures what makes a search's scores comparable: the same
+// samples encoded the same way at the same speed. The target and the
+// trade-off settings don't change them.
+func (o EncodeOptions) pointsKey(speed, grain int) string {
+	return fmt.Sprintf("p1 speed=%d grain=%d kf=%g samples=%dx%g", speed, grain, o.KeyframeSeconds, o.Samples, o.SampleSeconds)
+}
+
+// hints returns the scores an earlier search of this unchanged file
+// measured with comparable settings, by CRF, or nil.
+func (b *batchState) hints(j *EncodeJob, key string) map[int]sampleResult {
+	e, ok := b.cache.Entries[j.Source.Rel]
+	if !ok || e.PointsKey != key || e.Size != j.Source.Size || e.ModTime != modTime(j.Source.Path) || len(e.Points) == 0 {
+		return nil
+	}
+	out := map[int]sampleResult{}
+	for _, p := range e.Points {
+		sz := sampleSizes{Src: p.Src, Enc: p.Enc, Seconds: p.Seconds}
+		out[p.CRF] = sampleResult{vmaf: p.VMAF, low: p.Low, sizes: sz, percent: sz.percent(), hint: true}
+	}
+	return out
 }
 
 type crfCache struct {
@@ -60,17 +99,25 @@ type crfCache struct {
 type batchState struct {
 	cachePath string
 	cache     crfCache
-	groups    map[string]int // group -> CRF
+	groups    map[string]groupChoice
+}
+
+// groupChoice is what the first searched file of a batch group settled
+// on, for the rest of the group to check.
+type groupChoice struct {
+	CRF, Speed int
+	VMAF       float64
 }
 
 // fingerprint captures every setting that changes the search result.
 func (o EncodeOptions) fingerprint() string {
-	return fmt.Sprintf("v4 vmaf=%g low=%g crf=%d-%d speed=%d grain=%d kf=%g samples=%dx%g",
-		o.TargetVMAF, o.LowVMAFMargin, o.MinCRF, o.MaxCRF, o.Preset, o.FilmGrain, o.KeyframeSeconds, o.Samples, o.SampleSeconds)
+	return fmt.Sprintf("v5 vmaf=%g low=%g crf=%d-%d speed=%d grain=%d kf=%g samples=%dx%g drop=%g knee=%g close=%g ratio=%g",
+		o.TargetVMAF, o.LowVMAFMargin, o.MinCRF, o.MaxCRF, o.Preset, o.FilmGrain, o.KeyframeSeconds, o.Samples, o.SampleSeconds,
+		o.MaxVMAFDrop, o.KneePercent, o.CloseEnoughVMAF, o.MaxEncodeRatio)
 }
 
 func loadBatchState(plan *EncodePlan) *batchState {
-	b := &batchState{cachePath: filepath.Join(plan.NewRoot, CacheFile), groups: map[string]int{}}
+	b := &batchState{cachePath: filepath.Join(plan.NewRoot, CacheFile), groups: map[string]groupChoice{}}
 	if data, err := os.ReadFile(b.cachePath); err == nil {
 		_ = json.Unmarshal(data, &b.cache) // a damaged cache is simply rebuilt
 	}
@@ -80,7 +127,7 @@ func loadBatchState(plan *EncodePlan) *batchState {
 	fp := plan.Options.fingerprint()
 	for _, e := range b.cache.Entries {
 		if e.Settings == fp && e.CRF >= 0 && e.Group != "" {
-			b.groups[e.Group] = e.CRF
+			b.groups[e.Group] = groupChoice{CRF: e.CRF, Speed: e.Speed, VMAF: e.VMAF}
 		}
 	}
 	return b
@@ -95,13 +142,18 @@ func (b *batchState) lookup(j *EncodeJob, fp string) (cacheEntry, bool) {
 }
 
 func (b *batchState) store(j *EncodeJob, fp, group string, crf int) error {
-	b.cache.Entries[j.Source.Rel] = cacheEntry{
+	e := cacheEntry{
 		Size: j.Source.Size, ModTime: modTime(j.Source.Path), Settings: fp, Group: group,
 		CRF: crf, Grain: j.FilmGrain, VMAF: j.VMAF, Percent: j.PredictedPercent,
-		LowVMAF: j.LowVMAF, Samples: j.sizes, Extra: j.ExtraSamples,
+		LowVMAF: j.LowVMAF, Samples: j.sizes, Extra: j.ExtraSamples, Speed: j.Speed, Settled: j.Settled,
+		Points: j.points, PointsKey: j.pointsKey,
 	}
+	if old, ok := b.cache.Entries[j.Source.Rel]; ok && j.points == nil && old.Size == j.Source.Size {
+		e.Points, e.PointsKey = old.Points, old.PointsKey // keep the last full search's
+	}
+	b.cache.Entries[j.Source.Rel] = e
 	if crf >= 0 {
-		b.groups[group] = crf
+		b.groups[group] = groupChoice{CRF: crf, Speed: j.Speed, VMAF: j.VMAF}
 	}
 	data, err := json.MarshalIndent(b.cache, "", "  ")
 	if err != nil {
@@ -151,8 +203,9 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 	if e, ok := b.lookup(j, fp); ok {
 		j.FilmGrain, j.VMAF, j.PredictedPercent, j.CRFFrom = e.Grain, e.VMAF, e.Percent, FromCache
 		j.LowVMAF, j.sizes, j.ExtraSamples = e.LowVMAF, e.Samples, e.Extra
+		j.Speed, j.Settled = e.Speed, e.Settled
 		if e.CRF >= 0 {
-			b.groups[group] = e.CRF
+			b.groups[group] = groupChoice{CRF: e.CRF, Speed: e.Speed, VMAF: e.VMAF}
 		}
 		return e.CRF, nil
 	}
@@ -169,22 +222,33 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 		return crf, nil
 	}
 
-	gcrf, known := b.groups[group]
+	g, known := b.groups[group]
 	if o.Batch && known {
 		one := o
 		one.Samples = 1
+		if g.Speed > 0 {
+			one.Preset = g.Speed
+		}
 		samples, err := extractSamples(ctx, one, j.Source.Path, j.Info, work)
 		if err != nil {
 			return 0, err
 		}
-		check := &searcher{o: o, info: j.Info, samples: samples, work: work, grain: j.FilmGrain, emit: emit, tried: map[int]sampleResult{},
+		check := &searcher{o: one, info: j.Info, samples: samples, work: work, grain: j.FilmGrain, emit: emit, tried: map[int]sampleResult{},
 			keep: wholeFileSample(one, j.Info)}
-		r, err := check.try(ctx, gcrf)
+		r, err := check.try(ctx, g.CRF)
 		if err != nil {
 			return 0, err
 		}
-		if check.passes(r) && r.vmaf <= o.TargetVMAF+batchSlackVMAF {
-			return finish(gcrf, r, FromBatch)
+		// At least as good as the target, or as where the group settled
+		// below it (diminishing returns), and not much better than the
+		// group needed, which would waste bits.
+		lower := min(o.TargetVMAF, g.VMAF)
+		if check.passesFloor(r) && r.vmaf >= lower && r.low >= lower-o.LowVMAFMargin && r.vmaf <= max(g.VMAF, o.TargetVMAF)+batchSlackVMAF {
+			j.Speed = one.Preset
+			if one.Preset != o.Preset || r.vmaf < o.TargetVMAF {
+				j.Settled = fmt.Sprintf("as its batch group: speed %d, VMAF %.1f", one.Preset, r.vmaf)
+			}
+			return finish(g.CRF, r, FromBatch)
 		}
 	}
 
@@ -193,23 +257,36 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 		return 0, err
 	}
 	s := &searcher{o: o, info: j.Info, samples: samples, work: work, grain: j.FilmGrain, emit: emit, tried: map[int]sampleResult{},
-		keep: wholeFileSample(o, j.Info)}
+		keep: wholeFileSample(o, j.Info), subsample: searchSubsample,
+		hints: func(speed int) map[int]sampleResult { return b.hints(j, o.pointsKey(speed, j.FilmGrain)) }}
 	if o.Batch && known {
-		lo, hi := max(o.MinCRF, gcrf-narrowRange), min(o.MaxCRF, gcrf+narrowRange)
-		crf, r, err := s.search(ctx, lo, hi, gcrf)
+		lo, hi := max(o.MinCRF, g.CRF-narrowRange), min(o.MaxCRF, g.CRF+narrowRange)
+		if g.Speed > 0 {
+			s.o.Preset = g.Speed
+		}
+		crf, r, note, err := s.quality(ctx, lo, hi, g.CRF)
 		if err != nil {
 			return 0, err
 		}
 		// Trust it unless it stopped at the top edge (a higher CRF might
 		// pass too) or nothing in the range passed.
-		if crf >= 0 && (crf < hi || hi == o.MaxCRF) {
+		if crf >= 0 && (s.targetCRF < hi || hi == o.MaxCRF) {
+			j.Speed, j.Settled = s.o.Preset, note
+			j.points, j.pointsKey = s.points(), o.pointsKey(s.o.Preset, j.FilmGrain)
 			return finish(crf, r, FromNarrowed)
 		}
+		if s.o.Preset != o.Preset { // its tries were at another speed
+			s.o.Preset = o.Preset
+			s.drop(-1)
+			s.tried, s.trials = map[int]sampleResult{}, 0
+		}
 	}
-	crf, r, err := s.search(ctx, o.MinCRF, o.MaxCRF, SearchStartCRF(j.Info))
+	crf, r, note, err := s.quality(ctx, o.MinCRF, o.MaxCRF, SearchStartCRF(j.Info))
 	if err != nil {
 		return 0, err
 	}
+	j.Speed, j.Settled = s.o.Preset, note
+	j.points, j.pointsKey = s.points(), o.pointsKey(s.o.Preset, j.FilmGrain)
 	return finish(crf, r, FromSearch)
 }
 

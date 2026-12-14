@@ -36,16 +36,51 @@ const (
 	// PresetSmall spends about twice the encoding time for noticeably
 	// smaller files at the same VMAF target.
 	PresetSmall EncodePreset = "small"
+	// PresetStrict is small with tighter quality bounds: target VMAF 94,
+	// settling no lower than 93 for size, and more patient with long
+	// encodes (6× the running time before speeding up).
+	PresetStrict EncodePreset = "strict"
 )
 
 // EncodePresets lists the presets in the order they are offered.
-var EncodePresets = []EncodePreset{PresetFast, PresetSmall}
+var EncodePresets = []EncodePreset{PresetFast, PresetSmall, PresetStrict}
+
+// DefaultComparePresets are the presets compare-presets tries unless
+// told otherwise.
+var DefaultComparePresets = []EncodePreset{PresetFast, PresetSmall}
+
+// ParsePresets reads a comma-separated list of preset names, e.g.
+// "fast,strict"; "all" means every preset.
+func ParsePresets(list string) ([]EncodePreset, error) {
+	if strings.TrimSpace(list) == "all" {
+		return EncodePresets, nil
+	}
+	var out []EncodePreset
+	seen := map[EncodePreset]bool{}
+	for _, name := range strings.Split(list, ",") {
+		p := EncodePreset(strings.TrimSpace(name))
+		if p == "" || seen[p] {
+			continue
+		}
+		if _, err := EncodeOptionsFor(p); err != nil {
+			return nil, err
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	if len(out) == 0 {
+		return nil, errors.New("no presets given")
+	}
+	return out, nil
+}
 
 // Describe is a one-line explanation of the preset.
 func (p EncodePreset) Describe() string {
 	switch p {
 	case PresetSmall:
 		return "smaller files, about twice as slow: speed 4, VMAF 93, film grain 8"
+	case PresetStrict:
+		return "small with tighter bounds: speed 4, VMAF 94, never below 93 for size, faster only past 6× the running time"
 	default:
 		return "faster, bigger files: speed 6, VMAF 93, film grain 8"
 	}
@@ -75,6 +110,22 @@ type EncodeOptions struct {
 	LowVMAFMargin float64
 	// MinCRF and MaxCRF bound the search.
 	MinCRF, MaxCRF int
+	// MaxVMAFDrop lets a file settle up to this far below TargetVMAF when
+	// the last points are expensive (diminishing returns): from the CRF
+	// that reaches the target, the CRF is raised 2 at a time while each
+	// VMAF point lost still saves at least KneePercent of the size, and
+	// the mean (and the worst 5% against LowVMAFMargin) stay at or above
+	// TargetVMAF - MaxVMAFDrop. 0 turns this off.
+	MaxVMAFDrop float64
+	KneePercent float64
+	// CloseEnoughVMAF ends the search at the first CRF that passes the
+	// target by less than this, instead of testing its neighbours.
+	CloseEnoughVMAF float64
+	// MaxEncodeRatio caps the encode time as a multiple of the video's
+	// running time, judged from the sample encodes: a file that would take
+	// longer is encoded 2 speed steps faster, up to speed maxAutoSpeed.
+	// 0 turns this off.
+	MaxEncodeRatio float64
 	// FilmGrain is SVT-AV1's film-grain synthesis level (0 off, up to 50),
 	// or FilmGrainKeep. The source is not denoised first (SVT-AV1's
 	// film-grain-denoise is off by default): the real grain is encoded as
@@ -95,8 +146,16 @@ type EncodeOptions struct {
 	// comparison is not encoded, as the hours of encoding would be thrown
 	// away. Close calls are re-checked with extra samples first.
 	ThresholdPercent float64
-	// AlwaysEncode turns that check off.
+	// AlwaysEncode turns that check off, and the two below.
 	AlwaysEncode bool
+	// MinSizeBytes skips files smaller than this: the space they could
+	// save isn't worth the encode. 0 turns this off.
+	MinSizeBytes int64
+	// LeanBitsPerPixel skips files whose bitrate is already low for their
+	// codec, before any samples are encoded: bits per pixel per frame,
+	// for H.264. Other codecs are scaled by how efficient they are (see
+	// codecBitsFactor). 0 turns this off.
+	LeanBitsPerPixel float64
 	// Batch reuses the CRF found for similar files (see GroupKey): later
 	// files of a group only check one sample, and search near the group's
 	// CRF if the score drifts.
@@ -118,6 +177,8 @@ func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 	o := EncodeOptions{
 		FFmpeg: "ffmpeg", FFprobe: "ffprobe",
 		Preset: 6, TargetVMAF: 93, LowVMAFMargin: 5, CRF: 30, MinCRF: 10, MaxCRF: 55,
+		MaxVMAFDrop: 2, KneePercent: 10, CloseEnoughVMAF: 0.5, MaxEncodeRatio: 4,
+		MinSizeBytes: 100 << 20, LeanBitsPerPixel: 0.05,
 		FilmGrain: 8, KeyframeSeconds: 10,
 		Samples: 4, SampleSeconds: 20, ThresholdPercent: DefaultThresholdPercent, Batch: true,
 	}
@@ -125,8 +186,10 @@ func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 	case PresetFast, "":
 	case PresetSmall:
 		o.Preset = 4
+	case PresetStrict:
+		o.Preset, o.TargetVMAF, o.MaxVMAFDrop, o.MaxEncodeRatio = 4, 94, 1, 6
 	default:
-		return o, fmt.Errorf("unknown preset %q (choose fast or small)", p)
+		return o, fmt.Errorf("unknown preset %q (choose fast, small or strict)", p)
 	}
 	return o, nil
 }
@@ -151,6 +214,12 @@ func (o EncodeOptions) validate() error {
 		return errors.New("the low-VMAF margin must be zero or positive")
 	case o.ThresholdPercent < 0:
 		return errors.New("the threshold must be zero or positive")
+	case o.MaxVMAFDrop < 0 || o.KneePercent < 0 || o.CloseEnoughVMAF < 0:
+		return errors.New("the VMAF drop, knee percent and close-enough margin must be zero or positive")
+	case o.MinSizeBytes < 0 || o.LeanBitsPerPixel < 0:
+		return errors.New("the minimum size and lean bits per pixel must be zero (off) or positive")
+	case o.MaxEncodeRatio < 0:
+		return errors.New("the encode-time ratio must be zero (off) or positive")
 	}
 	return nil
 }
@@ -172,7 +241,14 @@ func GrainLabel(g int) string {
 func (o EncodeOptions) Mode() string {
 	grain := GrainLabel(o.FilmGrain)
 	if o.TargetVMAF > 0 {
-		return fmt.Sprintf("target VMAF %g, worst 5%% of frames ≥ %g (CRF %d–%d), speed %d, film grain %s", o.TargetVMAF, o.TargetVMAF-o.LowVMAFMargin, o.MinCRF, o.MaxCRF, o.Preset, grain)
+		m := fmt.Sprintf("target VMAF %g, worst 5%% of frames ≥ %g (CRF %d–%d), speed %d, film grain %s", o.TargetVMAF, o.TargetVMAF-o.LowVMAFMargin, o.MinCRF, o.MaxCRF, o.Preset, grain)
+		if o.MaxVMAFDrop > 0 {
+			m += fmt.Sprintf(", down to VMAF %g when each point lost saves ≥ %g%% of the size", o.floorVMAF(), o.KneePercent)
+		}
+		if o.MaxEncodeRatio > 0 {
+			m += fmt.Sprintf(", faster speed past %g× the running time", o.MaxEncodeRatio)
+		}
+		return m
 	}
 	return fmt.Sprintf("fixed CRF %d, speed %d, film grain %s", o.CRF, o.Preset, grain)
 }
@@ -199,6 +275,12 @@ type EncodeJob struct {
 	// Chosen settings, filled in as the job runs.
 	CRF       int
 	FilmGrain int
+	// Speed is the SVT-AV1 preset used: the options' speed, or faster
+	// when MaxEncodeRatio stepped in.
+	Speed int
+	// Settled explains a CRF that isn't the plain target result: a speed
+	// raised for time, or a file that settled below the target.
+	Settled string
 	// CRFFrom says how the CRF was chosen: FromFixed, FromSearch,
 	// FromBatch, FromNarrowed or FromCache.
 	CRFFrom string
@@ -222,6 +304,9 @@ type EncodeJob struct {
 	EncodeTime time.Duration
 
 	sizes sampleSizes
+	// points and pointsKey are the search's scores, for the cache.
+	points    []cachePoint
+	pointsKey string
 	// reuse is the search's encode of the whole video at the chosen CRF,
 	// for a file short enough to be sampled whole: the full encode only
 	// adds the audio and subtitles to it.
@@ -627,7 +712,11 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 			return err
 		}
 	}
-	j.CRF, j.FilmGrain, j.CRFFrom = o.CRF, o.FilmGrain, FromFixed
+	j.CRF, j.FilmGrain, j.CRFFrom, j.Speed = o.CRF, o.FilmGrain, FromFixed, o.Preset
+	if note := tooLeanToEncode(o, j.Source.Size, info); note != "" {
+		j.Status, j.NotWorth, j.Note = EncodeSkipped, true, note
+		return nil
+	}
 
 	// Progress over the whole file: the search's share is its expected
 	// video encoded (about four tries of the samples, plus scoring)
@@ -673,6 +762,7 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 			return nil
 		}
 		j.CRF = crf
+		o.Preset = j.Speed // the search may have chosen a faster speed
 		rechecked := j.ExtraSamples
 		worth, err := worthEncoding(ctx, o, j, emit)
 		if err != nil {
@@ -1011,6 +1101,14 @@ type sampleResult struct {
 	encodeTime time.Duration
 	// encodes are the sample encodes, kept when searcher.keep is set.
 	encodes []string
+	// scratch are the sample encodes kept only for a full re-score (see
+	// searcher.subsample); never reused as the file's video.
+	scratch []string
+	// subsampled says the scores come from every subsample-th frame.
+	subsampled bool
+	// hint marks a score from an earlier search (the cache): it guides
+	// the guesses, but a CRF is always encoded again before it's chosen.
+	hint bool
 }
 
 type searcher struct {
@@ -1022,7 +1120,20 @@ type searcher struct {
 	emit    func(EncodeEvent)
 	tried   map[int]sampleResult
 	// measure, if set, replaces encoding and scoring the samples (tests).
-	measure func(crf int) sampleResult
+	measure func(o EncodeOptions, crf int) sampleResult
+	// checkTime makes the search stop with errTooSlow when its first try
+	// shows the encode would take longer than MaxEncodeRatio allows.
+	checkTime bool
+	// targetCRF is the CRF quality found for the target, before the
+	// diminishing-returns walk.
+	targetCRF int
+	// subsample, above 1, scores only every subsample-th frame while
+	// searching, which is about that much faster; quality then scores
+	// its final pick on every frame.
+	subsample int
+	// hints, if set, gives the scores an earlier search measured at a
+	// speed (see batchState.hints); they seed the guesses.
+	hints func(speed int) map[int]sampleResult
 	// keep keeps each CRF's sample encodes (sampleResult.encodes) instead
 	// of deleting them once scored; drop deletes the ones not needed.
 	keep     bool
@@ -1062,7 +1173,14 @@ func (s *searcher) search(ctx context.Context, lo, hi, start int) (int, sampleRe
 		if err != nil {
 			return 0, r, err
 		}
+		if s.checkTime && s.trials == 1 && s.tooSlow(r) {
+			return 0, r, errTooSlow
+		}
 		pass := s.passes(r)
+		if pass && s.slack(r) < s.o.CloseEnoughVMAF {
+			best = mid
+			break
+		}
 		if pass {
 			best, lo = mid, mid+1
 		} else {
@@ -1092,6 +1210,229 @@ func (s *searcher) search(ctx context.Context, lo, hi, start int) (int, sampleRe
 		return -1, s.tried[low], nil
 	}
 	return best, s.tried[best], nil
+}
+
+// codecBitsFactor is roughly how many bits a codec needs for the same
+// quality as H.264, for LeanBitsPerPixel; 0 for codecs it doesn't judge
+// (intermediate and lossless codecs are never lean).
+func codecBitsFactor(codec string) float64 {
+	switch codec {
+	case "h264":
+		return 1
+	case "hevc", "vp9":
+		return 0.6
+	case "mpeg4", "msmpeg4v3", "vc1", "wmv3":
+		return 1.3
+	case "mpeg2video":
+		return 1.6
+	}
+	return 0
+}
+
+// BitsPerPixel is the file's bitrate (all streams, so it errs high) per
+// pixel per frame; 0 when it can't be told.
+func BitsPerPixel(size int64, info *MediaInfo) float64 {
+	if info.Duration <= 0 || info.Width <= 0 || info.Height <= 0 || info.FrameRate <= 0 {
+		return 0
+	}
+	return float64(size) * 8 / info.Duration / (float64(info.Width*info.Height) * info.FrameRate)
+}
+
+// tooLeanToEncode explains why a file isn't worth encoding before any
+// samples are taken (too small, or a bitrate already low for its codec),
+// or returns "".
+func tooLeanToEncode(o EncodeOptions, size int64, info *MediaInfo) string {
+	if o.AlwaysEncode {
+		return ""
+	}
+	if o.MinSizeBytes > 0 && size < o.MinSizeBytes {
+		return fmt.Sprintf("Not worth encoding: only %s (smaller than %s)", HumanSize(size), HumanSize(o.MinSizeBytes))
+	}
+	f := codecBitsFactor(info.Codec)
+	if bpp := BitsPerPixel(size, info); o.LeanBitsPerPixel > 0 && f > 0 && bpp > 0 && bpp < o.LeanBitsPerPixel*f {
+		return fmt.Sprintf("Not worth encoding: already lean, %s at %.3f bits per pixel (below %.3f)", info.Codec, bpp, o.LeanBitsPerPixel*f)
+	}
+	return ""
+}
+
+// errTooSlow stops a search whose first try shows the encode would take
+// longer than MaxEncodeRatio allows.
+var errTooSlow = errors.New("encode too slow at this speed")
+
+// searchSubsample scores every 3rd frame while searching, about three
+// times as fast; the final pick is scored on every frame. Not every 2nd:
+// SVT-AV1's mini-GOPs are powers of two long, so even frames sit in the
+// better-coded layers more often and every 2nd frame scores about half a
+// point high. A step of 3 meets every layer equally.
+const searchSubsample = 3
+
+// maxAutoSpeed is the fastest speed MaxEncodeRatio steps up to.
+const maxAutoSpeed = 8
+
+// kneeStep is how far the diminishing-returns walk raises the CRF each
+// step.
+const kneeStep = 2
+
+// encodeRatio is how long the samples took to encode as a multiple of
+// their running time: the same ratio holds, roughly, for the whole file.
+func encodeRatio(r sampleResult) float64 {
+	if r.sizes.Seconds <= 0 {
+		return 0
+	}
+	return r.encodeTime.Seconds() / r.sizes.Seconds
+}
+
+// tooSlow reports whether an encode at this speed would take longer than
+// MaxEncodeRatio allows, and a faster speed is left to try.
+func (s *searcher) tooSlow(r sampleResult) bool {
+	return s.o.MaxEncodeRatio > 0 && s.o.Preset < maxAutoSpeed && encodeRatio(r) > s.o.MaxEncodeRatio
+}
+
+// floorVMAF is the lowest mean VMAF a file may settle at.
+func (o EncodeOptions) floorVMAF() float64 {
+	return o.TargetVMAF - o.MaxVMAFDrop
+}
+
+// passesFloor reports whether a result is good enough to settle on: at or
+// above floorVMAF, with the worst 5% of frames within LowVMAFMargin of it.
+func (s *searcher) passesFloor(r sampleResult) bool {
+	f := s.o.floorVMAF()
+	return r.vmaf >= f && r.low >= f-s.o.LowVMAFMargin
+}
+
+// quality finds the CRF for the samples: the target search (in lo..hi,
+// from start), at a faster speed when the encode would take too long,
+// then the diminishing-returns walk. It returns -1 when the target is
+// out of reach, the speed used, and a note when the result isn't the
+// plain target CRF.
+func (s *searcher) quality(ctx context.Context, lo, hi, start int) (crf int, r sampleResult, note string, err error) {
+	from := s.o.Preset
+	s.checkTime = s.o.MaxEncodeRatio > 0
+	for {
+		if s.seed() {
+			start = s.guess(lo, hi, 0, true) // where the earlier scores predict
+		}
+		crf, r, err = s.search(ctx, lo, hi, start)
+		if !errors.Is(err, errTooSlow) {
+			break
+		}
+		ratio := encodeRatio(r)
+		s.drop(-1)
+		s.o.Preset = min(s.o.Preset+2, maxAutoSpeed)
+		s.tried = map[int]sampleResult{}
+		s.trials = 0
+		note = fmt.Sprintf("speed %d: speed %d would take about %.1f× the running time (limit %g×)", s.o.Preset, from, ratio, s.o.MaxEncodeRatio)
+	}
+	s.targetCRF = crf
+	if err != nil || crf < 0 {
+		return crf, r, note, err
+	}
+	kcrf, _, err := s.knee(ctx, crf, r)
+	if err != nil {
+		return 0, r, note, err
+	}
+	kr, err := s.rescore(ctx, kcrf) // the final pick, on every frame
+	if err != nil {
+		return 0, kr, note, err
+	}
+	// Scored on every frame it may fall just short: step down to a CRF
+	// that holds.
+	for !s.passesFloor(kr) && kcrf > lo {
+		kcrf--
+		if _, err := s.try(ctx, kcrf); err != nil {
+			return 0, kr, note, err
+		}
+		if kr, err = s.rescore(ctx, kcrf); err != nil {
+			return 0, kr, note, err
+		}
+	}
+	if kcrf != crf {
+		n := fmt.Sprintf("settled at VMAF %.1f (CRF %d): CRF %d reached %.1f, but the last points cost more than %g%% of the size each", kr.vmaf, kcrf, crf, r.vmaf, s.o.KneePercent)
+		if note != "" {
+			n = note + "; " + n
+		}
+		note = n
+	}
+	return kcrf, kr, note, nil
+}
+
+// seed adds the earlier scores at the current speed to the CRFs tried, as
+// hints, and reports whether there were any.
+func (s *searcher) seed() bool {
+	if s.hints == nil {
+		return false
+	}
+	h := s.hints(s.o.Preset)
+	for crf, r := range h {
+		if _, ok := s.tried[crf]; !ok {
+			s.tried[crf] = r
+		}
+	}
+	return len(h) > 0
+}
+
+// points are the CRFs this search encoded and scored, for the cache.
+func (s *searcher) points() []cachePoint {
+	var out []cachePoint
+	for crf, r := range s.tried {
+		if !r.hint {
+			out = append(out, cachePoint{CRF: crf, VMAF: r.vmaf, Low: r.low, Src: r.sizes.Src, Enc: r.sizes.Enc, Seconds: r.sizes.Seconds})
+		}
+	}
+	sort.Slice(out, func(a, b int) bool { return out[a].CRF < out[b].CRF })
+	return out
+}
+
+// rescore scores a subsampled result again on every frame, for the
+// scores reported and cached.
+func (s *searcher) rescore(ctx context.Context, crf int) (sampleResult, error) {
+	r := s.tried[crf]
+	if !r.subsampled {
+		return r, nil
+	}
+	files := r.scratch
+	if len(files) == 0 {
+		files = r.encodes // kept (searcher.keep): scored again, not removed
+	}
+	var frames []float64
+	for i, p := range files {
+		v, err := s.vmaf(ctx, p, s.samples[i], 1, func(pct float64) { s.stage(crf, i, true, pct) })
+		if err != nil {
+			return r, err
+		}
+		frames = append(frames, v...)
+	}
+	for _, p := range r.scratch {
+		_ = os.Remove(p)
+	}
+	r.vmaf, r.low, r.scratch, r.subsampled = mean(frames), percentile(frames, 5), nil, false
+	s.tried[crf] = r
+	s.emit(EncodeEvent{Kind: EncodeSearchStep, CRF: crf, VMAF: r.vmaf, LowVMAF: r.low, Percent: r.percent, Done: s.done})
+	return r, nil
+}
+
+// knee raises the CRF from the target result kneeStep at a time while
+// each VMAF point lost saves at least KneePercent of the size, staying at
+// or above the floor, and returns the last CRF that qualified.
+func (s *searcher) knee(ctx context.Context, crf int, r sampleResult) (int, sampleResult, error) {
+	if s.o.MaxVMAFDrop <= 0 {
+		return crf, r, nil
+	}
+	for next := crf + kneeStep; next <= s.o.MaxCRF; next += kneeStep {
+		nr, err := s.try(ctx, next)
+		if err != nil {
+			return 0, r, err
+		}
+		if !s.passesFloor(nr) || r.sizes.Enc <= 0 {
+			break
+		}
+		saved := float64(r.sizes.Enc-nr.sizes.Enc) / float64(r.sizes.Enc) * 100
+		if lost := r.vmaf - nr.vmaf; lost > 0 && saved/lost < s.o.KneePercent {
+			break
+		}
+		crf, r = next, nr
+	}
+	return crf, r, nil
 }
 
 // rangeTrials is how many tries bisection needs at most for lo..hi.
@@ -1261,18 +1602,18 @@ func progressPercent(seconds float64, report func(pct float64)) func(string) {
 
 // try encodes every sample at crf and scores it against the sample.
 func (s *searcher) try(ctx context.Context, crf int) (sampleResult, error) {
-	if r, ok := s.tried[crf]; ok {
+	if r, ok := s.tried[crf]; ok && !r.hint {
 		return r, nil
 	}
 	if s.measure != nil {
-		r := s.measure(crf)
+		r := s.measure(s.o, crf)
 		s.tried[crf] = r
 		s.trials++
 		return r, nil
 	}
 	var frames []float64
 	var sizes sampleSizes
-	var encodes []string
+	var encodes, scratch []string
 	var took time.Duration
 	for i, smp := range s.samples {
 		enc := filepath.Join(s.work, fmt.Sprintf("enc%d-crf%d.mkv", i, crf))
@@ -1291,19 +1632,23 @@ func (s *searcher) try(ctx context.Context, crf int) (sampleResult, error) {
 			return sampleResult{}, err
 		}
 		s.stage(crf, i, true, 0)
-		v, err := s.vmaf(ctx, enc, smp, func(pct float64) { s.stage(crf, i, true, pct) })
+		v, err := s.vmaf(ctx, enc, smp, s.subsample, func(pct float64) { s.stage(crf, i, true, pct) })
 		if err != nil {
 			return sampleResult{}, err
 		}
-		if s.keep {
+		switch {
+		case s.keep:
 			encodes = append(encodes, enc)
-		} else {
+		case s.subsample > 1:
+			scratch = append(scratch, enc)
+		default:
 			_ = os.Remove(enc)
 		}
 		frames = append(frames, v...)
 		sizes = sizes.add(sampleSizes{Src: smp.size, Enc: st.Size(), Seconds: smp.seconds})
 	}
-	r := sampleResult{vmaf: mean(frames), low: percentile(frames, 5), percent: sizes.percent(), sizes: sizes, encodeTime: took, encodes: encodes}
+	r := sampleResult{vmaf: mean(frames), low: percentile(frames, 5), percent: sizes.percent(), sizes: sizes, encodeTime: took,
+		encodes: encodes, scratch: scratch, subsampled: s.subsample > 1}
 	s.tried[crf] = r
 	s.trials++
 	s.done = math.Max(s.done, float64(s.trials)/float64(max(s.expect, s.trials+1)))
@@ -1317,7 +1662,7 @@ func (s *searcher) drop(keep int) {
 		if crf == keep {
 			continue
 		}
-		for _, p := range r.encodes {
+		for _, p := range append(r.encodes, r.scratch...) {
 			_ = os.Remove(p)
 		}
 	}
@@ -1358,7 +1703,7 @@ func percentile(v []float64, p float64) float64 {
 // 4K model; sources under 1080 lines are upscaled to 1080 for the 1080p
 // model.
 // report, if set, gets the percentage of the sample scored so far.
-func (s *searcher) vmaf(ctx context.Context, encoded string, smp sample, report func(pct float64)) ([]float64, error) {
+func (s *searcher) vmaf(ctx context.Context, encoded string, smp sample, subsample int, report func(pct float64)) ([]float64, error) {
 	ref := smp.path
 	// A dropped or extra frame shifts every later comparison and wrecks the
 	// score, so make sure the two line up first.
@@ -1375,6 +1720,9 @@ func (s *searcher) vmaf(ctx context.Context, encoded string, smp sample, report 
 	// The log path is relative to the work folder: a Windows drive letter
 	// would break the filter syntax.
 	opts := fmt.Sprintf("n_threads=%d:log_fmt=json:log_path=%s", runtime.NumCPU(), logName)
+	if subsample > 1 {
+		opts += fmt.Sprintf(":n_subsample=%d", subsample)
+	}
 	if s.info.Width > 2560 {
 		opts += ":model=version=vmaf_4k_v0.6.1"
 	}

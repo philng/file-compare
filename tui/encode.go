@@ -84,6 +84,13 @@ func (m *Model) applyPreset() {
 		o.FFprobe = m.cfg.Encode.FFprobe
 	}
 	o.Extensions, o.AllFiles = m.opts.Extensions, m.opts.AllFiles
+	// The config can change the skip rules: negative turns one off.
+	if v := m.cfg.Encode.MinSizeBytes; v != 0 {
+		o.MinSizeBytes = max(v, 0)
+	}
+	if v := m.cfg.Encode.LeanBitsPerPixel; v != 0 {
+		o.LeanBitsPerPixel = max(v, 0)
+	}
 	if !m.enc.search {
 		o.TargetVMAF = 0
 	}
@@ -184,11 +191,7 @@ func (m Model) handleEncodeKey(key string) (tea.Model, tea.Cmd) {
 			m.step = stepPreview
 			return m, nil
 		case "p":
-			if m.enc.preset == engine.PresetFast {
-				m.enc.preset = engine.PresetSmall
-			} else {
-				m.enc.preset = engine.PresetFast
-			}
+			m.enc.preset = nextPreset(m.enc.preset)
 			m.applyPreset()
 		case "s":
 			m.enc.search = !m.enc.search
@@ -417,4 +420,14 @@ func etaText(elapsed time.Duration, done float64) string {
 		return " · " + engine.LeftText(left)
 	}
 	return ""
+}
+
+// nextPreset is the preset after p in engine.EncodePresets, wrapping round.
+func nextPreset(p engine.EncodePreset) engine.EncodePreset {
+	for i, q := range engine.EncodePresets {
+		if q == p {
+			return engine.EncodePresets[(i+1)%len(engine.EncodePresets)]
+		}
+	}
+	return engine.EncodePresets[0]
 }

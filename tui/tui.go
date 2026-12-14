@@ -68,7 +68,8 @@ type Config struct {
 	// Store remembers folders and options between runs. Nil disables it.
 	Store *settings.Store
 	// Encode supplies the ffmpeg and ffprobe programs for the encode screen
-	// (empty means "ffmpeg" and "ffprobe" on PATH).
+	// (empty means "ffmpeg" and "ffprobe" on PATH), and can change
+	// MinSizeBytes and LeanBitsPerPixel (negative turns one off).
 	Encode engine.EncodeOptions
 	// SetupFFmpeg, if set, lets the encode screen download filecompare's
 	// own ffmpeg when the one in use can't encode.

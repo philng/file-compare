@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,7 +17,7 @@ import (
 
 // The compare-presets screens: Original's videos are sorted into the batch
 // groups encode uses, a typical file of each group is picked (adjustable),
-// and both presets are tried on samples of the picks, with an estimate for
+// and the chosen presets are tried on samples of the picks, with an estimate for
 // the whole folder. Clips to watch go into New/filecompare-clips.
 
 // presetsMsg carries every message of the compare-presets screens.
@@ -39,12 +40,14 @@ type presetsState struct {
 	probed, total int
 	cursor        int
 	confirm       bool
-	cancel        context.CancelFunc
-	events        chan tea.Msg
-	current       string
-	tested, all   int
-	results       []engine.PresetResult
-	runErr        error
+	// presets are the presets to compare, chosen with 1, 2, 3.
+	presets     []engine.EncodePreset
+	cancel      context.CancelFunc
+	events      chan tea.Msg
+	current     string
+	tested, all int
+	results     []engine.PresetResult
+	runErr      error
 	// The current file: the CRFs tried, what is running and how much of
 	// the file is done (0 to 1).
 	started  time.Time
@@ -58,7 +61,7 @@ func (m Model) clipsDir() string { return filepath.Join(m.dirs[1], engine.ClipsF
 // startGrouping probes Original in the background.
 func (m *Model) startGrouping() tea.Cmd {
 	ctx, cancel := context.WithCancel(context.Background())
-	m.pre = presetsState{cancel: cancel}
+	m.pre = presetsState{cancel: cancel, presets: []engine.EncodePreset{engine.PresetFast, engine.PresetSmall}}
 	m.step = stepPresetsSetup
 	ch := make(chan tea.Msg, 64)
 	m.pre.events = ch
@@ -84,7 +87,8 @@ func (m *Model) startPresets() tea.Cmd {
 	m.step = stepPresetsRunning
 	ch := make(chan tea.Msg, 64)
 	m.pre.events = ch
-	po := engine.PresetCompareOptions{FFmpeg: m.enc.opts.FFmpeg, FFprobe: m.enc.opts.FFprobe, ClipsDir: m.clipsDir(), OriginalRoot: m.dirs[0]}
+	po := engine.PresetCompareOptions{FFmpeg: m.enc.opts.FFmpeg, FFprobe: m.enc.opts.FFprobe, ClipsDir: m.clipsDir(), OriginalRoot: m.dirs[0],
+		Presets: m.pre.presets}
 	go func() {
 		var err error
 		var lastSent time.Time
@@ -173,6 +177,10 @@ func (m Model) handlePresetsKey(key string) (tea.Model, tea.Cmd) {
 			m.step = stepEncodeSetup
 			return m, nil
 		}
+		if p, ok := presetKey(key); ok {
+			m.pre.presets = togglePreset(m.pre.presets, p)
+			return m, nil
+		}
 		gs := m.pre.groups
 		if len(gs) == 0 {
 			return m, nil
@@ -200,7 +208,7 @@ func (m Model) handlePresetsKey(key string) (tea.Model, tea.Cmd) {
 			}
 			g.Picks = []int{(g.Picks[0] + step) % len(g.Files)}
 		case "enter", "r":
-			if len(engine.PickedFiles(gs)) > 0 {
+			if len(engine.PickedFiles(gs)) > 0 && len(m.pre.presets) > 0 {
 				m.pre.confirm = true
 			}
 		}
@@ -217,11 +225,8 @@ func (m Model) handlePresetsKey(key string) (tea.Model, tea.Cmd) {
 		case "q":
 			m.quitting = true
 			return m, tea.Quit
-		case "1", "2":
-			m.enc.preset = engine.PresetFast
-			if key == "2" {
-				m.enc.preset = engine.PresetSmall
-			}
+		case "1", "2", "3":
+			m.enc.preset, _ = presetKey(key)
 			m.applyPreset()
 			m.save()
 			m.step = stepEncodeSetup
@@ -248,7 +253,7 @@ func (m Model) presetsReportText() string {
 func (m Model) renderPresets(b *strings.Builder) {
 	switch m.step {
 	case stepPresetsSetup:
-		b.WriteString(titleStyle.Render("Compare presets") + dimStyle.Render("  tries fast and small on samples of a typical file from each batch group") + "\n")
+		b.WriteString(titleStyle.Render("Compare presets") + dimStyle.Render("  tries the presets on samples of a typical file from each batch group") + "\n")
 		b.WriteString(m.foldersLine() + "\n\n")
 		switch {
 		case m.pre.groupErr != nil:
@@ -265,7 +270,16 @@ func (m Model) renderPresets(b *strings.Builder) {
 			return
 		}
 		picked := len(engine.PickedFiles(m.pre.groups))
-		fmt.Fprintf(b, "%d batch groups · testing %s files\n\n", len(m.pre.groups), okStyle.Render(itoa(picked)))
+		fmt.Fprintf(b, "%d batch groups · testing %s files\n", len(m.pre.groups), okStyle.Render(itoa(picked)))
+		b.WriteString("Presets:")
+		for i, p := range engine.EncodePresets {
+			mark := "[ ]"
+			if slices.Contains(m.pre.presets, p) {
+				mark = "[x]"
+			}
+			fmt.Fprintf(b, "  %s %s %s", keyStyle.Render(itoa(i+1)), mark, p)
+		}
+		b.WriteString("\n\n")
 		rows := max(3, m.height-14)
 		first := max(0, min(m.pre.cursor-rows/2, len(m.pre.groups)-rows))
 		for i := first; i < min(len(m.pre.groups), first+rows); i++ {
@@ -286,10 +300,10 @@ func (m Model) renderPresets(b *strings.Builder) {
 		}
 		b.WriteString("\n")
 		if m.pre.confirm {
-			b.WriteString(warnStyle.Render(fmt.Sprintf("Test both presets on %d files? It takes a few minutes per file. Clips go to %s. y/n", picked, m.clipsDir())))
+			b.WriteString(warnStyle.Render(fmt.Sprintf("Test %d presets on %d files? It takes a few minutes per file and preset. Clips go to %s. y/n", len(m.pre.presets), picked, m.clipsDir())))
 			return
 		}
-		b.WriteString(help("↑↓", "group", "space", "test on/off", "←→", "other file", "enter", "start", "esc", "back", "q", "quit"))
+		b.WriteString(help("↑↓", "group", "space", "test on/off", "←→", "other file", "1-3", "presets", "enter", "start", "esc", "back", "q", "quit"))
 
 	case stepPresetsRunning:
 		b.WriteString(titleStyle.Render("Comparing presets") + "\n\n")
@@ -338,6 +352,27 @@ func (m Model) renderPresets(b *strings.Builder) {
 			b.WriteString(okStyle.Render("Presets compared.") + "\n\n")
 		}
 		b.WriteString(m.report.View() + "\n")
-		b.WriteString(help("↑↓", "scroll", "1", "encode with fast", "2", "encode with small", "enter", "back", "q", "quit"))
+		b.WriteString(help("↑↓", "scroll", "1", "encode with fast", "2", "small", "3", "strict", "enter", "back", "q", "quit"))
 	}
+}
+
+// presetKey maps 1, 2, 3 to the presets in engine.EncodePresets.
+func presetKey(key string) (engine.EncodePreset, bool) {
+	if len(key) == 1 && key[0] >= '1' && int(key[0]-'1') < len(engine.EncodePresets) {
+		return engine.EncodePresets[key[0]-'1'], true
+	}
+	return "", false
+}
+
+// togglePreset adds p to the list or takes it out, keeping the list in
+// the order of engine.EncodePresets.
+func togglePreset(list []engine.EncodePreset, p engine.EncodePreset) []engine.EncodePreset {
+	on := !slices.Contains(list, p)
+	var out []engine.EncodePreset
+	for _, q := range engine.EncodePresets {
+		if (q == p && on) || (q != p && slices.Contains(list, q)) {
+			out = append(out, q)
+		}
+	}
+	return out
 }
