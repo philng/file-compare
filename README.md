@@ -100,15 +100,17 @@ mise run build                  # binary for this machine in dist/
 mise run snapshot               # release archives for every platform in dist/ (not published)
 ```
 
-Everything is pure Go with `CGO_ENABLED=0`: no C compiler or system libraries are needed. CI installs the same versions from `mise.toml` and runs `mise run check` on Linux, macOS and Windows (plus the race detector on Linux), then does a snapshot release build. Pull requests are merged once every check passes.
+Everything is pure Go with `CGO_ENABLED=0`: no C compiler or system libraries are needed. CI installs the same versions from `mise.toml` and runs `mise run check` plus the race detector (see CI below).
 
 ## Releasing
 
-Releases are built by [GoReleaser](https://goreleaser.com) (pinned in `mise.toml`, config in `.goreleaser.yaml`). To publish one:
+Releases are built by [GoReleaser](https://goreleaser.com) (pinned in `mise.toml`, config in `.goreleaser.yaml`). To publish one, either:
 
-```sh
-git tag v0.1.0
-git push origin v0.1.0
-```
+- **One click:** on GitHub go to **Actions → release → Run workflow**, enter a version such as `0.2.0`, and run it from `main`; or
+- **By tag:** `git tag v0.2.0 && git push origin v0.2.0`.
 
-The `release` workflow then runs the checks again, builds Linux/macOS/Windows for amd64 and arm64 with the version stamped in (`filecompare --version`), packages `.tar.gz` (`.zip` for Windows) archives with checksums, and creates a GitHub Release with a changelog of the merged pull requests.
+The `release` workflow first runs the full checks on **Linux, macOS and Windows**. Only if all three pass does it create the tag (for the button) and publish: binaries for Linux/macOS/Windows on amd64 and arm64 with the version stamped in (`filecompare --version`), `.tar.gz` archives (`.zip` for Windows), checksums, and a changelog of the merged pull requests.
+
+## CI
+
+To save GitHub Actions minutes, pull requests and pushes to `main` run the checks on **Linux only**, plus a snapshot release build. macOS and Windows run before every release, and on demand via **Actions → tests → Run workflow**. Pull requests are merged once Linux CI is green.
