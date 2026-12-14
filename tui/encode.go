@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -9,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/philng/file-compare/engine"
+	"github.com/philng/file-compare/internal/fftools"
 )
 
 // The encode screens: from the preview, `e` encodes the originals that
@@ -331,6 +333,9 @@ func (m Model) renderEncode(b *strings.Builder) {
 				heading = warnStyle.Render("Stopped. Run it again to continue where it left off.")
 			} else {
 				heading = errStyle.Render("Error: " + m.enc.runErr.Error())
+				if errors.Is(m.enc.runErr, engine.ErrTools) {
+					heading += "\n" + dimStyle.Render(fftools.FixHint())
+				}
 			}
 		}
 		b.WriteString(heading + "\n\n")

@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/x/term"
 
 	"github.com/philng/file-compare/engine"
+	"github.com/philng/file-compare/internal/fftools"
 	"github.com/philng/file-compare/internal/settings"
 	"github.com/philng/file-compare/tui"
 )
@@ -116,6 +117,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 			Store:   settings.DefaultStore(),
 			Version: currentVersion(),
 		}
+		tools := fftools.Resolve("", "")
+		cfg.Encode.FFmpeg, cfg.Encode.FFprobe = tools.FFmpeg, tools.FFprobe
 		fs.Visit(func(f *flag.Flag) { cfg.ThresholdSet = cfg.ThresholdSet || f.Name == "threshold" })
 		if err := startTUI(cfg); err != nil {
 			fmt.Fprintln(stderr, "error:", err)

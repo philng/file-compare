@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/philng/file-compare/internal/fakeff"
+	"github.com/philng/file-compare/internal/fftools"
 )
 
 // fakeFFmpeg is the fake ffmpeg/ffprobe (see internal/fakeff), built once.
@@ -234,5 +235,66 @@ func TestComparePresetsOnAFolder(t *testing.T) {
 	}
 	if s := stdout.String(); !strings.Contains(s, "testing show/e1.mkv, show/e3.mkv") || !strings.Contains(s, "samples of 3 file(s)") {
 		t.Errorf("two per group:\n%s", s)
+	}
+}
+
+// copyExe copies src to dst with mode 0755.
+func copyExe(t *testing.T, src, dst string) {
+	t.Helper()
+	b, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dst, b, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEncodeUsesInstalledFFmpeg(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	mk(t, filepath.Join(o, "a.mp4"), 100000)
+	_, log := fakeFF(t) // turns the fake on; no -ffmpeg flags given
+	data := filepath.Join(base, "data")
+	t.Setenv(fftools.EnvDataDir, data)
+	dir := filepath.Join(data, "ffmpeg", "test-build")
+	copyExe(t, fakeFFmpeg, filepath.Join(dir, fftools.Exe("ffmpeg")))
+	copyExe(t, fakeFFmpeg, filepath.Join(dir, fftools.Exe("ffprobe")))
+	if err := os.WriteFile(filepath.Join(data, "ffmpeg", "installed"), []byte("test-build"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"encode", o, n}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s\n%s", code, stderr.String(), stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "Encoded:        1") || log() == "" {
+		t.Errorf("installed ffmpeg not used:\n%s", stdout.String())
+	}
+}
+
+func TestEncodeExplainsMissingFFmpeg(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	mk(t, filepath.Join(o, "a.mp4"), 100000)
+	missing := filepath.Join(base, "no-ffmpeg")
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"encode", o, n, "-ffmpeg", missing, "-ffprobe", missing}, &stdout, &stderr); code != 1 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	for _, want := range []string{"ffprobe not found", "Used the ffmpeg you chose.", "Getting ffmpeg"} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Errorf("missing %q in:\n%s", want, stderr.String())
+		}
+	}
+
+	stderr.Reset()
+	if code := run([]string{"compare-presets", "-ffmpeg", missing, "-ffprobe", missing, filepath.Join(o, "a.mp4")}, &stdout, &stderr); code != 1 {
+		t.Fatalf("compare-presets exit %d: %s", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "Getting ffmpeg") {
+		t.Errorf("compare-presets gives no hint:\n%s", stderr.String())
 	}
 }

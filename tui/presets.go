@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/philng/file-compare/engine"
+	"github.com/philng/file-compare/internal/fftools"
 )
 
 // The compare-presets screens: Original's videos are sorted into the batch
@@ -280,7 +282,11 @@ func (m Model) renderPresets(b *strings.Builder) {
 		case m.pre.runErr == context.Canceled:
 			b.WriteString(warnStyle.Render("Stopped. Results so far:") + "\n\n")
 		case m.pre.runErr != nil:
-			b.WriteString(errStyle.Render("Error: "+m.pre.runErr.Error()) + "\n\n")
+			b.WriteString(errStyle.Render("Error: "+m.pre.runErr.Error()) + "\n")
+			if errors.Is(m.pre.runErr, engine.ErrTools) {
+				b.WriteString(dimStyle.Render(fftools.FixHint()) + "\n")
+			}
+			b.WriteString("\n")
 		default:
 			b.WriteString(okStyle.Render("Presets compared.") + "\n\n")
 		}
