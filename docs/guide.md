@@ -123,19 +123,17 @@ It's safe to stop and restart. Each file is written under a hidden temporary nam
 
 ### Getting ffmpeg
 
-**It needs ffmpeg with SVT-AV1 and VMAF**, which many distribution builds lack. On Linux and Windows (x64 and ARM), one command gets a suitable one:
+**It needs ffmpeg with SVT-AV1 and VMAF**, which many distribution builds lack. On Linux, Windows and macOS (x64 and ARM), one command gets a suitable one:
 
 ```sh
-filecompare setup-ffmpeg            # download, check and install (about 60 MB)
+filecompare setup-ffmpeg            # download, check and install (roughly 100 MB)
 filecompare setup-ffmpeg --status   # which ffmpeg will be used, and whether it can encode
 filecompare setup-ffmpeg --remove   # delete it again
 ```
 
-It downloads the static GPL build from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) that the project's own tests use, checks its SHA-256 against the one built into filecompare, and runs a short SVT-AV1 and VMAF test (both VMAF models encode uses) before using it. It goes into filecompare's data folder: `~/.local/share/filecompare/ffmpeg` on Linux (or `$XDG_DATA_HOME`), `%LOCALAPPDATA%\filecompare\ffmpeg` on Windows; `FILECOMPARE_DATA_DIR` moves it. Nothing is put on your `PATH` and no root is needed, so it suits Fedora Atomic and doesn't touch any ffmpeg you already have. It honours `HTTPS_PROXY`. For a machine without internet, download the archive named in the output elsewhere and run `filecompare setup-ffmpeg --from FILE`; it's checked the same way. Upgrading filecompare may pin a newer build: run `setup-ffmpeg` again and the old one is replaced.
+It downloads a static GPL build: on Linux and Windows the one from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) that the project's own tests use, on macOS the signed one from [Martin Riedl](https://ffmpeg.martin-riedl.de/). It checks the SHA-256 against the one built into filecompare, and runs a short SVT-AV1 and VMAF test (both VMAF models encode uses) before using it. It goes into filecompare's data folder: `~/.local/share/filecompare/ffmpeg` on Linux (or `$XDG_DATA_HOME`), `~/Library/Application Support/filecompare/ffmpeg` on macOS, `%LOCALAPPDATA%\filecompare\ffmpeg` on Windows; `FILECOMPARE_DATA_DIR` moves it. Nothing is put on your `PATH` and no root or Homebrew is needed, so it suits Fedora Atomic and doesn't touch any ffmpeg you already have. It honours `HTTPS_PROXY`. For a machine without internet, download the files listed in its output elsewhere and run `filecompare setup-ffmpeg --from FILE` (once per file; macOS has two, ffmpeg.zip and ffprobe.zip); they're checked the same way. Upgrading filecompare may pin a newer build: run `setup-ffmpeg` again and the old one is replaced.
 
-**In the app**, the encode screen (`e`) checks ffmpeg first. If it can't encode, the screen says why and, on Linux and Windows, offers to download filecompare's own copy with `d`, the same as `setup-ffmpeg`, then carries on.
-
-On macOS, `brew install ffmpeg` includes both SVT-AV1 and VMAF.
+**In the app**, the encode screen (`e`) checks ffmpeg first. If it can't encode, the screen says why and offers to download filecompare's own copy with `d`, the same as `setup-ffmpeg`, then carries on.
 
 **Which ffmpeg is used.** `--ffmpeg`/`--ffprobe` win when given. Otherwise filecompare uses the copy `setup-ffmpeg` installed, if there is one, and then `ffmpeg` and `ffprobe` on your `PATH`. Each encode log records which ffmpeg ran and its version.
 

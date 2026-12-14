@@ -148,5 +148,5 @@ func FixHint() string {
 	if _, ok := CurrentPin(); ok {
 		return "filecompare needs an ffmpeg with SVT-AV1 and VMAF. Run \"filecompare setup-ffmpeg\" to install one just for filecompare, or pass one with --ffmpeg and --ffprobe."
 	}
-	return "filecompare needs an ffmpeg with SVT-AV1 and VMAF. " + UnsupportedHint(runtime.GOOS)
+	return "filecompare needs an ffmpeg with SVT-AV1 and VMAF. " + UnsupportedHint()
 }

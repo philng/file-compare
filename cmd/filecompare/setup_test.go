@@ -40,7 +40,8 @@ func fakeBuild(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(data) }))
 	t.Cleanup(srv.Close)
 	sum := sha256.Sum256(data)
-	pinOverride = &fftools.Pin{Name: "test-build", URL: srv.URL + "/test-build.zip", SHA256: hex.EncodeToString(sum[:]), Format: "zip"}
+	pinOverride = &fftools.Pin{Name: "test-build", Builder: "the tests", Archives: []fftools.Archive{
+		{URL: srv.URL + "/test-build.zip", SHA256: hex.EncodeToString(sum[:]), Format: "zip"}}}
 	t.Cleanup(func() { pinOverride = nil })
 	t.Setenv(fftools.EnvDataDir, t.TempDir())
 	t.Setenv(fakeff.EnvEnable, "1")
@@ -97,7 +98,8 @@ func TestSetupFFmpegRejectsBadBuilds(t *testing.T) {
 	fakeBuild(t)
 	good := *pinOverride
 
-	pinOverride.SHA256 = strings.Repeat("0", 64)
+	pinOverride.Archives = []fftools.Archive{good.Archives[0]}
+	pinOverride.Archives[0].SHA256 = strings.Repeat("0", 64)
 	var stdout, stderr bytes.Buffer
 	if code := run([]string{"setup-ffmpeg"}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "not the expected file") {
 		t.Errorf("checksum: exit %d: %s", code, stderr.String())
@@ -116,7 +118,7 @@ func TestSetupFFmpegRejectsBadBuilds(t *testing.T) {
 
 func TestSetupFFmpegFromFile(t *testing.T) {
 	fakeBuild(t)
-	resp, err := http.Get(pinOverride.URL)
+	resp, err := http.Get(pinOverride.Archives[0].URL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +129,7 @@ func TestSetupFFmpegFromFile(t *testing.T) {
 	if err := os.WriteFile(archive, buf.Bytes(), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	pinOverride.URL = "http://127.0.0.1:1/unreachable.zip"
+	pinOverride.Archives[0].URL = "http://127.0.0.1:1/unreachable.zip"
 	var stdout, stderr bytes.Buffer
 	if code := run([]string{"setup-ffmpeg", "--from", archive}, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr.String())

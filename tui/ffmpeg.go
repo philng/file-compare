@@ -147,7 +147,7 @@ func (m Model) renderFFmpeg(b *strings.Builder) bool {
 		b.WriteString(errStyle.Render("Download failed: "+ff.setupErr.Error()) + "\n")
 	}
 	if m.canSetupFFmpeg() {
-		b.WriteString(warnStyle.Render("Download a suitable ffmpeg now (about 60 MB)? It's kept in filecompare's own folder and doesn't change any other ffmpeg.") + "\n\n")
+		b.WriteString(warnStyle.Render("Download a suitable ffmpeg now (roughly 100 MB)? It's kept in filecompare's own folder and doesn't change any other ffmpeg.") + "\n\n")
 		b.WriteString(help("d", "download", "esc", "back", "q", "quit"))
 	} else {
 		b.WriteString(dimStyle.Render(fftools.FixHint()) + "\n\n")
