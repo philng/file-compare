@@ -4,7 +4,7 @@ Shrink a video library with AV1 without losing anything. `filecompare` encodes y
 
 ![Comparing folders and moving the winners](docs/images/compare.gif)
 
-Runs on Linux, macOS and Windows, including headless servers over SSH. It's a single file; for encoding it fetches its own ffmpeg with one command.
+Runs on Linux, macOS and Windows, including headless servers over SSH. It's a single file. Encoding also needs ffmpeg, which filecompare can download for itself on Linux and Windows.
 
 ## Install
 
@@ -26,7 +26,7 @@ Put the `export` line in your shell profile so `mise upgrade` keeps working. Pin
 filecompare setup-ffmpeg
 ```
 
-It downloads a static ffmpeg (about 60 MB), checks it and keeps it in filecompare's own folder. The app offers the same download (`d`) when you open the encode screen without it. It isn't put on your `PATH`, so any ffmpeg you already have is left alone. On macOS, run `brew install ffmpeg` instead. `filecompare setup-ffmpeg --status` shows which ffmpeg will be used; see [getting ffmpeg](docs/guide.md#getting-ffmpeg) for more.
+It downloads a static ffmpeg (about 60 MB), checks it and keeps it in filecompare's own folder. It isn't put on your `PATH`, so any ffmpeg you already have is left alone. The app offers the same download (press `d`) if you open the encode screen without a suitable ffmpeg. On macOS, run `brew install ffmpeg` instead. `filecompare setup-ffmpeg --status` shows which ffmpeg will be used; see [getting ffmpeg](docs/guide.md#getting-ffmpeg) for more.
 
 ## Quick start
 
