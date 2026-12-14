@@ -51,7 +51,8 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	targetVMAF := fs.Float64("target-vmaf", def.TargetVMAF, "VMAF `score` each file should reach (0 turns the search off)")
 	crf := fs.Int("crf", def.CRF, "fixed CRF for every file; turns the search off (lower = better quality, bigger)")
 	speed := fs.Int("speed", def.Preset, "SVT-AV1 preset `0-13`: lower is slower and smaller")
-	grain := fs.String("film-grain", "", "film-grain synthesis `level` 0-50, or auto to use it only on grainy sources")
+	grain := fs.String("film-grain", "", "film-grain synthesis `level` 0-50, auto (only on grainy sources) or keep (no synthesis, keep the real grain; bigger files)")
+	lowMargin := fs.Float64("low-vmaf-margin", def.LowVMAFMargin, "the worst 5% of frames must score at least -target-vmaf minus this")
 	minCRF := fs.Int("min-crf", def.MinCRF, "lowest CRF the search may choose")
 	maxCRF := fs.Int("max-crf", def.MaxCRF, "highest CRF the search may choose")
 	samples := fs.Int("samples", def.Samples, "number of samples per file for the search")
@@ -103,14 +104,15 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 		opts.Preset = *speed
 	}
 	if *grain != "" {
-		if *grain == "auto" {
-			opts.FilmGrain = engine.FilmGrainAuto
-		} else if g, err := strconv.Atoi(*grain); err == nil {
-			opts.FilmGrain = g
-		} else {
-			fmt.Fprintln(stderr, "error: -film-grain must be a number or auto")
+		g, err := engine.ParseFilmGrain(*grain)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
 			return 2
 		}
+		opts.FilmGrain = g
+	}
+	if set["low-vmaf-margin"] {
+		opts.LowVMAFMargin = *lowMargin
 	}
 	if set["min-crf"] {
 		opts.MinCRF = *minCRF
@@ -172,9 +174,9 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 		case engine.EncodeJobStarted:
 			fmt.Fprintf(stdout, "%s %s (%s)\n", prefix, e.Job.Name(), engine.HumanSize(e.Job.Source.Size))
 		case engine.EncodeGrain:
-			fmt.Fprintf(stdout, "        film grain %d (measured %.1f dB)\n", e.Job.FilmGrain, e.Job.GrainPSNR)
+			fmt.Fprintf(stdout, "        film grain %s (measured %.1f dB)\n", engine.GrainLabel(e.Job.FilmGrain), e.Job.GrainPSNR)
 		case engine.EncodeSearchStep:
-			fmt.Fprintf(stdout, "        CRF %d: VMAF %.2f, about %.0f%% of original size\n", e.CRF, e.VMAF, e.Percent)
+			fmt.Fprintf(stdout, "        CRF %d: VMAF %.2f (worst 5%%: %.2f), about %.0f%% of original size\n", e.CRF, e.VMAF, e.LowVMAF, e.Percent)
 		case engine.EncodeProgress:
 			if live {
 				fmt.Fprintf(stdout, "\r        encoding at CRF %d: %5.1f%%  %s   ", e.CRF, e.Percent, e.Speed)

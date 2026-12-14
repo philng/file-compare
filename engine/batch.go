@@ -8,6 +8,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
+	"strings"
 )
 
 // Batch search: similar files (episodes of a season, files from one source)
@@ -59,8 +61,8 @@ type batchState struct {
 
 // fingerprint captures every setting that changes the search result.
 func (o EncodeOptions) fingerprint() string {
-	return fmt.Sprintf("v1 vmaf=%g crf=%d-%d speed=%d grain=%d kf=%g samples=%dx%g",
-		o.TargetVMAF, o.MinCRF, o.MaxCRF, o.Preset, o.FilmGrain, o.KeyframeSeconds, o.Samples, o.SampleSeconds)
+	return fmt.Sprintf("v2 vmaf=%g low=%g crf=%d-%d speed=%d grain=%d kf=%g samples=%dx%g",
+		o.TargetVMAF, o.LowVMAFMargin, o.MinCRF, o.MaxCRF, o.Preset, o.FilmGrain, o.KeyframeSeconds, o.Samples, o.SampleSeconds)
 }
 
 func loadBatchState(plan *EncodePlan) *batchState {
@@ -121,13 +123,8 @@ func modTime(p string) int64 {
 // BatchMarker file, otherwise a signature of codec, resolution, frame
 // rate, HDR and bitrate (in steps of about 30%).
 func GroupKey(originalRoot string, src *FileEntry, info *MediaInfo) string {
-	for dir := path.Dir(src.Rel); ; dir = path.Dir(dir) {
-		if _, err := os.Stat(filepath.Join(originalRoot, filepath.FromSlash(dir), BatchMarker)); err == nil {
-			return "folder:" + dir
-		}
-		if dir == "." || dir == "/" {
-			break
-		}
+	if dir, _, ok := findBatchMarker(originalRoot, src.Rel); ok {
+		return "folder:" + dir
 	}
 	bucket := 0
 	if info.Duration > 0 && src.Size > 0 {
@@ -195,7 +192,7 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 		if err != nil {
 			return 0, err
 		}
-		if r.vmaf >= o.TargetVMAF && r.vmaf <= o.TargetVMAF+batchSlackVMAF {
+		if check.passes(r) && r.vmaf <= o.TargetVMAF+batchSlackVMAF {
 			return finish(gcrf, r, FromBatch)
 		}
 	}
@@ -227,4 +224,63 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 		return 0, err
 	}
 	return finish(crf, r, FromSearch)
+}
+
+// findBatchMarker looks for a BatchMarker in the file's folder and its
+// parents up to originalRoot, and returns the folder and the settings in
+// the marker file: one key=value per line, # for comments.
+func findBatchMarker(originalRoot, rel string) (dir string, settings map[string]string, ok bool) {
+	for dir := path.Dir(rel); ; dir = path.Dir(dir) {
+		data, err := os.ReadFile(filepath.Join(originalRoot, filepath.FromSlash(dir), BatchMarker))
+		if err == nil {
+			settings := map[string]string{}
+			for _, line := range strings.Split(string(data), "\n") {
+				line, _, _ = strings.Cut(line, "#")
+				if k, v, found := strings.Cut(line, "="); found {
+					settings[strings.ToLower(strings.TrimSpace(k))] = strings.ToLower(strings.TrimSpace(v))
+				}
+			}
+			return dir, settings, true
+		}
+		if dir == "." || dir == "/" {
+			return "", nil, false
+		}
+	}
+}
+
+// ParseFilmGrain reads a film-grain setting: a level 0-50, "auto" or "keep".
+func ParseFilmGrain(v string) (int, error) {
+	switch v {
+	case "auto":
+		return FilmGrainAuto, nil
+	case "keep":
+		return FilmGrainKeep, nil
+	}
+	g, err := strconv.Atoi(v)
+	if err != nil || g < 0 || g > 50 {
+		return 0, fmt.Errorf("film grain must be 0-50, auto or keep, not %q", v)
+	}
+	return g, nil
+}
+
+// applyBatchSettings returns o with the overrides of the file's batch
+// marker (grain=) applied.
+func applyBatchSettings(o EncodeOptions, originalRoot, rel string) (EncodeOptions, error) {
+	_, settings, ok := findBatchMarker(originalRoot, rel)
+	if !ok {
+		return o, nil
+	}
+	for k, v := range settings {
+		switch k {
+		case "grain", "film-grain", "film_grain":
+			g, err := ParseFilmGrain(v)
+			if err != nil {
+				return o, fmt.Errorf("%s: %w", BatchMarker, err)
+			}
+			o.FilmGrain = g
+		default:
+			return o, fmt.Errorf("%s: unknown setting %q (only grain= is supported)", BatchMarker, k)
+		}
+	}
+	return o, nil
 }

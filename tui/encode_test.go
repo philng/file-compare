@@ -1,0 +1,163 @@
+package tui
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/philng/file-compare/engine"
+	"github.com/philng/file-compare/internal/fakeff"
+)
+
+// fakeFFmpeg is the fake ffmpeg/ffprobe (see internal/fakeff), built once.
+var fakeFFmpeg string
+
+func TestMain(m *testing.M) {
+	os.Exit(fakeff.MainWithBuild(m.Run, &fakeFFmpeg))
+}
+
+func (f fixture) encodeModel(t *testing.T) Model {
+	t.Helper()
+	exe := fakeFFmpeg
+	t.Setenv(fakeff.EnvEnable, "1")
+	t.Setenv(fakeff.EnvLog, filepath.Join(t.TempDir(), "ff.log"))
+	return New(Config{Original: f.o, New: f.n, Output: f.out, Store: f.store, Options: engine.DefaultOptions(),
+		Encode: engine.EncodeOptions{FFmpeg: exe, FFprobe: exe}})
+}
+
+func TestEncodeScreenEncodesMissingFiles(t *testing.T) {
+	f := setup(t)
+	mk(t, filepath.Join(f.o, "c.mkv"), 100000)
+	mk(t, filepath.Join(f.o, "d.mkv"), 100000)
+	m, _ := press(t, f.encodeModel(t), "enter", "enter", "enter")
+	if !strings.Contains(screen(m), "encode missing AV1") {
+		t.Errorf("preview does not offer encoding:\n%s", screen(m))
+	}
+	m, _ = press(t, m, "e")
+	if m.step != stepEncodeSetup || m.enc.plan == nil {
+		t.Fatalf("step %d, err %v", m.step, m.enc.planErr)
+	}
+	s := screen(m)
+	for _, want := range []string{"To encode: ", "c.mkv", "d.mkv", "skip: Already done", "Preset: ", "quality", "VMAF 95"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("setup missing %q:\n%s", want, s)
+		}
+	}
+	if n := len(m.enc.plan.Queued()); n != 2 {
+		t.Fatalf("queued %d", n)
+	}
+	m, _ = press(t, m, "enter")
+	if !strings.Contains(screen(m), "y/n") {
+		t.Fatal("no confirmation")
+	}
+	m, _ = press(t, m, "y")
+	if m.step != stepEncodeDone {
+		t.Fatalf("step %d", m.step)
+	}
+	s = screen(m)
+	if !strings.Contains(s, "Encoding finished.") || !strings.Contains(m.encodeReportText(), "d.mkv") || !strings.Contains(m.encodeReportText(), "VMAF") {
+		t.Errorf("done screen:\n%s\n%s", s, m.encodeReportText())
+	}
+	for _, name := range []string{"c.mkv", "d.mkv"} {
+		if _, err := os.Stat(filepath.Join(f.n, name)); err != nil {
+			t.Errorf("%s not encoded", name)
+		}
+	}
+	// enter goes on to the comparison, which now pairs them.
+	m, _ = press(t, m, "enter")
+	if m.step != stepPreview || m.Plan() == nil || engine.Summarize(m.Plan()).MissingNew != 0 {
+		t.Errorf("step %d, plan %+v", m.step, m.Plan())
+	}
+}
+
+func TestEncodeSettingsKeys(t *testing.T) {
+	f := setup(t)
+	m, _ := press(t, f.encodeModel(t), "enter", "enter", "enter", "e")
+	if m.enc.opts.TargetVMAF != 95 || m.enc.opts.Preset != 6 {
+		t.Fatalf("defaults %+v", m.enc.opts)
+	}
+	m, _ = press(t, m, "p")
+	if m.enc.preset != engine.PresetCompact || m.enc.opts.Preset != 4 || m.enc.opts.TargetVMAF != 94 || m.enc.opts.FilmGrain != engine.FilmGrainAuto {
+		t.Errorf("compact %+v", m.enc.opts)
+	}
+	m, _ = press(t, m, "+")
+	if m.enc.opts.TargetVMAF != 94.5 {
+		t.Errorf("vmaf %v", m.enc.opts.TargetVMAF)
+	}
+	m, _ = press(t, m, "s")
+	if m.enc.opts.TargetVMAF != 0 || !strings.Contains(screen(m), "fixed CRF 30") {
+		t.Errorf("search not off:\n%s", screen(m))
+	}
+	m, _ = press(t, m, "+") // better quality = lower CRF
+	if m.enc.opts.CRF != 29 {
+		t.Errorf("crf %d", m.enc.opts.CRF)
+	}
+	m, _ = press(t, m, "p") // switching preset keeps the search off
+	if m.enc.preset != engine.PresetQuality || m.enc.opts.TargetVMAF != 0 {
+		t.Errorf("after preset switch %+v", m.enc.opts)
+	}
+	m, _ = press(t, m, "b")
+	if m.enc.opts.Batch {
+		t.Error("batch not toggled")
+	}
+
+	// Choices are remembered.
+	saved, _ := f.store.Load()
+	if saved.EncodePreset != "quality" || !saved.EncodeSearchOff {
+		t.Errorf("saved %+v", saved)
+	}
+	m2 := f.encodeModel(t)
+	if m2.enc.opts.TargetVMAF != 0 || m2.enc.preset != engine.PresetQuality {
+		t.Errorf("restored %+v", m2.enc.opts)
+	}
+
+	m, _ = press(t, m, "esc")
+	if m.step != stepPreview {
+		t.Errorf("esc: step %d", m.step)
+	}
+}
+
+func TestEncodeCancelAndErrors(t *testing.T) {
+	f := setup(t)
+	m, _ := press(t, f.encodeModel(t), "enter", "enter", "enter", "e")
+	t.Setenv(fakeff.EnvNoSVT, "1")
+	m, _ = press(t, m, "enter", "y")
+	if m.step != stepEncodeDone || !strings.Contains(screen(m), "libsvtav1") {
+		t.Errorf("missing encoder not reported:\n%s", screen(m))
+	}
+
+	// Cancelling marks the files stopped and leaves nothing behind.
+	t.Setenv(fakeff.EnvNoSVT, "")
+	t.Setenv(fakeff.EnvSlowMS, "3000")
+	m, _ = press(t, m, "enter", "e", "s", "enter")
+	model, cmd := m.Update(key("y"))
+	m = model.(Model)
+	if m.step != stepEncoding {
+		t.Fatalf("step %d", m.step)
+	}
+	// Wait until ffmpeg is encoding the first file, then stop.
+	for m.enc.current == nil {
+		next := runCmd(cmd)
+		if next == nil {
+			t.Fatal("encode did not start")
+		}
+		model, cmd = m.Update(next)
+		m = model.(Model)
+	}
+	m, _ = press(t, m, "esc")
+	for m.step == stepEncoding {
+		var next = runCmd(cmd)
+		if next == nil {
+			t.Fatal("no message after cancel")
+		}
+		model, cmd = m.Update(next)
+		m = model.(Model)
+	}
+	if !strings.Contains(screen(m), "Stopped.") {
+		t.Errorf("screen:\n%s", screen(m))
+	}
+	if _, err := os.Stat(filepath.Join(f.n, "c.mkv")); err == nil {
+		t.Error("cancelled file kept")
+	}
+}

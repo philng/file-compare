@@ -1,0 +1,360 @@
+package tui
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/philng/file-compare/engine"
+)
+
+// The encode screens: from the preview, `e` encodes the originals that
+// have no AV1 file yet into the New folder, then returns to the preview.
+
+type (
+	encodePlanMsg struct {
+		plan *engine.EncodePlan
+		err  error
+	}
+	encodeEventMsg struct{ ev engine.EncodeEvent }
+	encodeDoneMsg  struct{ err error }
+)
+
+// encodeState is the part of Model used by the encode screens.
+type encodeState struct {
+	preset  engine.EncodePreset
+	opts    engine.EncodeOptions
+	search  bool // target-quality search on
+	batch   bool
+	plan    *engine.EncodePlan
+	planErr error
+	confirm bool
+	cancel  context.CancelFunc
+	events  chan tea.Msg
+	// current file: search steps so far and the latest progress
+	current *engine.EncodeJob
+	index   int
+	total   int
+	steps   []engine.EncodeEvent
+	prog    engine.EncodeEvent
+	runErr  error
+	started time.Time
+}
+
+// initEncode sets the encode options from the config and saved settings.
+func (m *Model) initEncode(presetName string, searchOff bool, vmaf float64, crf int) {
+	p := engine.EncodePreset(presetName)
+	if _, err := engine.EncodeOptionsFor(p); err != nil || p == "" {
+		p = engine.PresetQuality
+	}
+	m.enc.preset, m.enc.search, m.enc.batch = p, !searchOff, true
+	m.applyPreset()
+	if vmaf > 0 && m.enc.search {
+		m.enc.opts.TargetVMAF = vmaf
+	}
+	if crf > 0 {
+		m.enc.opts.CRF = crf
+	}
+}
+
+// applyPreset resets the options to the preset's, keeping the programs,
+// the file selection, and the search and batch switches.
+func (m *Model) applyPreset() {
+	o, _ := engine.EncodeOptionsFor(m.enc.preset)
+	if m.cfg.Encode.FFmpeg != "" {
+		o.FFmpeg = m.cfg.Encode.FFmpeg
+	}
+	if m.cfg.Encode.FFprobe != "" {
+		o.FFprobe = m.cfg.Encode.FFprobe
+	}
+	o.Extensions, o.AllFiles = m.opts.Extensions, m.opts.AllFiles
+	if !m.enc.search {
+		o.TargetVMAF = 0
+	}
+	o.Batch = m.enc.batch
+	m.enc.opts = o
+}
+
+func (m Model) buildEncodePlan() tea.Cmd {
+	dirs, opts := m.dirs, m.enc.opts
+	return func() tea.Msg {
+		p, err := engine.BuildEncodePlan(dirs[0], dirs[1], dirs[2], opts)
+		return encodePlanMsg{p, err}
+	}
+}
+
+func (m *Model) startEncode() tea.Cmd {
+	ctx, cancel := context.WithCancel(context.Background())
+	m.enc.cancel, m.step = cancel, stepEncoding
+	m.enc.current, m.enc.steps, m.enc.prog, m.enc.index, m.enc.runErr = nil, nil, engine.EncodeEvent{}, 0, nil
+	m.enc.total = len(m.enc.plan.Queued())
+	m.enc.started = m.now()
+	ch := make(chan tea.Msg, 64)
+	m.enc.events = ch
+	plan := m.enc.plan
+	go func() {
+		var lastSent time.Time
+		err := engine.RunEncode(ctx, plan, engine.EncodeRunOptions{OnEvent: func(e engine.EncodeEvent) {
+			if e.Kind == engine.EncodeProgress && time.Since(lastSent) < 200*time.Millisecond {
+				return
+			}
+			lastSent = time.Now()
+			ch <- encodeEventMsg{e}
+		}})
+		ch <- encodeDoneMsg{err}
+	}()
+	return waitFor(ch)
+}
+
+func (m Model) updateEncode(msg tea.Msg) (Model, tea.Cmd, bool) {
+	switch msg := msg.(type) {
+	case encodePlanMsg:
+		m.enc.plan, m.enc.planErr = msg.plan, msg.err
+		return m, nil, true
+	case encodeEventMsg:
+		e := msg.ev
+		switch e.Kind {
+		case engine.EncodeJobStarted:
+			m.enc.current, m.enc.index, m.enc.steps, m.enc.prog = e.Job, e.Index, nil, engine.EncodeEvent{}
+		case engine.EncodeSearchStep:
+			m.enc.steps = append(m.enc.steps, e)
+		case engine.EncodeProgress:
+			m.enc.prog = e
+		}
+		return m, waitFor(m.enc.events), true
+	case encodeDoneMsg:
+		m.enc.runErr, m.enc.cancel, m.step = msg.err, nil, stepEncodeDone
+		m.report.SetContent(m.encodeReportText())
+		m.resize()
+		return m, nil, true
+	}
+	return m, nil, false
+}
+
+func (m Model) handleEncodeKey(key string) (tea.Model, tea.Cmd) {
+	switch m.step {
+	case stepEncodeSetup:
+		if m.enc.confirm {
+			m.enc.confirm = false
+			if key == "y" || key == "Y" {
+				return m, m.startEncode()
+			}
+			return m, nil
+		}
+		switch key {
+		case "q":
+			m.quitting = true
+			return m, tea.Quit
+		case "esc":
+			m.step = stepPreview
+			return m, nil
+		case "p":
+			if m.enc.preset == engine.PresetQuality {
+				m.enc.preset = engine.PresetCompact
+			} else {
+				m.enc.preset = engine.PresetQuality
+			}
+			m.applyPreset()
+		case "s":
+			m.enc.search = !m.enc.search
+			if m.enc.search {
+				o, _ := engine.EncodeOptionsFor(m.enc.preset)
+				m.enc.opts.TargetVMAF = o.TargetVMAF
+			} else {
+				m.enc.opts.TargetVMAF = 0
+			}
+		case "+", "=", "-", "_":
+			up := key == "+" || key == "="
+			if m.enc.opts.TargetVMAF > 0 {
+				d := 0.5
+				if !up {
+					d = -0.5
+				}
+				m.enc.opts.TargetVMAF = min(99.5, max(80, m.enc.opts.TargetVMAF+d))
+			} else {
+				// A higher CRF is a smaller file, so + means better quality.
+				d := -1
+				if !up {
+					d = 1
+				}
+				m.enc.opts.CRF = min(63, max(1, m.enc.opts.CRF+d))
+			}
+		case "b":
+			m.enc.batch = !m.enc.batch
+			m.enc.opts.Batch = m.enc.batch
+		case "enter", "r":
+			if m.enc.plan != nil && len(m.enc.plan.Queued()) > 0 {
+				m.enc.confirm = true
+			}
+			return m, nil
+		default:
+			return m, nil
+		}
+		m.save()
+		return m, m.buildEncodePlan()
+
+	case stepEncoding:
+		if key == "esc" && m.enc.cancel != nil {
+			m.enc.cancel()
+		}
+		return m, nil
+
+	case stepEncodeDone:
+		switch key {
+		case "q":
+			m.quitting = true
+			return m, tea.Quit
+		case "enter", "esc":
+			m.step, m.plan, m.confirm = stepPreview, nil, false
+			return m, m.buildPlan()
+		}
+	}
+	return m, nil
+}
+
+func (m Model) encodeSettingsLine() string {
+	o := m.enc.opts
+	search := "on, VMAF " + fmt.Sprint(o.TargetVMAF)
+	if o.TargetVMAF == 0 {
+		search = fmt.Sprintf("off, fixed CRF %d", o.CRF)
+	}
+	grain := fmt.Sprint(o.FilmGrain)
+	if o.FilmGrain == engine.FilmGrainAuto {
+		grain = "auto"
+	}
+	batch := "off"
+	if o.Batch {
+		batch = "on"
+	}
+	return fmt.Sprintf("Preset: %s · quality search: %s · speed %d · film grain %s · batch similar files: %s",
+		keyStyle.Render(string(m.enc.preset)), keyStyle.Render(search), o.Preset, grain, batch)
+}
+
+func (m Model) renderEncode(b *strings.Builder) {
+	switch m.step {
+	case stepEncodeSetup:
+		b.WriteString(titleStyle.Render("Encode originals to AV1") + dimStyle.Render("  writes AV1 copies into the New folder, then you compare as usual") + "\n")
+		b.WriteString(m.foldersLine() + "\n\n")
+		b.WriteString(m.encodeSettingsLine() + "\n")
+		b.WriteString(dimStyle.Render(m.enc.preset.Describe()) + "\n\n")
+		switch {
+		case m.enc.planErr != nil:
+			b.WriteString(errStyle.Render("Error: "+m.enc.planErr.Error()) + "\n\n")
+			b.WriteString(help("esc", "back", "q", "quit"))
+			return
+		case m.enc.plan == nil:
+			b.WriteString("Scanning…\n")
+			return
+		}
+		queued := m.enc.plan.Queued()
+		s := engine.SummarizeEncode(m.enc.plan)
+		var size int64
+		for _, j := range queued {
+			size += j.Source.Size
+		}
+		fmt.Fprintf(b, "To encode: %s (%s) · already done or skipped: %d\n\n", okStyle.Render(itoa(len(queued))), engine.HumanSize(size), s.Skipped)
+		rows := max(3, m.height-16)
+		var lines []string
+		for _, j := range m.enc.plan.Jobs {
+			if j.Status == engine.EncodeQueued {
+				lines = append(lines, "  "+j.Name()+dimStyle.Render("  "+engine.HumanSize(j.Source.Size)))
+			} else {
+				lines = append(lines, dimStyle.Render("  "+j.Name()+"  skip: "+j.Note))
+			}
+		}
+		if len(lines) > rows {
+			lines = append(lines[:rows-1], dimStyle.Render(fmt.Sprintf("  … %d more", len(lines)-rows+1)))
+		}
+		b.WriteString(strings.Join(lines, "\n") + "\n\n")
+		if m.enc.confirm {
+			b.WriteString(warnStyle.Render(fmt.Sprintf("Encode %d files into %s? This can take hours; esc stops safely and a rerun continues. y/n", len(queued), m.dirs[1])))
+			return
+		}
+		adjust := "VMAF target"
+		if m.enc.opts.TargetVMAF == 0 {
+			adjust = "quality (CRF)"
+		}
+		pairs := []string{"enter", "start", "p", "preset", "s", "quality search on/off", "+/-", adjust, "b", "batch", "esc", "back", "q", "quit"}
+		if len(queued) == 0 {
+			pairs = pairs[2:]
+		}
+		b.WriteString(help(pairs...))
+
+	case stepEncoding:
+		b.WriteString(titleStyle.Render("Encoding to AV1") + dimStyle.Render("  "+m.enc.opts.Mode()) + "\n\n")
+		j := m.enc.current
+		if j == nil {
+			b.WriteString("Starting…\n\n")
+		} else {
+			fmt.Fprintf(b, "%d/%d  %s  %s\n\n", m.enc.index, m.enc.total, j.Name(), dimStyle.Render(engine.HumanSize(j.Source.Size)))
+			if j.FilmGrain != m.enc.opts.FilmGrain && m.enc.opts.FilmGrain == engine.FilmGrainAuto {
+				b.WriteString(dimStyle.Render(fmt.Sprintf("Film grain %d (measured %.1f dB)", j.FilmGrain, j.GrainPSNR)) + "\n")
+			}
+			for _, s := range m.enc.steps {
+				b.WriteString(dimStyle.Render(fmt.Sprintf("Tried CRF %d: VMAF %.2f, about %.0f%% of original", s.CRF, s.VMAF, s.Percent)) + "\n")
+			}
+			if m.enc.prog.Kind == engine.EncodeProgress {
+				fmt.Fprintf(b, "\nEncoding at CRF %d  %s\n", m.enc.prog.CRF, dimStyle.Render(m.enc.prog.Speed))
+				b.WriteString(m.fileBar.ViewAs(m.enc.prog.Percent/100) + "\n")
+			} else if m.enc.opts.TargetVMAF > 0 {
+				b.WriteString("\nChoosing quality…\n")
+			}
+		}
+		done := float64(max(0, m.enc.index-1))
+		if m.enc.prog.Kind == engine.EncodeProgress {
+			done += m.enc.prog.Percent / 100
+		}
+		b.WriteString("\nOverall " + dimStyle.Render(fmt.Sprintf("%d files", m.enc.total)) + "\n")
+		b.WriteString(m.bar.ViewAs(done/float64(max(1, m.enc.total))) + "\n\n")
+		b.WriteString(help("esc", "stop (the file in progress is discarded; finished files are kept)"))
+
+	case stepEncodeDone:
+		heading := okStyle.Render("Encoding finished.")
+		if m.enc.runErr != nil {
+			if m.enc.runErr == context.Canceled {
+				heading = warnStyle.Render("Stopped. Run it again to continue where it left off.")
+			} else {
+				heading = errStyle.Render("Error: " + m.enc.runErr.Error())
+			}
+		}
+		b.WriteString(heading + "\n\n")
+		s := engine.SummarizeEncode(m.enc.plan)
+		fmt.Fprintf(b, "Encoded %d · skipped %d · failed %s · cancelled %d", s.Encoded, s.Skipped, errCount(s.Failed), s.Cancelled)
+		if s.SourceBytes > 0 {
+			fmt.Fprintf(b, " · %s → %s (%.1f%% smaller)", engine.HumanSize(s.SourceBytes), engine.HumanSize(s.OutputBytes),
+				100-float64(s.OutputBytes)/float64(s.SourceBytes)*100)
+		}
+		b.WriteString("\n\n" + m.report.View() + "\n")
+		b.WriteString(help("↑↓", "scroll", "enter", "compare now", "q", "quit"))
+	}
+}
+
+func (m Model) encodeReportText() string {
+	var b strings.Builder
+	for _, j := range m.enc.plan.Jobs {
+		switch j.Status {
+		case engine.EncodeDone:
+			detail := fmt.Sprintf("CRF %d", j.CRF)
+			if j.CRFFrom != "" && j.CRFFrom != engine.FromFixed {
+				detail += " (" + j.CRFFrom + ")"
+			}
+			if j.VMAF > 0 {
+				detail += fmt.Sprintf(", VMAF %.1f", j.VMAF)
+			}
+			fmt.Fprintf(&b, "%s %s  %s\n", okStyle.Render("encoded"), j.Name(),
+				dimStyle.Render(fmt.Sprintf("%s, %s → %s", detail, engine.HumanSize(j.Source.Size), engine.HumanSize(j.OutputSize))))
+		case engine.EncodeFailed:
+			fmt.Fprintf(&b, "%s %s  %s\n", errStyle.Render("failed "), j.Name(), dimStyle.Render(j.Note))
+		case engine.EncodeCancelled:
+			fmt.Fprintf(&b, "%s %s\n", warnStyle.Render("stopped"), j.Name())
+		case engine.EncodeSkipped:
+			if !strings.HasPrefix(j.Note, "Already done") {
+				fmt.Fprintf(&b, "%s %s  %s\n", dimStyle.Render("skipped"), j.Name(), dimStyle.Render(j.Note))
+			}
+		}
+	}
+	return b.String()
+}

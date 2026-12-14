@@ -1,0 +1,188 @@
+package engine
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/philng/file-compare/internal/fakeff"
+)
+
+func vmafCmds(cmds [][]string) [][]string {
+	var out [][]string
+	for _, c := range cmds {
+		if strings.Contains(argValue(c, "-lavfi"), "libvmaf") {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func TestWorstFramesMustPassToo(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000)
+	opts, _ := fakeOptions(t, DefaultEncodeOptions())
+	// The mean reaches 95 at CRF 30, but one frame in 20 is 8 points lower,
+	// so the worst 5% only reach 90 (95 - margin 5) at CRF 24.
+	t.Setenv(fakeff.EnvVMAFDip, "8")
+	var steps []EncodeEvent
+	plan, _ := BuildEncodePlan(o, n, "", opts)
+	if err := RunEncode(context.Background(), plan, EncodeRunOptions{OnEvent: func(e EncodeEvent) {
+		if e.Kind == EncodeSearchStep {
+			steps = append(steps, e)
+		}
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if j := plan.Jobs[0]; j.Status != EncodeDone || j.CRF != 24 {
+		t.Errorf("%s CRF %d %s", j.Status, j.CRF, j.Note)
+	}
+	if s := steps[0]; s.CRF != 30 || s.VMAF != 95 || s.LowVMAF != 87 {
+		t.Errorf("first step %+v", s)
+	}
+
+	// With the margin off (very large), the mean alone decides.
+	_ = os.RemoveAll(n)
+	opts.LowVMAFMargin = 100
+	plan = runFake(t, o, n, opts)
+	if j := plan.Jobs[0]; j.CRF != 30 {
+		t.Errorf("margin off: CRF %d", j.CRF)
+	}
+}
+
+func TestMisalignedSampleFramesFailClearly(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000)
+	opts, cmds := fakeOptions(t, DefaultEncodeOptions())
+	t.Setenv(fakeff.EnvFrameMismatch, "1")
+	plan := runFake(t, o, n, opts)
+	if j := plan.Jobs[0]; j.Status != EncodeFailed || !strings.Contains(j.Note, "99 frames but the source sample has 100") {
+		t.Errorf("%s %s", j.Status, j.Note)
+	}
+	if len(vmafCmds(cmds())) != 0 {
+		t.Error("scored misaligned frames")
+	}
+}
+
+func TestVMAFModelAndGrainHandling(t *testing.T) {
+	for _, tc := range []struct {
+		name, width string
+		grain       int
+		want, not   []string
+	}{
+		{"1080p with synthetic grain", "1920", 8, []string{"-export_side_data film_grain"}, []string{"vmaf_4k"}},
+		{"no grain", "1920", 0, nil, []string{"-export_side_data", "vmaf_4k"}},
+		{"4K", "3840", 0, []string{"model=version=vmaf_4k_v0.6.1", "log_path=vmaf"}, []string{"scale="}},
+		{"SD is upscaled to 1080p", "720", 0, []string{"scale=-2:1080:flags=bicubic[dis]", "scale=-2:1080:flags=bicubic[ref]"}, []string{"vmaf_4k"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+			makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000)
+			opts := DefaultEncodeOptions()
+			opts.FilmGrain = tc.grain
+			opts, cmds := fakeOptions(t, opts)
+			t.Setenv(fakeff.EnvWidth, tc.width)
+			if tc.width == "720" {
+				t.Setenv(fakeff.EnvHeight, "480")
+			}
+			plan := runFake(t, o, n, opts)
+			if plan.Jobs[0].Status != EncodeDone {
+				t.Fatalf("%+v", plan.Jobs[0])
+			}
+			v := vmafCmds(cmds())
+			if len(v) == 0 {
+				t.Fatal("no VMAF runs")
+			}
+			line := strings.Join(v[0], " ")
+			for _, w := range tc.want {
+				if !strings.Contains(line, w) {
+					t.Errorf("missing %q in %s", w, line)
+				}
+			}
+			for _, w := range tc.not {
+				if strings.Contains(line, w) {
+					t.Errorf("unexpected %q in %s", w, line)
+				}
+			}
+		})
+	}
+}
+
+func TestBatchFileGrainOverride(t *testing.T) {
+	for _, tc := range []struct {
+		marker, wantParam, notParam string
+		fail                        string
+	}{
+		{"grain=12\n", "film-grain=12", "enable-tf", ""},
+		{"# animation\ngrain = 0\n", "tune=0", "film-grain", ""},
+		{"grain=keep", "enable-tf=0", "film-grain", ""},
+		{"grain=lots", "", "", "film grain must be"},
+		{"speed=2", "", "", "unknown setting"},
+	} {
+		t.Run(tc.marker, func(t *testing.T) {
+			base := t.TempDir()
+			o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+			makeVideoFile(t, filepath.Join(o, "show", "s1", "e1.mkv"), 110, 100000)
+			if err := os.WriteFile(filepath.Join(o, "show", BatchMarker), []byte(tc.marker), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			opts := DefaultEncodeOptions()
+			opts.FilmGrain = FilmGrainAuto // the file wins over this
+			opts, cmds := fakeOptions(t, opts)
+			plan := runFake(t, o, n, opts)
+			j := plan.Jobs[0]
+			if tc.fail != "" {
+				if j.Status != EncodeFailed || !strings.Contains(j.Note, tc.fail) {
+					t.Errorf("%s %s", j.Status, j.Note)
+				}
+				return
+			}
+			if j.Status != EncodeDone {
+				t.Fatalf("%s %s", j.Status, j.Note)
+			}
+			params := argValue(fullEncodes(cmds())[0], "-svtav1-params")
+			if !strings.Contains(params, tc.wantParam) || strings.Contains(params, tc.notParam) {
+				t.Errorf("params %q", params)
+			}
+			for _, c := range cmds() {
+				if strings.Contains(argValue(c, "-lavfi"), "psnr") {
+					t.Error("measured grain although the batch file sets it")
+				}
+			}
+		})
+	}
+}
+
+func TestParseFilmGrain(t *testing.T) {
+	for in, want := range map[string]int{"auto": FilmGrainAuto, "keep": FilmGrainKeep, "0": 0, "50": 50} {
+		if g, err := ParseFilmGrain(in); err != nil || g != want {
+			t.Errorf("%s: %d %v", in, g, err)
+		}
+	}
+	for _, bad := range []string{"51", "-1", "x", ""} {
+		if _, err := ParseFilmGrain(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	if GrainLabel(FilmGrainKeep) != "keep real grain" || GrainLabel(FilmGrainAuto) != "auto" || GrainLabel(8) != "8" {
+		t.Error("labels")
+	}
+}
+
+func TestPercentile(t *testing.T) {
+	v := []float64{5, 1, 4, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20}
+	if p := percentile(v, 5); p != 1 {
+		t.Errorf("p5 = %v", p)
+	}
+	if p := percentile(v, 50); p != 10 {
+		t.Errorf("p50 = %v", p)
+	}
+	if mean(nil) != 0 || percentile(nil, 5) != 0 {
+		t.Error("empty")
+	}
+}

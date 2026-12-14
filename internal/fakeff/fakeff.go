@@ -9,8 +9,8 @@
 //   - ffmpeg ... -c:v copy ... OUT: copies the input (sample extraction).
 //   - ffmpeg ... -c:v libsvtav1 -crf N ... OUT: writes a fake AV1 file whose
 //     size shrinks as the CRF rises, and reports progress on -progress.
-//   - ffmpeg -i ENCODED -i REF -lavfi ...libvmaf... : prints a VMAF score of
-//     BASE - FAKEFF_VMAF_SLOPE × CRF of the encoded file, where BASE is
+//   - ffmpeg -i ENCODED -i REF -lavfi ...libvmaf...: writes a JSON log of
+//     20 frame scores averaging BASE - FAKEFF_VMAF_SLOPE × CRF of the encoded file, where BASE is
 //     FAKEFF_VMAF_BASE, or N if the source file starts with "VMAFBASE=N;".
 //
 // Behaviour is tuned with environment variables (see the Env constants).
@@ -29,20 +29,27 @@ import (
 
 // Environment variables that configure the fake.
 const (
-	EnvEnable    = "FILECOMPARE_FAKE_FF" // "1" turns the fake on
-	EnvLog       = "FAKEFF_LOG"          // append each command line to this file
-	EnvCodec     = "FAKEFF_CODEC"        // video codec reported by ffprobe (h264)
-	EnvDuration  = "FAKEFF_DURATION"     // seconds reported by ffprobe (600)
-	EnvWidth     = "FAKEFF_WIDTH"        // 1920
-	EnvTransfer  = "FAKEFF_TRANSFER"     // color_transfer, e.g. smpte2084
-	EnvSubCodec  = "FAKEFF_SUBCODEC"     // adds one subtitle stream of this codec
-	EnvVMAFBase  = "FAKEFF_VMAF_BASE"    // 110
-	EnvVMAFSlope = "FAKEFF_VMAF_SLOPE"   // 0.5
-	EnvNoVMAF    = "FAKEFF_NO_VMAF"      // "1": -filters lists no libvmaf
-	EnvNoSVT     = "FAKEFF_NO_SVT"       // "1": -encoders lists no libsvtav1
-	EnvFail      = "FAKEFF_FAIL"         // "1": full encodes fail
-	EnvSlowMS    = "FAKEFF_SLOW_MS"      // pause between progress reports
-	EnvGrainPSNR = "FAKEFF_GRAIN_PSNR"   // PSNR vs. denoised copy (48 = clean)
+	EnvEnable        = "FILECOMPARE_FAKE_FF"   // "1" turns the fake on
+	EnvLog           = "FAKEFF_LOG"            // append each command line to this file
+	EnvCodec         = "FAKEFF_CODEC"          // video codec reported by ffprobe (h264)
+	EnvDuration      = "FAKEFF_DURATION"       // seconds reported by ffprobe (600)
+	EnvHeight        = "FAKEFF_HEIGHT"         // 1080
+	EnvWidth         = "FAKEFF_WIDTH"          // 1920
+	EnvTransfer      = "FAKEFF_TRANSFER"       // color_transfer, e.g. smpte2084
+	EnvSubCodec      = "FAKEFF_SUBCODEC"       // adds one subtitle stream of this codec
+	EnvVMAFBase      = "FAKEFF_VMAF_BASE"      // 110
+	EnvVMAFSlope     = "FAKEFF_VMAF_SLOPE"     // 0.5
+	EnvNoVMAF        = "FAKEFF_NO_VMAF"        // "1": -filters lists no libvmaf
+	EnvNoSVT         = "FAKEFF_NO_SVT"         // "1": -encoders lists no libsvtav1
+	EnvFail          = "FAKEFF_FAIL"           // "1": full encodes fail
+	EnvSlowMS        = "FAKEFF_SLOW_MS"        // pause between progress reports
+	EnvGrainPSNR     = "FAKEFF_GRAIN_PSNR"     // PSNR vs. denoised copy (48 = clean)
+	EnvVMAFDip       = "FAKEFF_VMAF_DIP"       // worst frame is this far below the mean (2)
+	EnvFrameMismatch = "FAKEFF_FRAME_MISMATCH" // "1": encodes have one frame fewer
+	EnvDovi          = "FAKEFF_DOVI"           // Dolby Vision profile of the source
+	EnvMastering     = "FAKEFF_MASTERING"      // "1": first frame has HDR10 metadata
+	EnvOutDuration   = "FAKEFF_OUT_DURATION"   // duration ffprobe reports for encodes
+	EnvOutAudio      = "FAKEFF_OUT_AUDIO"      // audio tracks ffprobe reports for encodes (1)
 )
 
 // Enabled reports whether this process should act as the fake.
@@ -57,8 +64,19 @@ func Main(args []string, stdout, stderr io.Writer) int {
 			_ = f.Close()
 		}
 	}
+	if has(args, "-count_packets") {
+		n := 100
+		if os.Getenv(EnvFrameMismatch) == "1" && isFakeAV1(args[len(args)-1]) {
+			n = 99
+		}
+		fmt.Fprintln(stdout, n)
+		return 0
+	}
+	if has(args, "-show_frames") {
+		return probeFrames(stdout)
+	}
 	if has(args, "-show_streams") {
-		return probe(stdout)
+		return probe(args[len(args)-1], stdout)
 	}
 	if has(args, "-encoders") {
 		if os.Getenv(EnvNoSVT) != "1" {
@@ -84,7 +102,43 @@ func Main(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		crf, base := crfOf(b)
-		fmt.Fprintf(stderr, "[Parsed_libvmaf_4 @ 0x1] VMAF score: %.6f\n", base-envFloat(EnvVMAFSlope, 0.5)*float64(crf))
+		score := base - envFloat(EnvVMAFSlope, 0.5)*float64(crf)
+		// 20 frames averaging score: one dips by FAKEFF_VMAF_DIP (2), one
+		// rises by as much.
+		dip := envFloat(EnvVMAFDip, 2)
+		type frame struct {
+			Metrics map[string]float64 `json:"metrics"`
+		}
+		var frames []frame
+		for i := 0; i < 20; i++ {
+			v := score
+			switch i {
+			case 7:
+				v -= dip
+			case 13:
+				v += dip
+			}
+			frames = append(frames, frame{map[string]float64{"vmaf": v}})
+		}
+		logPath := ""
+		for _, opt := range strings.Split(lavfi[strings.Index(lavfi, "libvmaf=")+len("libvmaf="):], ":") {
+			if v, ok := strings.CutPrefix(opt, "log_path="); ok {
+				logPath = v
+			}
+		}
+		data, _ := json.Marshal(map[string]any{"frames": frames})
+		if logPath == "" {
+			fmt.Fprintln(stderr, "fakeff: no log_path")
+			return 1
+		}
+		return write(logPath, data, stderr)
+	}
+	if vf := value(args, "-vf"); strings.Contains(vf, "signalstats") {
+		// Brightness depends on the window's size so tests can tell them apart.
+		info, _ := os.Stat(inputs[0])
+		for i := 0; i < 3; i++ {
+			fmt.Fprintf(stderr, "[Parsed_metadata_1 @ 0x1] lavfi.signalstats.YAVG=%d\n", 16+info.Size()%200)
+		}
 		return 0
 	}
 	if value(args, "-c:v") == "copy" {
@@ -140,15 +194,46 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	return 1
 }
 
-func probe(stdout io.Writer) int {
+func probeFrames(stdout io.Writer) int {
+	var side []map[string]any
+	if os.Getenv(EnvMastering) == "1" {
+		side = append(side,
+			map[string]any{"side_data_type": "Mastering display metadata",
+				"red_x": "34000/50000", "red_y": "16000/50000", "green_x": "13250/50000", "green_y": "34500/50000",
+				"blue_x": "7500/50000", "blue_y": "3000/50000", "white_point_x": "15635/50000", "white_point_y": "16450/50000",
+				"min_luminance": "50/10000", "max_luminance": "10000000/10000"},
+			map[string]any{"side_data_type": "Content light level metadata", "max_content": 1000, "max_average": 400})
+	}
+	_ = json.NewEncoder(stdout).Encode(map[string]any{"frames": []any{map[string]any{"side_data_list": side}}})
+	return 0
+}
+
+func isFakeAV1(path string) bool {
+	head := make([]byte, 7)
+	if f, err := os.Open(path); err == nil {
+		_, _ = io.ReadFull(f, head)
+		_ = f.Close()
+	}
+	return string(head) == "FAKEAV1"
+}
+
+func probe(path string, stdout io.Writer) int {
+	if isFakeAV1(path) {
+		return probeOutput(stdout)
+	}
+	var side []map[string]any
+	if p := os.Getenv(EnvDovi); p != "" {
+		n, _ := strconv.Atoi(p)
+		side = append(side, map[string]any{"side_data_type": "DOVI configuration record", "dv_profile": n})
+	}
 	streams := []map[string]any{
 		{"index": 0, "codec_type": "video", "codec_name": "mjpeg", "disposition": map[string]int{"attached_pic": 1}},
 		{
 			"index": 1, "codec_type": "video", "codec_name": envStr(EnvCodec, "h264"),
-			"width": int(envFloat(EnvWidth, 1920)), "height": 1080, "pix_fmt": "yuv420p",
+			"width": int(envFloat(EnvWidth, 1920)), "height": int(envFloat(EnvHeight, 1080)), "pix_fmt": "yuv420p",
 			"avg_frame_rate": "24000/1001", "color_transfer": os.Getenv(EnvTransfer),
 			"color_primaries": "bt709", "color_space": "bt709",
-			"disposition": map[string]int{"attached_pic": 0},
+			"disposition": map[string]int{"attached_pic": 0}, "side_data_list": side,
 		},
 		{"index": 2, "codec_type": "audio", "codec_name": "aac"},
 	}
@@ -160,6 +245,22 @@ func probe(stdout io.Writer) int {
 		"format":  map[string]any{"duration": strconv.FormatFloat(envFloat(EnvDuration, 600), 'f', 6, 64)},
 	}
 	_ = json.NewEncoder(stdout).Encode(out)
+	return 0
+}
+
+// probeOutput describes a file the fake encoder wrote.
+func probeOutput(stdout io.Writer) int {
+	streams := []map[string]any{{"codec_type": "video", "codec_name": "av1", "width": 1920, "height": 1080}}
+	for i := 0; i < int(envFloat(EnvOutAudio, 1)); i++ {
+		streams = append(streams, map[string]any{"codec_type": "audio", "codec_name": "aac"})
+	}
+	if c := os.Getenv(EnvSubCodec); c != "" {
+		streams = append(streams, map[string]any{"codec_type": "subtitle", "codec_name": "subrip"})
+	}
+	dur := envFloat(EnvOutDuration, envFloat(EnvDuration, 600))
+	_ = json.NewEncoder(stdout).Encode(map[string]any{
+		"streams": streams, "format": map[string]any{"duration": strconv.FormatFloat(dur, 'f', 6, 64)},
+	})
 	return 0
 }
 

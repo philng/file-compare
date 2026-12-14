@@ -17,6 +17,11 @@ type Settings struct {
 	Output           string  `json:"output,omitempty"`
 	ThresholdPercent float64 `json:"threshold_percent,omitempty"`
 	IncludeMissing   bool    `json:"include_missing,omitempty"`
+	// Encode screen choices.
+	EncodePreset     string  `json:"encode_preset,omitempty"`
+	EncodeSearchOff  bool    `json:"encode_search_off,omitempty"`
+	EncodeTargetVMAF float64 `json:"encode_target_vmaf,omitempty"`
+	EncodeCRF        int     `json:"encode_crf,omitempty"`
 }
 
 // Store reads and writes Settings at Path. A zero Path disables saving.
