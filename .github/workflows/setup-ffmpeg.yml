@@ -1,0 +1,54 @@
+name: setup-ffmpeg
+# Runs the real `filecompare setup-ffmpeg` download (the pinned BtbN build)
+# and a short real encode with the VMAF search using it. Part of the release
+# gate on Linux and Windows (see release.yml); kept out of pull-request CI to
+# save minutes and avoid flaky downloads. Run it on demand from
+# Actions > setup-ffmpeg > Run workflow, e.g. after bumping the pin.
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to test
+        type: string
+        default: ""
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  setup-ffmpeg:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      # A fresh data folder, so the download really happens.
+      FILECOMPARE_DATA_DIR: ${{ github.workspace }}/.cache/fc-data
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: jdx/mise-action@v4
+        with:
+          cache: true
+      - name: Build filecompare
+        run: mise exec -- go build -o dist/ ./cmd/filecompare
+      - name: setup-ffmpeg downloads, checks and installs
+        run: |
+          ./dist/filecompare setup-ffmpeg
+          ./dist/filecompare setup-ffmpeg --status | tee status.txt
+          grep -q "the copy installed by filecompare setup-ffmpeg" status.txt
+          grep -q "ready (SVT-AV1 and VMAF work)" status.txt
+          ./dist/filecompare setup-ffmpeg | grep -q "Already installed"
+      - name: A short real encode with the quality search uses it
+        run: |
+          mkdir -p work/original work/new
+          # The clip is made with mise's ffmpeg; filecompare must use its own.
+          mise exec -- ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=s=640x360:r=24:d=8 \
+            -f lavfi -i sine=d=8 -c:v mpeg4 -q:v 2 -c:a aac -shortest work/original/clip.mp4
+          ./dist/filecompare encode --samples 1 --sample-seconds 2 --always-encode work/original work/new | tee encode.txt
+          grep -q "Encoded:        1" encode.txt
+          grep -h '"tools"' work/new/filecompare-encode-*.jsonl | grep -q "fc-data"

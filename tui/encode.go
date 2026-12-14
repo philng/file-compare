@@ -51,6 +51,8 @@ type encodeState struct {
 
 	htmlPath, csvPath string
 	reportErr         error
+
+	ff ffmpegState
 }
 
 // initEncode sets the encode options from the config and saved settings.
@@ -124,6 +126,9 @@ func (m *Model) startEncode() tea.Cmd {
 }
 
 func (m Model) updateEncode(msg tea.Msg) (Model, tea.Cmd, bool) {
+	if next, cmd, ok := m.updateFFmpeg(msg); ok {
+		return next, cmd, true
+	}
 	switch msg := msg.(type) {
 	case encodePlanMsg:
 		m.enc.plan, m.enc.planErr = msg.plan, msg.err
@@ -152,6 +157,9 @@ func (m Model) updateEncode(msg tea.Msg) (Model, tea.Cmd, bool) {
 func (m Model) handleEncodeKey(key string) (tea.Model, tea.Cmd) {
 	switch m.step {
 	case stepEncodeSetup:
+		if next, cmd, ok := m.handleFFmpegKey(key); ok {
+			return next, cmd
+		}
 		if m.enc.confirm {
 			m.enc.confirm = false
 			if key == "y" || key == "Y" {
@@ -211,7 +219,7 @@ func (m Model) handleEncodeKey(key string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.save()
-		return m, m.buildEncodePlan()
+		return m, tea.Batch(m.buildEncodePlan(), m.checkTools())
 
 	case stepEncoding:
 		if key == "esc" && m.enc.cancel != nil {
@@ -254,6 +262,9 @@ func (m Model) renderEncode(b *strings.Builder) {
 		b.WriteString(m.foldersLine() + "\n\n")
 		b.WriteString(m.encodeSettingsLine() + "\n")
 		b.WriteString(dimStyle.Render(m.enc.preset.Describe()) + "\n\n")
+		if m.renderFFmpeg(b) {
+			return
+		}
 		switch {
 		case m.enc.planErr != nil:
 			b.WriteString(errStyle.Render("Error: "+m.enc.planErr.Error()) + "\n\n")

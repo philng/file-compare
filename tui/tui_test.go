@@ -97,7 +97,7 @@ func press(t *testing.T, m tea.Model, keys ...string) (Model, bool) {
 				quit = true
 			case tea.BatchMsg:
 				queue = append(queue, msg...)
-			case planMsg, eventMsg, doneMsg, encodePlanMsg, encodeEventMsg, encodeDoneMsg, presetsMsg:
+			case planMsg, eventMsg, doneMsg, encodePlanMsg, encodeEventMsg, encodeDoneMsg, presetsMsg, toolsMsg, ffProgressMsg, ffDoneMsg:
 				var next tea.Cmd
 				m, next = m.Update(msg)
 				queue = append(queue, next)
@@ -124,7 +124,7 @@ func waitLimit(m Model) time.Duration {
 			return 2 * time.Minute
 		}
 	case stepEncodeSetup:
-		if m.enc.plan == nil && m.enc.planErr == nil {
+		if m.enc.plan == nil && m.enc.planErr == nil || !m.enc.ff.checked || m.enc.ff.busy {
 			return 2 * time.Minute
 		}
 	}
