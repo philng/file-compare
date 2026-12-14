@@ -31,11 +31,10 @@ import (
 type EncodePreset string
 
 const (
-	// PresetFast encodes faster, with a slightly higher VMAF target and
-	// bigger files.
+	// PresetFast encodes faster, with bigger files.
 	PresetFast EncodePreset = "fast"
 	// PresetSmall spends about twice the encoding time for noticeably
-	// smaller files, at a slightly lower VMAF target.
+	// smaller files at the same VMAF target.
 	PresetSmall EncodePreset = "small"
 )
 
@@ -46,9 +45,9 @@ var EncodePresets = []EncodePreset{PresetFast, PresetSmall}
 func (p EncodePreset) Describe() string {
 	switch p {
 	case PresetSmall:
-		return "smaller files, about twice as slow: speed 4, VMAF 94, film grain 8"
+		return "smaller files, about twice as slow: speed 4, VMAF 93, film grain 8"
 	default:
-		return "faster, bigger files: speed 6, VMAF 95, film grain 8"
+		return "faster, bigger files: speed 6, VMAF 93, film grain 8"
 	}
 }
 
@@ -75,8 +74,11 @@ type EncodeOptions struct {
 	LowVMAFMargin float64
 	// MinCRF and MaxCRF bound the search.
 	MinCRF, MaxCRF int
-	// FilmGrain is SVT-AV1's film-grain denoise level (0 off, up to 50),
-	// or FilmGrainKeep. A .filecompare-batch file can override it for a
+	// FilmGrain is SVT-AV1's film-grain synthesis level (0 off, up to 50),
+	// or FilmGrainKeep. The source is not denoised first (SVT-AV1's
+	// film-grain-denoise is off by default): the real grain is encoded as
+	// well as the encoder keeps it, and a grain model estimated from the
+	// source is added back on playback. Higher levels give stronger grain. A .filecompare-batch file can override it for a
 	// folder with grain=N|keep.
 	FilmGrain int
 	// KeyframeSeconds sets the keyframe interval, scaled to each file's
@@ -114,14 +116,14 @@ func DefaultEncodeOptions() EncodeOptions {
 func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 	o := EncodeOptions{
 		FFmpeg: "ffmpeg", FFprobe: "ffprobe",
-		Preset: 6, TargetVMAF: 95, LowVMAFMargin: 5, CRF: 30, MinCRF: 10, MaxCRF: 55,
+		Preset: 6, TargetVMAF: 93, LowVMAFMargin: 5, CRF: 30, MinCRF: 10, MaxCRF: 55,
 		FilmGrain: 8, KeyframeSeconds: 10,
 		Samples: 4, SampleSeconds: 20, ThresholdPercent: DefaultThresholdPercent, Batch: true,
 	}
 	switch p {
 	case PresetFast, "":
 	case PresetSmall:
-		o.Preset, o.TargetVMAF = 4, 94
+		o.Preset = 4
 	default:
 		return o, fmt.Errorf("unknown preset %q (choose fast or small)", p)
 	}
@@ -899,7 +901,10 @@ func videoArgs(o EncodeOptions, info *MediaInfo, crf, grain int) []string {
 	if info.FrameRate > 0 {
 		gop = int(math.Round(info.FrameRate * o.KeyframeSeconds))
 	}
-	params := "tune=0"
+	// Variance boost spends more bits on flat and dark areas, which keeps
+	// gradients from banding; VMAF barely sees banding, so the search
+	// alone wouldn't protect them.
+	params := "tune=0:enable-variance-boost=1"
 	if grain > 0 {
 		params += fmt.Sprintf(":film-grain=%d", grain)
 	} else if grain == FilmGrainKeep {

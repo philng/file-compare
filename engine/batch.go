@@ -65,7 +65,7 @@ type batchState struct {
 
 // fingerprint captures every setting that changes the search result.
 func (o EncodeOptions) fingerprint() string {
-	return fmt.Sprintf("v3 vmaf=%g low=%g crf=%d-%d speed=%d grain=%d kf=%g samples=%dx%g",
+	return fmt.Sprintf("v4 vmaf=%g low=%g crf=%d-%d speed=%d grain=%d kf=%g samples=%dx%g",
 		o.TargetVMAF, o.LowVMAFMargin, o.MinCRF, o.MaxCRF, o.Preset, o.FilmGrain, o.KeyframeSeconds, o.Samples, o.SampleSeconds)
 }
 

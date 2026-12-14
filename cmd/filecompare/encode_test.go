@@ -37,6 +37,7 @@ func TestEncodeCommand(t *testing.T) {
 	mk(t, filepath.Join(o, "done.mkv"), 1000)
 	mk(t, filepath.Join(out, "done.mkv"), 500)
 	ff, log := fakeFF(t)
+	t.Setenv(fakeff.EnvVMAFBase, "108") // VMAF 93 at CRF 30
 
 	var stdout, stderr bytes.Buffer
 	if code := run(append([]string{"encode", o, n, out, "-n"}, ff...), &stdout, &stderr); code != 0 {
@@ -57,7 +58,7 @@ func TestEncodeCommand(t *testing.T) {
 		t.Fatalf("exit %d: %s\n%s", code, stderr.String(), stdout.String())
 	}
 	s := stdout.String()
-	for _, want := range []string{"target VMAF 95", "CRF 30: VMAF 95.00 (worst 5%: 93.00)", "Encoded: CRF 30 (search), VMAF 95.0", "Encoded:        1", "Skipped:        1"} {
+	for _, want := range []string{"target VMAF 93", "CRF 30: VMAF 93.00 (worst 5%: 91.00)", "Encoded: CRF 30 (search), VMAF 93.0", "Encoded:        1", "Skipped:        1"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in:\n%s", want, s)
 		}
@@ -82,7 +83,7 @@ func TestEncodeToggleAndPresets(t *testing.T) {
 		{"fixed crf turns search off", []string{"-crf", "27"}, []string{"-crf 27", "film-grain=8", "-preset 6"}, []string{"libvmaf"}},
 		{"target 0 uses preset crf", []string{"-target-vmaf", "0"}, []string{"-crf 30"}, []string{"libvmaf"}},
 		{"small preset", []string{"-preset", "small", "-crf", "30"}, []string{"-preset 4", "film-grain=8"}, []string{"libvmaf"}},
-		{"override speed and grain", []string{"-preset", "small", "-speed", "8", "-film-grain", "0", "-crf", "30"}, []string{"-preset 8", "tune=0 "}, []string{"film-grain"}},
+		{"override speed and grain", []string{"-preset", "small", "-speed", "8", "-film-grain", "0", "-crf", "30"}, []string{"-preset 8", "enable-variance-boost=1 "}, []string{"film-grain"}},
 		{"search", nil, []string{"libvmaf", "-preset 6"}, nil},
 		{"keep real grain", []string{"-film-grain", "keep", "-crf", "30"}, []string{"enable-tf=0"}, []string{"film-grain="}},
 		{"batch off", []string{"-batch=false"}, []string{"libvmaf"}, nil},
@@ -178,7 +179,7 @@ func TestEncodeSkipsFilesThatWouldLose(t *testing.T) {
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	mk(t, filepath.Join(o, "a.mkv"), 100000)
 	ff, _ := fakeFF(t)
-	t.Setenv(fakeff.EnvVMAFBase, "103") // CRF 16: 88% of the original, a 13.6% margin
+	t.Setenv(fakeff.EnvVMAFBase, "101") // VMAF 93 at CRF 16: 88% of the original, a 13.6% margin
 
 	var stdout, stderr bytes.Buffer
 	if code := run(append([]string{"encode", o, n}, ff...), &stdout, &stderr); code != 0 {

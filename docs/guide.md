@@ -72,7 +72,7 @@ filecompare ~/Videos/original ~/Videos/av1 ~/Videos/keep             # then comp
 
 **How the score is kept honest.** VMAF averages hide bad moments, so the worst 5% of frames must also reach the target minus 5 (`--low-vmaf-margin`). 4K sources use the 4K VMAF model, and sources below 1080p are upscaled to 1080p before scoring, the way you'd watch them. Each sample's frame count is checked before scoring, because one dropped frame would wreck the comparison. When film-grain synthesis is on, the encode is scored without its synthetic grain: re-created grain never matches the original pixel for pixel, and VMAF would count it as damage.
 
-**Film grain.** Both presets use film-grain synthesis level 8: grain is removed before encoding and re-created on playback, which saves a lot on grainy sources. `--film-grain N` sets another level, and `--film-grain keep` turns synthesis off and keeps the real grain, for films where grain is part of the look and synthesis doesn't copy it well. This gives bigger files. To set it for a folder, put `grain=12`, `grain=0` (e.g. for animation) or `grain=keep` in its `.filecompare-batch` file.
+**Film grain.** Both presets use film-grain synthesis level 8. The source is not denoised first: the real grain is encoded as well as the bitrate allows, and a grain model measured from the source is added back on playback, restoring the grain the encode smoothed away. It keeps grainy films looking grainy, but it doesn't make them much smaller; grainy sources still take more bits than clean ones. `--film-grain N` sets another level, and `--film-grain keep` turns synthesis off and keeps the real grain, for films where grain is part of the look and synthesis doesn't copy it well. This gives bigger files. To set it for a folder, put `grain=12`, `grain=0` (e.g. for animation) or `grain=keep` in its `.filecompare-batch` file.
 
 **Every encode is checked** before it gets its real name in New. It must be AV1, have the same number of audio and subtitle tracks as the original, and be the same length (within 2 seconds or 1%). Otherwise it's discarded and reported as failed, so a truncated file can never win a comparison by looking small. Sources that are already AV1 are skipped. HDR10 colour and mastering metadata are carried over. Dolby Vision profile 5 files are skipped, because they have no HDR10 fallback and would come out with wrong colours. For other Dolby Vision profiles, the Dolby Vision layer is dropped and the HDR10 base is kept, and this is noted.
 
@@ -80,10 +80,12 @@ filecompare ~/Videos/original ~/Videos/av1 ~/Videos/keep             # then comp
 
 | `--preset` | Speed | VMAF target | Film grain | Use it for |
 | --- | --- | --- | --- | --- |
-| `fast` (default) | 6 | 95 | 8 | quicker runs; bigger files |
-| `small` | 4 (about 2× slower) | 94 | 8 | noticeably smaller files, e.g. overnight batches |
+| `fast` (default) | 6 | 93 | 8 | quicker runs; bigger files |
+| `small` | 4 (about 2× slower) | 93 | 8 | noticeably smaller files, e.g. overnight batches |
 
-Both look about the same: one VMAF point is hard to see. The speed setting doesn't change the quality, because the search reaches the VMAF target either way. A slower speed reaches it with a smaller file.
+Both aim at the same VMAF, so they look the same: the speed setting doesn't change the quality, because the search reaches the target either way. A slower speed reaches it with a smaller file. VMAF 93 is hard to tell from the original on a TV; raise it with `--target-vmaf` if you want more headroom.
+
+Both presets also turn on SVT-AV1's variance boost, which gives flat and dark areas (skies, walls, night scenes) more bits so gradients don't band. VMAF barely notices banding, so the search alone wouldn't protect those scenes. It costs a few percent of size.
 
 Not sure which to use? Try both on a few files that represent your library, such as a grainy film, a clean show and some animation:
 

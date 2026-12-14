@@ -16,7 +16,7 @@ func TestComparePresets(t *testing.T) {
 	a, b := filepath.Join(base, "film.mkv"), filepath.Join(base, "cartoon.mkv")
 	makeVideoFile(t, a, 110, 600000)
 	makeVideoFile(t, b, 112, 600000)
-	opts, cmds := fakeOptions(t, DefaultEncodeOptions())
+	opts, cmds := fakeOptions(t, fakeDefaults())
 	var seen int
 	res, err := ComparePresets(context.Background(), []string{a, b}, PresetCompareOptions{
 		FFmpeg: opts.FFmpeg, FFprobe: opts.FFprobe, OnResult: func(PresetResult) { seen++ },
@@ -34,16 +34,17 @@ func TestComparePresets(t *testing.T) {
 		bytes  int64
 	}{
 		// 4 samples × 20 s of a 600 s, 600000-byte file: 80000 bytes;
-		// the fake shrinks them to (60 - CRF) / 50.
-		{a, PresetFast, 30, 48000}, {a, PresetSmall, 32, 44800},
-		{b, PresetFast, 34, 41600}, {b, PresetSmall, 36, 38400},
+		// the fake shrinks them to (60 - CRF) / 50. Both presets aim at
+		// the same VMAF, and the fake's speed doesn't change the score.
+		{a, PresetFast, 34, 41600}, {a, PresetSmall, 34, 41600},
+		{b, PresetFast, 38, 35200}, {b, PresetSmall, 38, 35200},
 	}
 	for i, w := range want {
 		r := res[i]
 		if r.File != w.file || r.Preset != w.preset || r.CRF != w.crf || r.Note != "" || r.Bytes != w.bytes {
 			t.Errorf("%d: %+v", i, r)
 		}
-		if r.VMAF < 94 || r.SampleBytes != 80000 || r.SampleSeconds != 80 || r.FileBytes != 600000 || r.Duration != 600 {
+		if r.VMAF < DefaultEncodeOptions().TargetVMAF || r.SampleBytes != 80000 || r.SampleSeconds != 80 || r.FileBytes != 600000 || r.Duration != 600 {
 			t.Errorf("%d: %+v", i, r)
 		}
 		// All of the fake file is video, so the estimate scales it all.
@@ -104,7 +105,7 @@ func TestComparePresetsReportsProblems(t *testing.T) {
 	base := t.TempDir()
 	a := filepath.Join(base, "dull.mkv")
 	makeVideoFile(t, a, 80, 600000) // never reaches the targets
-	opts, _ := fakeOptions(t, DefaultEncodeOptions())
+	opts, _ := fakeOptions(t, fakeDefaults())
 	res, err := ComparePresets(context.Background(), []string{a}, PresetCompareOptions{FFmpeg: opts.FFmpeg, FFprobe: opts.FFprobe})
 	if err != nil {
 		t.Fatal(err)
@@ -124,7 +125,7 @@ func TestComparePresetsSavesClipsToWatch(t *testing.T) {
 	base := t.TempDir()
 	f := filepath.Join(base, "My Film.mkv")
 	makeVideoFile(t, f, 110, 600000)
-	opts, cmds := fakeOptions(t, DefaultEncodeOptions())
+	opts, cmds := fakeOptions(t, fakeDefaults())
 	clips := filepath.Join(base, "clips")
 	res, err := ComparePresets(context.Background(), []string{f}, PresetCompareOptions{FFmpeg: opts.FFmpeg, FFprobe: opts.FFprobe, ClipsDir: clips})
 	if err != nil {

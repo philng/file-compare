@@ -17,7 +17,7 @@ import (
 // passes) in fewer tries, and never takes many more than bisection.
 func TestSearchFindsHighestPassingCRFQuickly(t *testing.T) {
 	base := t.TempDir()
-	opts, cmds := fakeOptions(t, DefaultEncodeOptions())
+	opts, cmds := fakeOptions(t, fakeDefaults())
 	totalTries, runs := 0, 0
 	for _, slope := range []float64{0.3, 0.5, 1, 2} {
 		t.Setenv(fakeff.EnvVMAFSlope, strconv.FormatFloat(slope, 'g', -1, 64))
@@ -37,7 +37,7 @@ func TestSearchFindsHighestPassingCRFQuickly(t *testing.T) {
 			// well within the 5-point margin, so the mean decides.
 			want := -1
 			for c := 10; c <= 55; c++ {
-				if vbase-slope*float64(c) >= 95-1e-9 {
+				if vbase-slope*float64(c) >= DefaultEncodeOptions().TargetVMAF-1e-9 {
 					want = c
 				}
 			}
@@ -68,7 +68,7 @@ func TestComparePresetsReusesSearchEncodes(t *testing.T) {
 	base := t.TempDir()
 	f := filepath.Join(base, "film.mkv")
 	makeVideoFile(t, f, 110, 600000)
-	opts, cmds := fakeOptions(t, DefaultEncodeOptions())
+	opts, cmds := fakeOptions(t, fakeDefaults())
 	res, err := ComparePresets(context.Background(), []string{f}, PresetCompareOptions{FFmpeg: opts.FFmpeg, FFprobe: opts.FFprobe})
 	if err != nil {
 		t.Fatal(err)
@@ -106,7 +106,7 @@ func TestShortFileClipsNotEncodedAgain(t *testing.T) {
 	base := t.TempDir()
 	f := filepath.Join(base, "short.mkv")
 	makeVideoFile(t, f, 110, 6000)
-	opts, cmds := fakeOptions(t, DefaultEncodeOptions())
+	opts, cmds := fakeOptions(t, fakeDefaults())
 	t.Setenv(fakeff.EnvDuration, "10")
 	clips := filepath.Join(base, "clips")
 	res, err := ComparePresets(context.Background(), []string{f}, PresetCompareOptions{FFmpeg: opts.FFmpeg, FFprobe: opts.FFprobe, ClipsDir: clips})
@@ -145,7 +145,7 @@ func TestSameSceneEncodedOnce(t *testing.T) {
 	base := t.TempDir()
 	f := filepath.Join(base, "mid.mkv")
 	makeVideoFile(t, f, 110, 60000)
-	opts, cmds := fakeOptions(t, DefaultEncodeOptions())
+	opts, cmds := fakeOptions(t, fakeDefaults())
 	t.Setenv(fakeff.EnvDuration, "30") // one 10 s window, sampled whole
 	clips := filepath.Join(base, "clips")
 	res, err := ComparePresets(context.Background(), []string{f}, PresetCompareOptions{FFmpeg: opts.FFmpeg, FFprobe: opts.FFprobe, ClipsDir: clips})
@@ -172,7 +172,7 @@ func TestComparePresetsReportsProgress(t *testing.T) {
 	base := t.TempDir()
 	f := filepath.Join(base, "film.mkv")
 	makeVideoFile(t, f, 110, 600000)
-	opts, _ := fakeOptions(t, DefaultEncodeOptions())
+	opts, _ := fakeOptions(t, fakeDefaults())
 	var events []PresetProgress
 	res, err := ComparePresets(context.Background(), []string{f}, PresetCompareOptions{
 		FFmpeg: opts.FFmpeg, FFprobe: opts.FFprobe, ClipsDir: filepath.Join(base, "clips"),
@@ -215,7 +215,7 @@ func TestEncodeReusesWholeFileSearch(t *testing.T) {
 	base := t.TempDir()
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	makeFile(t, filepath.Join(o, "clip.mkv"), 30000)
-	opts, cmds := fakeOptions(t, DefaultEncodeOptions())
+	opts, cmds := fakeOptions(t, fakeDefaults())
 	t.Setenv(fakeff.EnvDuration, "30")
 	t.Setenv(fakeff.EnvSubCodec, "mov_text")
 	plan, err := BuildEncodePlan(o, n, "", opts)
@@ -266,7 +266,7 @@ func TestEncodeProgressCoversSearchAndEncode(t *testing.T) {
 	base := t.TempDir()
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	makeFile(t, filepath.Join(o, "film.mkv"), 600000)
-	opts, _ := fakeOptions(t, DefaultEncodeOptions())
+	opts, _ := fakeOptions(t, fakeDefaults())
 	t.Setenv(fakeff.EnvDuration, "7200")
 	plan, _ := BuildEncodePlan(o, n, "", opts)
 	var stage, prog []float64

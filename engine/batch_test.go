@@ -53,7 +53,7 @@ func TestBatchReusesGroupCRF(t *testing.T) {
 		makeVideoFile(t, filepath.Join(o, "s1", ep+".mkv"), 110, 100000)
 	}
 	makeVideoFile(t, filepath.Join(o, "s1", "e4.mkv"), 107, 100000)
-	opts, cmds := fakeOptions(t, DefaultEncodeOptions())
+	opts, cmds := fakeOptions(t, fakeDefaults())
 	plan := runFake(t, o, n, opts)
 
 	byName := map[string]*EncodeJob{}
@@ -113,7 +113,7 @@ func TestNarrowedSearch(t *testing.T) {
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	makeVideoFile(t, filepath.Join(o, "a1.mkv"), 110, 100000)
 	makeVideoFile(t, filepath.Join(o, "a2.mkv"), 109, 100000) // passes up to CRF 28
-	opts, _ := fakeOptions(t, DefaultEncodeOptions())
+	opts, _ := fakeOptions(t, fakeDefaults())
 	plan := runFake(t, o, n, opts)
 	if j := plan.Jobs[1]; j.CRFFrom != FromNarrowed || j.CRF != 28 {
 		t.Errorf("a2: %s CRF %d", j.CRFFrom, j.CRF)
@@ -140,7 +140,7 @@ func TestCacheIgnoredWhenSettingsOrFileChange(t *testing.T) {
 	base := t.TempDir()
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000)
-	opts, _ := fakeOptions(t, DefaultEncodeOptions())
+	opts, _ := fakeOptions(t, fakeDefaults())
 	runFake(t, o, n, opts)
 	_ = os.Remove(filepath.Join(n, "a.mkv"))
 
@@ -176,7 +176,7 @@ func TestUnreachableIsCachedToo(t *testing.T) {
 	base := t.TempDir()
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	makeVideoFile(t, filepath.Join(o, "a.mkv"), 80, 100000)
-	opts, cmds := fakeOptions(t, DefaultEncodeOptions())
+	opts, cmds := fakeOptions(t, fakeDefaults())
 	runFake(t, o, n, opts)
 	before := len(cmds())
 	plan := runFake(t, o, n, opts)
