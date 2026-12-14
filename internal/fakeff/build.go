@@ -17,11 +17,7 @@ func Build(dir string) (string, error) {
 	if runtime.GOOS == "windows" {
 		exe += ".exe"
 	}
-	goBin, err := exec.LookPath("go")
-	if err != nil {
-		goBin = filepath.Join(runtime.GOROOT(), "bin", "go")
-	}
-	cmd := exec.Command(goBin, "build", "-o", exe, "github.com/philng/file-compare/internal/fakeff/cmd/fakeff")
+	cmd := exec.Command("go", "build", "-o", exe, "github.com/philng/file-compare/internal/fakeff/cmd/fakeff")
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("building the fake ffmpeg: %v\n%s", err, out)
