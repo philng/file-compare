@@ -206,7 +206,7 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 			return finish(crf, r, FromNarrowed)
 		}
 	}
-	crf, r, err := s.search(ctx, o.MinCRF, o.MaxCRF, o.CRF)
+	crf, r, err := s.search(ctx, o.MinCRF, o.MaxCRF, SearchStartCRF(j.Info))
 	if err != nil {
 		return 0, err
 	}

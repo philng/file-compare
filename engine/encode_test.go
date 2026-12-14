@@ -300,8 +300,8 @@ func TestTargetQualitySearch(t *testing.T) {
 	if len(steps) == 0 || len(steps) > 7 {
 		t.Errorf("search took %d steps", len(steps))
 	}
-	if steps[0].CRF != 30 {
-		t.Errorf("search should start at the configured CRF, started at %d", steps[0].CRF)
+	if steps[0].CRF != 22 {
+		t.Errorf("a 1080p search should start at CRF 22, started at %d", steps[0].CRF)
 	}
 	if p := j.PredictedPercent; p < 59 || p > 61 {
 		t.Errorf("predicted %v%%", p)

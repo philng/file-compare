@@ -335,3 +335,39 @@ func TestPresetResultSummary(t *testing.T) {
 		t.Errorf("note: %q", got)
 	}
 }
+
+func TestSearchStartCRFByResolution(t *testing.T) {
+	for _, c := range []struct{ w, h, want int }{
+		{720, 480, 20}, {1280, 720, 20}, {1920, 1080, 22}, {1920, 800, 22}, {2560, 1440, 22}, {3840, 2160, 27}, {3840, 1600, 27}, {0, 0, 22},
+	} {
+		if got := SearchStartCRF(&MediaInfo{Width: c.w, Height: c.h}); got != c.want {
+			t.Errorf("%dx%d: %d, want %d", c.w, c.h, got, c.want)
+		}
+	}
+	// The search starts there for each size.
+	base := t.TempDir()
+	opts, cmds := fakeOptions(t, DefaultEncodeOptions())
+	for _, w := range []struct{ w, h string }{{"1280", "720"}, {"3840", "2160"}} {
+		t.Setenv(fakeff.EnvWidth, w.w)
+		t.Setenv(fakeff.EnvHeight, w.h)
+		f := filepath.Join(base, w.w+".mkv")
+		makeVideoFile(t, f, 110, 60000)
+		before := len(cmds())
+		if _, err := ComparePresets(context.Background(), []string{f}, PresetCompareOptions{
+			FFmpeg: opts.FFmpeg, FFprobe: opts.FFprobe, Presets: []EncodePreset{PresetFast}}); err != nil {
+			t.Fatal(err)
+		}
+		first := ""
+		for _, c := range cmds()[before:] {
+			if argValue(c, "-c:v") == "libsvtav1" {
+				first = argValue(c, "-crf")
+				break
+			}
+		}
+		want, _ := strconv.Atoi(first)
+		w2, _ := strconv.Atoi(w.w)
+		if want != SearchStartCRF(&MediaInfo{Width: w2}) {
+			t.Errorf("%s wide: first CRF %s", w.w, first)
+		}
+	}
+}
