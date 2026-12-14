@@ -273,6 +273,9 @@ func (m Model) renderEncode(b *strings.Builder) {
 		b.WriteString(titleStyle.Render("Encode originals to AV1") + dimStyle.Render("  writes AV1 copies into the New folder, then you compare as usual") + "\n")
 		b.WriteString(m.foldersLine() + "\n\n")
 		b.WriteString(m.encodeSettingsLine() + "\n")
+		if e := m.folderEstimate(); e != "" {
+			b.WriteString(e + "\n")
+		}
 		b.WriteString(dimStyle.Render(m.enc.preset.Describe()) + "\n\n")
 		if m.renderFFmpeg(b) {
 			return
@@ -430,4 +433,21 @@ func nextPreset(p engine.EncodePreset) engine.EncodePreset {
 		}
 	}
 	return engine.EncodePresets[0]
+}
+
+// folderEstimate is the last preset comparison's estimate for the whole
+// Original folder with the chosen preset, or "" if it wasn't compared.
+func (m Model) folderEstimate() string {
+	if len(m.pre.results) == 0 {
+		return ""
+	}
+	for _, e := range engine.EstimateFolder(m.pre.groups, m.pre.results) {
+		if e.Preset != m.enc.preset || e.Files == 0 {
+			continue
+		}
+		return okStyle.Render(fmt.Sprintf("Estimated for the whole folder: about %s of encoding, %d files %s -> about %s (%.0f%%)",
+			engine.RoundDuration(e.Time), e.Files, engine.HumanSize(e.SourceBytes), engine.HumanSize(e.Bytes),
+			float64(e.Bytes)/float64(max(e.SourceBytes, 1))*100)) + dimStyle.Render("  from compare presets")
+	}
+	return dimStyle.Render("No estimate for " + string(m.enc.preset) + ": compare presets (t) to get one")
 }

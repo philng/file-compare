@@ -74,6 +74,10 @@ func TestComparePresetsScreen(t *testing.T) {
 	if clips, _ := filepath.Glob(filepath.Join(f.n, engine.ClipsFolder, "e3-*.mkv")); len(clips) == 0 {
 		t.Error("no clips saved")
 	}
+	// The whole-folder estimate comes first, above the tested files.
+	if !strings.HasPrefix(r, "Whole folder") || strings.Index(r, "Tested files:") < strings.Index(r, "of encoding") {
+		t.Errorf("whole-folder estimate not first:\n%s", r)
+	}
 	if strings.Contains(r, "small") {
 		t.Errorf("small was taken out:\n%s", r)
 	}
@@ -82,6 +86,19 @@ func TestComparePresetsScreen(t *testing.T) {
 	m, _ = press(t, m, "3")
 	if m.step != stepEncodeSetup || m.enc.preset != engine.PresetStrict || m.enc.plan == nil {
 		t.Fatalf("step %d, preset %s", m.step, m.enc.preset)
+	}
+	// The encode screen shows the comparison's whole-folder estimate for
+	// the chosen preset, and says when the preset wasn't compared.
+	if s := screen(m); !strings.Contains(s, "Estimated for the whole folder: about") || !strings.Contains(s, "of encoding") {
+		t.Errorf("no folder estimate on the encode screen:\n%s", s)
+	}
+	m, _ = press(t, m, "p") // fast, which was compared too
+	if !strings.Contains(screen(m), "Estimated for the whole folder") {
+		t.Errorf("no estimate for fast:\n%s", screen(m))
+	}
+	m, _ = press(t, m, "p") // small, which wasn't
+	if !strings.Contains(screen(m), "No estimate for small") {
+		t.Errorf("small:\n%s", screen(m))
 	}
 	for _, j := range m.enc.plan.Jobs {
 		if strings.Contains(j.Note, engine.ClipsFolder) {

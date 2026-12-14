@@ -242,9 +242,10 @@ func (m Model) handlePresetsKey(key string) (tea.Model, tea.Cmd) {
 func (m Model) presetsReportText() string {
 	var b strings.Builder
 	if len(m.pre.results) > 0 {
-		engine.WritePresetTable(&b, m.pre.results, m.dirs[0])
-		b.WriteString("\n")
+		// The whole folder first: the answer to "how long will it take".
 		engine.WriteFolderEstimate(&b, m.dirs[0], engine.EstimateFolder(m.pre.groups, m.pre.results))
+		b.WriteString("\nTested files:\n")
+		engine.WritePresetTable(&b, m.pre.results, m.dirs[0])
 		fmt.Fprintf(&b, "\nClips to watch (darkest and busiest 10 s of each file, original and each preset):\n%s\n", m.clipsDir())
 	}
 	return b.String()
