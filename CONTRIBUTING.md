@@ -42,6 +42,14 @@ mise run snapshot               # release archives for every platform in dist/ (
 
 Everything is pure Go with `CGO_ENABLED=0`: no C compiler or system libraries are needed. CI installs the same versions from `mise.toml` and runs `mise run check`, with the race detector as a parallel job (see CI below).
 
+### Docs and recordings
+
+The README stays short (install, quick start, features); every key, option and rule lives in [`docs/guide.md`](docs/guide.md). The README's GIFs and screenshots in `docs/images/` are recorded with [vhs](https://github.com/charmbracelet/vhs) from the scripts in `docs/demo/` (`compare.tape`, `encode.tape`), against a fake library of sparse files that `docs/demo/setup.sh` creates in `/tmp/filecompare-demo`. After changing the app's screens, re-record them:
+
+```sh
+mise run demo    # needs ttyd on PATH and Chrome/Chromium; vhs itself runs through Go
+```
+
 ## Releasing
 
 Releases are built by [GoReleaser](https://goreleaser.com) (pinned in `mise.toml`, config in `.goreleaser.yaml`). To publish one, either:
@@ -53,4 +61,4 @@ The `release` workflow first runs the full checks on **Linux and Windows** in pa
 
 ## CI
 
-To save GitHub Actions minutes, pull requests and pushes to `main` run the checks on **Linux only**, plus a snapshot release build. Windows also runs before every release. macOS and Windows both run on demand via **Actions → tests → Run workflow**. Go's module and build caches and the mise tools (Go, golangci-lint, ffmpeg) are cached between runs. The race detector runs on Linux only, as a separate job in parallel with the tests. Pull requests are merged once Linux CI is green.
+To save GitHub Actions minutes, pull requests and pushes to `main` run the checks on **Linux only**, plus a snapshot release build. Windows also runs before every release. macOS and Windows both run on demand via **Actions → tests → Run workflow**. Go's module and build caches and the mise tools (Go, golangci-lint, ffmpeg) are cached between runs. The race detector runs on Linux only, as a separate job in parallel with the tests. Pull requests are merged once Linux CI is green. Changes that only touch docs (`*.md`, `docs/`, `LICENSE`) skip the tests entirely (`paths-ignore` in `tests.yml`); since no status check is required on `main`, such pull requests can be merged straight away.
