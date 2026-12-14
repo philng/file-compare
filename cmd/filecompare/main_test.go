@@ -136,3 +136,17 @@ func TestWarningsPrintedEvenWhenQuiet(t *testing.T) {
 		t.Errorf("output:\n%s", s)
 	}
 }
+
+func TestVersion(t *testing.T) {
+	orig := version
+	defer func() { version = orig }()
+	var buf bytes.Buffer
+	version = "1.2.3"
+	if code := run([]string{"--version"}, &buf, &buf); code != 0 || buf.String() != "filecompare 1.2.3\n" {
+		t.Errorf("exit %d output %q", code, buf.String())
+	}
+	version = ""
+	if currentVersion() == "" {
+		t.Error("empty version")
+	}
+}

@@ -5,6 +5,7 @@
 [tools]
 go = "1.27.5"
 golangci-lint = "2.16.0"
+goreleaser = "2.20.6"
 
 [env]
 CGO_ENABLED = "0"
@@ -42,12 +43,9 @@ run = "golangci-lint fmt ./..."
 description = "Build a binary for this machine into dist/"
 run = "go build -trimpath -ldflags '-s -w' -o dist/ ./cmd/filecompare"
 
-[tasks.dist]
-description = "Cross-compile binaries for every platform into dist/"
-run = '''
-for target in linux/amd64 linux/arm64 windows/amd64 darwin/amd64 darwin/arm64; do
-  os=${target%/*}; arch=${target#*/}; ext=""; [ "$os" = windows ] && ext=.exe
-  GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=${VERSION:-dev}" \
-    -o dist/filecompare-$os-$arch$ext ./cmd/filecompare
-done
-'''
+[tasks.snapshot]
+description = "Build release archives for every platform into dist/ without publishing"
+run = [
+  "goreleaser check",
+  "goreleaser release --snapshot --clean",
+]

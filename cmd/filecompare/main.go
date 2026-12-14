@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -24,7 +25,20 @@ var (
 	startTUI    = func(cfg tui.Config) error { return tui.Run(cfg) }
 )
 
-var version = "dev"
+// version is set by the release build (-X main.version=...).
+var version = ""
+
+// currentVersion is the release version, else the module version from
+// `go install ...@vX`, else "dev".
+func currentVersion() string {
+	if version != "" {
+		return version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return strings.TrimPrefix(info.Main.Version, "v")
+	}
+	return "dev"
+}
 
 type extList []string
 
@@ -77,7 +91,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if *showVersion {
-		fmt.Fprintln(stdout, "filecompare", version)
+		fmt.Fprintln(stdout, "filecompare", currentVersion())
 		return 0
 	}
 	if fs.NArg() == 0 {
