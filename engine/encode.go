@@ -67,8 +67,9 @@ type EncodeOptions struct {
 	// each file is chosen so that samples of it reach this VMAF score.
 	// When 0, every file is encoded at CRF.
 	TargetVMAF float64
-	// CRF is the fixed quality used when TargetVMAF is 0, and the first
-	// guess of the search otherwise. Lower is better quality, bigger file.
+	// CRF is the fixed quality used when TargetVMAF is 0. The search
+	// starts from SearchStartCRF instead. Lower is better quality, bigger
+	// file.
 	CRF int
 	// LowVMAFMargin also requires the worst 5% of frames to score at least
 	// TargetVMAF - LowVMAFMargin, so a bad scene can't hide in the average.
@@ -1100,6 +1101,25 @@ func rangeTrials(lo, hi int) int {
 // whichever of the two conditions in passes is tighter.
 func (s *searcher) slack(r sampleResult) float64 {
 	return min(r.vmaf-s.o.TargetVMAF, r.low-(s.o.TargetVMAF-s.o.LowVMAFMargin))
+}
+
+// SearchStartCRF is the CRF the quality search tries first for a video
+// of this size: about where SVT-AV1 reaches VMAF 94–95 on typical
+// material. Sources under 1080p are scored upscaled to 1080p, which
+// needs a lower CRF; 4K is scored with the 4K model, which allows a
+// higher one. Width is used so that letterboxed films (1920×800) count as
+// 1080p.
+func SearchStartCRF(info *MediaInfo) int {
+	switch {
+	case info == nil || info.Width <= 0:
+		return 22
+	case info.Width <= 1280:
+		return 20
+	case info.Width <= 2560:
+		return 22
+	default:
+		return 27
+	}
 }
 
 // bracketAim is how far past the target (in VMAF points) the search

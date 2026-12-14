@@ -85,6 +85,12 @@ func TestSearchOnCurvedScores(t *testing.T) {
 			if len(tries) > 4 {
 				t.Errorf("real scores: %d tries %v", len(tries), tries)
 			}
+			// Starting where a 1080p search now starts.
+			if crf, tries := simSearch(t, o, SearchStartCRF(&MediaInfo{Width: 1920}), cv.mean, cv.low); crf != want || len(tries) > 3 {
+				t.Errorf("real scores from 22: CRF %d, tries %v", crf, tries)
+			} else {
+				t.Logf("real scores from 22: %v", tries)
+			}
 		}
 		total += len(tries)
 		worst = max(worst, len(tries))

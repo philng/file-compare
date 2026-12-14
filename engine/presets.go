@@ -276,7 +276,7 @@ func comparePresetsOne(ctx context.Context, file string, presets []EncodePreset,
 				}
 				progress(p)
 			}}
-		from := o.CRF
+		from := SearchStartCRF(info)
 		if startCRF >= 0 {
 			from = startCRF
 		}
