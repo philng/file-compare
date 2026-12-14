@@ -10,20 +10,16 @@ import (
 	"github.com/philng/file-compare/internal/fakeff"
 )
 
-// The test binary doubles as a fake ffmpeg/ffprobe (see internal/fakeff).
+// fakeFFmpeg is the fake ffmpeg/ffprobe (see internal/fakeff), built once.
+var fakeFFmpeg string
+
 func TestMain(m *testing.M) {
-	if fakeff.Enabled() {
-		os.Exit(fakeff.Main(os.Args[1:], os.Stdout, os.Stderr))
-	}
-	os.Exit(m.Run())
+	os.Exit(fakeff.MainWithBuild(m.Run, &fakeFFmpeg))
 }
 
 func fakeFF(t *testing.T) (args []string, log func() string) {
 	t.Helper()
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := fakeFFmpeg
 	logPath := filepath.Join(t.TempDir(), "ff.log")
 	t.Setenv(fakeff.EnvEnable, "1")
 	t.Setenv(fakeff.EnvLog, logPath)

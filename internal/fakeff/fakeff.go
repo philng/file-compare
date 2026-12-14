@@ -1,7 +1,6 @@
-// Package fakeff is a stand-in for ffmpeg and ffprobe used by tests. A test
-// binary that calls Main from TestMain can be passed as the ffmpeg and
-// ffprobe path: when FILECOMPARE_FAKE_FF=1 is set it behaves like a tiny,
-// instant, deterministic ffmpeg instead of running the tests.
+// Package fakeff is a stand-in for ffmpeg and ffprobe used by tests: a tiny,
+// instant, deterministic ffmpeg. Tests build it with Build (cmd/fakeff) and
+// pass its path as both the ffmpeg and the ffprobe program.
 //
 // It understands only the command lines the engine builds:
 //
