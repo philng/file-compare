@@ -103,12 +103,22 @@ filecompare ~/Videos/original ~/Videos/av1 ~/Videos/keep             # then comp
 
 **Quality is picked per file (target-quality search).** A few 20-second samples from across the file are encoded and scored against the original with [VMAF](https://github.com/Netflix/vmaf), a 0–100 measure of how close it looks. The tool finds the highest CRF (smallest file) that still reaches the target score, then encodes the whole file at that CRF. Grainy films get more bits, clean animation fewer. If AV1 would still be over 85% of the original's size, the file is skipped as not worth hours of encoding. To turn the search off, give a fixed CRF: `--crf 30` (or `--target-vmaf 0`).
 
+**Similar files are searched once.** Episodes of a season, or files from the same source, usually need the same CRF. Files with the same codec, resolution, frame rate, HDR and a similar bitrate form a group (or put an empty `.filecompare-batch` file in a folder to make everything under it one group). The first file gets the full search. Each later one encodes a single sample at the group's CRF, and if the score lands within 1 point above the target it's used straight away. If not, for example on a grainier episode, it searches around the group's CRF instead. Every result is saved in `New/.filecompare-cache.json`, so a rerun doesn't search again unless the file or the settings changed. `--batch=false` searches every file in full.
+
 **Two presets:**
 
 | `--preset` | Speed | VMAF target | Film grain | Use it for |
 | --- | --- | --- | --- | --- |
 | `quality` (default) | 6 | 95 | 8 | faster runs with an extra quality margin |
 | `compact` | 4 (about 2× slower) | 94 | auto: 10–15 on grainy sources, off otherwise | smaller files, e.g. overnight batches |
+
+Not sure which to use? Try both on two or three files that represent your library, such as a grainy film, a clean show and some animation:
+
+```sh
+filecompare compare-presets ~/Videos/original/film.mkv ~/Videos/original/show-s01e01.mkv
+```
+
+It encodes a 60-second clip from the middle of each file with both presets and prints the CRF chosen, VMAF, size and encode time, with compact's size and time relative to quality. It takes a few minutes per file and writes nothing next to your videos (`--seconds N` changes the clip length).
 
 Any option overrides the preset, e.g. `--preset compact --speed 5`. Audio, subtitles, chapters and HDR colour information are kept, and keyframes are placed every 10 seconds.
 
@@ -121,6 +131,7 @@ Any option overrides the preset, e.g. `--preset compact --speed 5`. Audio, subti
 | `--film-grain N\|auto` | film-grain synthesis level 0–50, or auto |
 | `--min-crf`, `--max-crf` | range the search may choose from (10–55) |
 | `--samples N`, `--sample-seconds S` | how much is test-encoded per file (4 × 20 s) |
+| `--batch=false` | search every file in full instead of reusing a group's CRF |
 | `--max-size P` | skip files predicted to stay over P% of the original (85, 0 = never) |
 | `--ffmpeg`, `--ffprobe` | which programs to run |
 | `-n`, `--dry-run`, `-q`, `--ext`, `--all-files` | as for comparing |

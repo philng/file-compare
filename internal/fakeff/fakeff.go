@@ -11,7 +11,8 @@
 //   - ffmpeg ... -c:v libsvtav1 -crf N ... OUT: writes a fake AV1 file whose
 //     size shrinks as the CRF rises, and reports progress on -progress.
 //   - ffmpeg -i ENCODED -i REF -lavfi ...libvmaf... : prints a VMAF score of
-//     VMAF_BASE - VMAF_SLOPE × CRF of the encoded file.
+//     BASE - FAKEFF_VMAF_SLOPE × CRF of the encoded file, where BASE is
+//     FAKEFF_VMAF_BASE, or N if the source file starts with "VMAFBASE=N;".
 //
 // Behaviour is tuned with environment variables (see the Env constants).
 package fakeff
@@ -83,8 +84,8 @@ func Main(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
-		crf := crfOf(b)
-		fmt.Fprintf(stderr, "[Parsed_libvmaf_4 @ 0x1] VMAF score: %.6f\n", envFloat(EnvVMAFBase, 110)-envFloat(EnvVMAFSlope, 0.5)*float64(crf))
+		crf, base := crfOf(b)
+		fmt.Fprintf(stderr, "[Parsed_libvmaf_4 @ 0x1] VMAF score: %.6f\n", base-envFloat(EnvVMAFSlope, 0.5)*float64(crf))
 		return 0
 	}
 	if value(args, "-c:v") == "copy" {
@@ -120,7 +121,8 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		frac := float64(60-crf) / 50
 		frac = min(max(frac, 0.02), 1.5)
 		size := int(float64(info.Size()) * frac)
-		header := fmt.Sprintf("FAKEAV1 crf=%d\n", crf)
+		src, _ := os.ReadFile(inputs[0])
+		header := fmt.Sprintf("FAKEAV1 crf=%d base=%g\n", crf, baseOf(src))
 		size = max(size, len(header))
 		if has(args, "-progress") {
 			dur := envFloat(EnvDuration, 600)
@@ -162,12 +164,21 @@ func probe(stdout io.Writer) int {
 	return 0
 }
 
-func crfOf(b []byte) int {
-	var crf int
-	if _, err := fmt.Sscanf(string(b), "FAKEAV1 crf=%d", &crf); err != nil {
-		return 0
+func crfOf(b []byte) (crf int, base float64) {
+	if _, err := fmt.Sscanf(string(b), "FAKEAV1 crf=%d base=%g", &crf, &base); err != nil {
+		return 0, 0
 	}
-	return crf
+	return crf, base
+}
+
+// baseOf is the VMAF at CRF 0 for a source: VMAFBASE=N at the start of the
+// file sets it per file, otherwise FAKEFF_VMAF_BASE.
+func baseOf(src []byte) float64 {
+	var base float64
+	if _, err := fmt.Sscanf(string(src), "VMAFBASE=%g;", &base); err == nil {
+		return base
+	}
+	return envFloat(EnvVMAFBase, 110)
 }
 
 func write(path string, b []byte, stderr io.Writer) int {

@@ -345,7 +345,8 @@ func TestTargetUnreachableOrNotWorthIt(t *testing.T) {
 	}
 
 	// Reachable only at a low CRF, where the file would barely shrink.
-	t.Setenv(fakeff.EnvVMAFBase, "100") // VMAF 95 at CRF 10: size 100%
+	_ = os.Remove(filepath.Join(n, CacheFile)) // the cache would remember the first answer
+	t.Setenv(fakeff.EnvVMAFBase, "100")        // VMAF 95 at CRF 10: size 100%
 	plan, _ = BuildEncodePlan(o, n, "", opts)
 	if err := RunEncode(context.Background(), plan, EncodeRunOptions{}); err != nil {
 		t.Fatal(err)

@@ -87,6 +87,10 @@ type EncodeOptions struct {
 	// will be more than this percentage of the original's video size, as
 	// the saving would not be worth hours of encoding. 0 disables the check.
 	MaxEncodedPercent float64
+	// Batch reuses the CRF found for similar files (see GroupKey): later
+	// files of a group only check one sample, and search near the group's
+	// CRF if the score drifts.
+	Batch bool
 	// Extensions and AllFiles choose which files in Original are encoded,
 	// as in Options.
 	Extensions []string
@@ -105,7 +109,7 @@ func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 		FFmpeg: "ffmpeg", FFprobe: "ffprobe",
 		Preset: 6, TargetVMAF: 95, CRF: 30, MinCRF: 10, MaxCRF: 55,
 		FilmGrain: 8, KeyframeSeconds: 10,
-		Samples: 4, SampleSeconds: 20, MaxEncodedPercent: 85,
+		Samples: 4, SampleSeconds: 20, MaxEncodedPercent: 85, Batch: true,
 	}
 	switch p {
 	case PresetQuality, "":
@@ -177,6 +181,9 @@ type EncodeJob struct {
 	// Chosen settings, filled in as the job runs.
 	CRF       int
 	FilmGrain int
+	// CRFFrom says how the CRF was chosen: FromFixed, FromSearch,
+	// FromBatch, FromNarrowed or FromCache.
+	CRFFrom string
 	// GrainPSNR is the grain measurement when film grain is auto (dB;
 	// lower means grainier).
 	GrainPSNR float64
@@ -394,6 +401,7 @@ func RunEncode(ctx context.Context, plan *EncodePlan, opts EncodeRunOptions) err
 	if err := CheckTools(ctx, plan.Options); err != nil {
 		return err
 	}
+	batch := loadBatchState(plan)
 	for i, j := range todo {
 		ev := EncodeEvent{Index: i + 1, Total: len(todo), Job: j}
 		if ctx.Err() != nil {
@@ -402,7 +410,7 @@ func RunEncode(ctx context.Context, plan *EncodePlan, opts EncodeRunOptions) err
 		}
 		ev.Kind = EncodeJobStarted
 		emit(ev)
-		err := encodeOne(ctx, plan.Options, j, func(e EncodeEvent) {
+		err := encodeOne(ctx, plan, batch, j, func(e EncodeEvent) {
 			e.Index, e.Total, e.Job = ev.Index, ev.Total, j
 			emit(e)
 		})
@@ -432,7 +440,8 @@ func cancelRest(jobs []*EncodeJob) {
 	}
 }
 
-func encodeOne(ctx context.Context, o EncodeOptions, j *EncodeJob, emit func(EncodeEvent)) error {
+func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *EncodeJob, emit func(EncodeEvent)) error {
+	o := plan.Options
 	info, err := Probe(ctx, o.FFprobe, j.Source.Path)
 	if err != nil {
 		return err
@@ -443,9 +452,25 @@ func encodeOne(ctx context.Context, o EncodeOptions, j *EncodeJob, emit func(Enc
 		j.Note = "Already AV1; not re-encoded"
 		return nil
 	}
-	j.CRF, j.FilmGrain = o.CRF, o.FilmGrain
+	j.CRF, j.FilmGrain, j.CRFFrom = o.CRF, o.FilmGrain, FromFixed
 
-	if o.needsSamples() {
+	if o.TargetVMAF > 0 {
+		crf, err := chooseQuality(ctx, o, plan, batch, j, emit)
+		if err != nil {
+			return err
+		}
+		if crf < 0 {
+			j.Status = EncodeSkipped
+			j.Note = fmt.Sprintf("VMAF %g not reached even at CRF %d (got %.1f); not encoded", o.TargetVMAF, o.MinCRF, j.VMAF)
+			return nil
+		}
+		j.CRF = crf
+		if o.MaxEncodedPercent > 0 && j.PredictedPercent > o.MaxEncodedPercent {
+			j.Status = EncodeSkipped
+			j.Note = fmt.Sprintf("AV1 would be about %.0f%% of the original's video size (over the %g%% limit); not worth encoding", j.PredictedPercent, o.MaxEncodedPercent)
+			return nil
+		}
+	} else if o.FilmGrain == FilmGrainAuto {
 		work, err := os.MkdirTemp("", "filecompare-encode-")
 		if err != nil {
 			return err
@@ -455,32 +480,12 @@ func encodeOne(ctx context.Context, o EncodeOptions, j *EncodeJob, emit func(Enc
 		if err != nil {
 			return err
 		}
-		if o.FilmGrain == FilmGrainAuto {
-			psnr, err := grainPSNR(ctx, o.FFmpeg, samples)
-			if err != nil {
-				return err
-			}
-			j.GrainPSNR, j.FilmGrain = psnr, grainLevel(psnr)
-			emit(EncodeEvent{Kind: EncodeGrain})
+		psnr, err := grainPSNR(ctx, o.FFmpeg, samples)
+		if err != nil {
+			return err
 		}
-		if o.TargetVMAF > 0 {
-			s := &searcher{o: o, info: info, samples: samples, work: work, grain: j.FilmGrain, emit: emit, tried: map[int]sampleResult{}}
-			crf, res, err := s.search(ctx)
-			if err != nil {
-				return err
-			}
-			if crf < 0 {
-				j.Status = EncodeSkipped
-				j.Note = fmt.Sprintf("VMAF %g not reached even at CRF %d (got %.1f); not encoded", o.TargetVMAF, o.MinCRF, res.vmaf)
-				return nil
-			}
-			j.CRF, j.VMAF, j.PredictedPercent = crf, res.vmaf, res.percent
-			if o.MaxEncodedPercent > 0 && res.percent > o.MaxEncodedPercent {
-				j.Status = EncodeSkipped
-				j.Note = fmt.Sprintf("AV1 would be about %.0f%% of the original's video size (over the %g%% limit); not worth encoding", res.percent, o.MaxEncodedPercent)
-				return nil
-			}
-		}
+		j.GrainPSNR, j.FilmGrain = psnr, grainLevel(psnr)
+		emit(EncodeEvent{Kind: EncodeGrain})
 	}
 
 	if _, err := os.Lstat(j.Dest); err == nil {
@@ -662,13 +667,13 @@ type searcher struct {
 	tried   map[int]sampleResult
 }
 
-// search finds the highest CRF (smallest file) whose samples still reach
-// the target VMAF, by bisection starting from the configured CRF. It
-// returns -1 when even MinCRF falls short, with that result.
-func (s *searcher) search(ctx context.Context) (int, sampleResult, error) {
-	lo, hi := s.o.MinCRF, s.o.MaxCRF
+// search finds the highest CRF in lo..hi (smallest file) whose samples
+// still reach the target VMAF, by bisection starting from start. It returns
+// -1 when even lo falls short, with that result.
+func (s *searcher) search(ctx context.Context, lo, hi, start int) (int, sampleResult, error) {
+	low := lo
 	best := -1
-	mid := min(max(s.o.CRF, lo), hi)
+	mid := min(max(start, lo), hi)
 	for lo <= hi {
 		r, err := s.try(ctx, mid)
 		if err != nil {
@@ -682,7 +687,7 @@ func (s *searcher) search(ctx context.Context) (int, sampleResult, error) {
 		mid = (lo + hi) / 2
 	}
 	if best < 0 {
-		return -1, s.tried[s.o.MinCRF], nil
+		return -1, s.tried[low], nil
 	}
 	return best, s.tried[best], nil
 }
