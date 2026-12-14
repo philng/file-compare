@@ -40,7 +40,8 @@ func TestWorstFramesMustPassToo(t *testing.T) {
 	if j := plan.Jobs[0]; j.Status != EncodeDone || j.CRF != 24 {
 		t.Errorf("%s CRF %d %s", j.Status, j.CRF, j.Note)
 	}
-	if s := steps[0]; s.CRF != 30 || s.VMAF != 95 || s.LowVMAF != 87 {
+	// The search starts at 22 for 1080p: mean 99, worst frames 91.
+	if s := steps[0]; s.CRF != 22 || s.VMAF != 99 || s.LowVMAF != 91 {
 		t.Errorf("first step %+v", s)
 	}
 
