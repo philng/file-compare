@@ -104,7 +104,7 @@ func TestEncodeRatioRaisesSpeed(t *testing.T) {
 }
 
 func TestTooLeanToEncode(t *testing.T) {
-	o := DefaultEncodeOptions() // 100 MB, 0.05 bits per pixel for H.264
+	o := DefaultEncodeOptions() // 50 MB, 0.05 bits per pixel for H.264
 	hd := func(codec string) *MediaInfo {
 		return &MediaInfo{Codec: codec, Width: 1920, Height: 1080, FrameRate: 24, Duration: 3600}
 	}
@@ -115,7 +115,8 @@ func TestTooLeanToEncode(t *testing.T) {
 		codec string
 		want  string
 	}{
-		{50 << 20, "h264", "only 50.00 MB"},
+		{40 << 20, "h264", "only 40.00 MB (smaller than 50.00 MB)"},
+		{60 << 20, "h264", "already lean"}, // past the size cut-off, but lean
 		{gb, "h264", "already lean, h264 at 0.048"},
 		{2 * gb, "h264", ""},
 		{gb, "hevc", ""}, // 0.048 is fine for HEVC: lean below 0.03

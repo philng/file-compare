@@ -178,7 +178,7 @@ func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 		FFmpeg: "ffmpeg", FFprobe: "ffprobe",
 		Preset: 6, TargetVMAF: 93, LowVMAFMargin: 5, CRF: 30, MinCRF: 10, MaxCRF: 55,
 		MaxVMAFDrop: 2, KneePercent: 10, CloseEnoughVMAF: 0.5, MaxEncodeRatio: 4,
-		MinSizeBytes: 100 << 20, LeanBitsPerPixel: 0.05,
+		MinSizeBytes: 50 << 20, LeanBitsPerPixel: 0.05,
 		FilmGrain: 8, KeyframeSeconds: 10,
 		Samples: 4, SampleSeconds: 20, ThresholdPercent: DefaultThresholdPercent, Batch: true,
 	}
