@@ -18,7 +18,7 @@ func encodeReportPlan(t *testing.T) *EncodePlan {
 	base := t.TempDir()
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	makeVideoFile(t, filepath.Join(o, "good.mkv"), 110, 100000)
-	makeVideoFile(t, filepath.Join(o, "close <call>.mkv"), 103, 100000)
+	makeVideoFile(t, filepath.Join(o, "close & call.mkv"), 103, 100000)
 	makeFile(t, filepath.Join(o, "done.mkv"), 1000)
 	makeFile(t, filepath.Join(n, "done.mkv"), 500)
 	opts, _ := fakeOptions(t, DefaultEncodeOptions())
@@ -70,7 +70,7 @@ func TestEncodeReports(t *testing.T) {
 		good["batch_group"] == "" || good["encode_seconds"] == "" || !strings.HasSuffix(good["output_path"], "good.mkv") {
 		t.Errorf("encoded row: %v", good)
 	}
-	closeCall := byName["close <call>.mkv"]
+	closeCall := byName["close & call.mkv"]
 	if closeCall["status"] != "not_worth_encoding" || closeCall["av1_bytes"] != "" || closeCall["predicted_av1_bytes"] == "" ||
 		closeCall["extra_samples"] != "3" || !strings.Contains(closeCall["note"], "15% threshold") {
 		t.Errorf("not-worth row: %v", closeCall)
@@ -87,13 +87,13 @@ func TestEncodeReports(t *testing.T) {
 		"<div class='v'>1</div><div class='l'>Encoded</div>",
 		"<div class='v'>1</div><div class='l'>Not worth encoding</div>",
 		"<h2>Not worth encoding (1)</h2>", "<h2>Encoded (1)</h2>", "<h2>Already done by an earlier run (1)</h2>",
-		"close &lt;call&gt;.mkv", "predicted", "30 <span class='dim'>(search)</span>", "40.0%", "No errors.",
+		"close &amp; call.mkv", "predicted", "30 <span class='dim'>(search)</span>", "40.0%", "No errors.",
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("HTML missing %q", want)
 		}
 	}
-	if strings.Contains(page, "close <call>") {
+	if strings.Contains(page, "close & call") {
 		t.Error("file name not escaped")
 	}
 }
