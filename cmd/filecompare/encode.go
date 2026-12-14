@@ -192,16 +192,30 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 			return
 		}
 		prefix := fmt.Sprintf("[%d/%d]", e.Index, e.Total)
+		eta := ""
+		if left, ok := engine.Remaining(time.Since(started), (float64(e.Index-1)+e.Done)/float64(max(e.Total, 1))); ok {
+			eta = "  " + engine.LeftText(left)
+		}
 		switch e.Kind {
 		case engine.EncodeJobStarted:
 			fmt.Fprintf(stdout, "%s %s (%s)\n", prefix, e.Job.Name(), engine.HumanSize(e.Job.Source.Size))
+		case engine.EncodeStage:
+			if live {
+				fmt.Fprintf(stdout, "\r\033[K        trying CRF %d: %s %3.0f%%%s", e.CRF, e.Stage, e.Percent, eta)
+			}
 		case engine.EncodeSearchStep:
+			if live {
+				fmt.Fprint(stdout, "\r\033[K")
+			}
 			fmt.Fprintf(stdout, "        CRF %d: VMAF %.2f (worst 5%%: %.2f), about %.0f%% of original size\n", e.CRF, e.VMAF, e.LowVMAF, e.Percent)
 		case engine.EncodeRecheck:
+			if live {
+				fmt.Fprint(stdout, "\r\033[K")
+			}
 			fmt.Fprintf(stdout, "        close to the threshold: re-checking CRF %d with %.0f more samples\n", e.CRF, e.Percent)
 		case engine.EncodeProgress:
 			if live {
-				fmt.Fprintf(stdout, "\r        encoding at CRF %d: %5.1f%%  %s   ", e.CRF, e.Percent, e.Speed)
+				fmt.Fprintf(stdout, "\r\033[K        encoding at CRF %d: %5.1f%%  %s%s", e.CRF, e.Percent, e.Speed, eta)
 			}
 		case engine.EncodeJobFinished:
 			if live {

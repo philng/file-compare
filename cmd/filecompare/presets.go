@@ -8,7 +8,9 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/philng/file-compare/engine"
 	"github.com/philng/file-compare/internal/fftools"
@@ -111,13 +113,44 @@ func runComparePresets(args []string, stdout, stderr io.Writer) int {
 			}
 		}
 	}
+	live := interactive()
+	started, fileIndex, lastFile := time.Now(), -1, ""
 	fmt.Fprintf(stdout, "Running each preset on samples of %d file(s). This takes a few minutes per file.\n", len(files))
 	results, err := engine.ComparePresets(ctx, files, engine.PresetCompareOptions{
 		FFmpeg: tools.FFmpeg, FFprobe: tools.FFprobe, ClipsDir: *clipsDir, OriginalRoot: original,
 		OnResult: func(r engine.PresetResult) {
+			if live {
+				fmt.Fprint(stdout, "\r\033[K")
+			}
 			fmt.Fprintf(stdout, "  done: %s, %s\n", r.File, r.Preset)
 		},
+		OnProgress: func(p engine.PresetProgress) {
+			if p.File != lastFile {
+				lastFile = p.File
+				fileIndex++
+			}
+			switch {
+			case p.Tried:
+				if live {
+					fmt.Fprint(stdout, "\r\033[K")
+				}
+				fmt.Fprintf(stdout, "    %s, CRF %d: VMAF %.2f (worst 5%%: %.2f), about %.0f%% of the original's video\n", p.Preset, p.CRF, p.VMAF, p.LowVMAF, p.SizePercent)
+			case live:
+				who := filepath.Base(p.File)
+				if p.Preset != "" {
+					who += ", " + string(p.Preset)
+				}
+				eta := ""
+				if left, ok := engine.Remaining(time.Since(started), (float64(fileIndex)+p.Done)/float64(len(files))); ok {
+					eta = ", " + engine.LeftText(left)
+				}
+				fmt.Fprintf(stdout, "\r\033[K    %s: %s %3.0f%%  (%.0f%% done%s)", who, p.Stage, p.Percent, (float64(fileIndex)+p.Done)/float64(len(files))*100, eta)
+			}
+		},
 	})
+	if live {
+		fmt.Fprint(stdout, "\r\033[K")
+	}
 	if len(results) > 0 {
 		fmt.Fprintln(stdout)
 		engine.WritePresetTable(stdout, results, original)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -26,6 +27,7 @@ type presetsMsg struct {
 	warnings      []engine.Warning
 	started       string // a file whose test began
 	result        *engine.PresetResult
+	progress      *engine.PresetProgress
 	done          bool
 	err           error
 }
@@ -43,6 +45,12 @@ type presetsState struct {
 	tested, all   int
 	results       []engine.PresetResult
 	runErr        error
+	// The current file: the CRFs tried, what is running and how much of
+	// the file is done (0 to 1).
+	started  time.Time
+	tried    []engine.PresetProgress
+	stage    engine.PresetProgress
+	fileDone float64
 }
 
 func (m Model) clipsDir() string { return filepath.Join(m.dirs[1], engine.ClipsFolder) }
@@ -72,12 +80,28 @@ func (m *Model) startPresets() tea.Cmd {
 	files := engine.PickedFiles(m.pre.groups)
 	m.pre.cancel, m.pre.results, m.pre.runErr, m.pre.current = cancel, nil, nil, ""
 	m.pre.tested, m.pre.all = 0, len(files)
+	m.pre.started = m.now()
 	m.step = stepPresetsRunning
 	ch := make(chan tea.Msg, 64)
 	m.pre.events = ch
 	po := engine.PresetCompareOptions{FFmpeg: m.enc.opts.FFmpeg, FFprobe: m.enc.opts.FFprobe, ClipsDir: m.clipsDir(), OriginalRoot: m.dirs[0]}
 	go func() {
 		var err error
+		var lastSent time.Time
+		po.OnProgress = func(p engine.PresetProgress) {
+			if p.Tried {
+				ch <- presetsMsg{progress: &p}
+				return
+			}
+			if time.Since(lastSent) < 200*time.Millisecond {
+				return
+			}
+			select {
+			case ch <- presetsMsg{progress: &p}:
+				lastSent = time.Now()
+			default: // drop progress if the screen is behind
+			}
+		}
 		for _, f := range files {
 			if ctx.Err() != nil {
 				err = ctx.Err()
@@ -104,6 +128,16 @@ func (m Model) updatePresets(msg presetsMsg) (Model, tea.Cmd) {
 	case msg.started != "":
 		m.pre.current = msg.started
 		m.pre.tested++
+		m.pre.tried, m.pre.stage, m.pre.fileDone = nil, engine.PresetProgress{}, 0
+	case msg.progress != nil:
+		p := *msg.progress
+		if p.Tried {
+			m.pre.tried = append(m.pre.tried, p)
+			m.pre.stage = engine.PresetProgress{}
+		} else {
+			m.pre.stage = p
+		}
+		m.pre.fileDone = max(m.pre.fileDone, p.Done)
 	case msg.result != nil:
 		m.pre.results = append(m.pre.results, *msg.result)
 	case msg.done:
@@ -272,9 +306,26 @@ func (m Model) renderPresets(b *strings.Builder) {
 			if r.Note != "" {
 				line = fmt.Sprintf("%s · %s: %s", filepath.Base(r.File), r.Preset, r.Note)
 			}
-			b.WriteString(dimStyle.Render(line) + "\n")
+			b.WriteString(okStyle.Render("✓ ") + dimStyle.Render(line) + "\n")
 		}
-		b.WriteString("\n" + m.bar.ViewAs(float64(max(0, m.pre.tested-1))/float64(max(1, m.pre.all))) + "\n\n")
+		for _, t := range m.pre.tried {
+			b.WriteString(dimStyle.Render(fmt.Sprintf("  %s: tried CRF %d: VMAF %.2f, about %.0f%% of original", t.Preset, t.CRF, t.VMAF, t.SizePercent)) + "\n")
+		}
+		if st := m.pre.stage; st.Stage != "" {
+			what := st.Stage
+			if st.Preset != "" {
+				what = string(st.Preset) + " · " + what
+			}
+			fmt.Fprintf(b, "\n%s\n", what)
+			b.WriteString(m.fileBar.ViewAs(st.Percent/100) + "\n")
+		}
+		done := float64(max(0, m.pre.tested-1))
+		if m.pre.current != "" {
+			done += m.pre.fileDone
+		}
+		frac := done / float64(max(1, m.pre.all))
+		b.WriteString("\nOverall " + dimStyle.Render(fmt.Sprintf("%d files", m.pre.all)+etaText(m.now().Sub(m.pre.started), frac)) + "\n")
+		b.WriteString(m.bar.ViewAs(frac) + "\n\n")
 		b.WriteString(help("esc", "stop"))
 
 	case stepPresetsDone:

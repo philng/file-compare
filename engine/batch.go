@@ -141,8 +141,10 @@ func GroupKey(originalRoot string, src *FileEntry, info *MediaInfo) string {
 
 // chooseQuality sets j.CRF (and film grain, VMAF, prediction) for target
 // mode, using the cache and the batch when it can. It returns -1 as the CRF
-// when the target can't be reached.
-func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *batchState, j *EncodeJob, emit func(EncodeEvent)) (int, error) {
+// when the target can't be reached. Work is a folder for the samples; when
+// a file is short enough to be sampled whole, the encode at the chosen CRF
+// is left there as j.reuse for the full encode.
+func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *batchState, j *EncodeJob, work string, emit func(EncodeEvent)) (int, error) {
 	fp := o.fingerprint()
 	group := GroupKey(plan.OriginalRoot, j.Source, j.Info)
 	j.Group = group
@@ -155,13 +157,10 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 		return e.CRF, nil
 	}
 
-	work, err := os.MkdirTemp("", "filecompare-encode-")
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = os.RemoveAll(work) }()
-
 	finish := func(crf int, r sampleResult, from string) (int, error) {
+		if len(r.encodes) == 1 {
+			j.reuse = r.encodes[0]
+		}
 		j.VMAF, j.LowVMAF, j.PredictedPercent, j.CRFFrom = r.vmaf, r.low, r.percent, from
 		j.sizes = r.sizes
 		if err := b.store(j, fp, group, crf); err != nil {
@@ -178,7 +177,8 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 		if err != nil {
 			return 0, err
 		}
-		check := &searcher{o: o, info: j.Info, samples: samples, work: work, grain: j.FilmGrain, emit: emit, tried: map[int]sampleResult{}}
+		check := &searcher{o: o, info: j.Info, samples: samples, work: work, grain: j.FilmGrain, emit: emit, tried: map[int]sampleResult{},
+			keep: wholeFileSample(one, j.Info)}
 		r, err := check.try(ctx, gcrf)
 		if err != nil {
 			return 0, err
@@ -192,7 +192,8 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 	if err != nil {
 		return 0, err
 	}
-	s := &searcher{o: o, info: j.Info, samples: samples, work: work, grain: j.FilmGrain, emit: emit, tried: map[int]sampleResult{}}
+	s := &searcher{o: o, info: j.Info, samples: samples, work: work, grain: j.FilmGrain, emit: emit, tried: map[int]sampleResult{},
+		keep: wholeFileSample(o, j.Info)}
 	if o.Batch && known {
 		lo, hi := max(o.MinCRF, gcrf-narrowRange), min(o.MaxCRF, gcrf+narrowRange)
 		crf, r, err := s.search(ctx, lo, hi, gcrf)

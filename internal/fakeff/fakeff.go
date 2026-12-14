@@ -173,7 +173,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		return write(out, b, stderr)
 	}
 	if value(args, "-c:v") == "libsvtav1" {
-		if has(args, "-progress") && os.Getenv(EnvFail) == "1" {
+		if has(args, "-map_chapters") && os.Getenv(EnvFail) == "1" { // full encodes only
 			fmt.Fprintln(stderr, "Error: fake encoder failure")
 			return 1
 		}

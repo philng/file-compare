@@ -52,7 +52,7 @@ func argValue(args []string, flag string) string {
 func fullEncodes(cmds [][]string) [][]string {
 	var out [][]string
 	for _, c := range cmds {
-		if argValue(c, "-progress") != "" {
+		if argValue(c, "-c:v") == "libsvtav1" && argValue(c, "-map_chapters") != "" {
 			out = append(out, c)
 		}
 	}
