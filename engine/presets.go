@@ -31,6 +31,9 @@ type PresetResult struct {
 	Duration         float64 // of the whole source, seconds
 	SearchTime       time.Duration
 	SampleEncodeTime time.Duration // one encode of the samples at the chosen CRF
+	// WholeFile says the file was short enough to be sampled whole: the
+	// search then encodes all of its video, and encode reuses that.
+	WholeFile bool
 	// Note explains a missing result, e.g. a target that can't be reached.
 	Note string
 	// Clips are the files saved for watching (PresetCompareOptions.ClipsDir).
@@ -64,6 +67,9 @@ func (r PresetResult) EstimatedTime() time.Duration {
 	if r.SampleSeconds <= 0 || r.Duration <= 0 {
 		return 0
 	}
+	if r.WholeFile {
+		return r.SearchTime
+	}
 	return r.SearchTime + time.Duration(float64(r.SampleEncodeTime)*r.Duration/r.SampleSeconds)
 }
 
@@ -74,6 +80,8 @@ type PresetCompareOptions struct {
 	Presets []EncodePreset
 	// OnResult, if set, is called as each preset finishes on a file.
 	OnResult func(PresetResult)
+	// OnProgress, if set, reports each step as it runs.
+	OnProgress func(PresetProgress)
 	// ClipsDir, if set, receives short clips to watch for each file: its
 	// darkest and its busiest 10-second scene, as the original and as each
 	// preset encodes it. Dark scenes show banding, busy ones grain and
@@ -84,6 +92,50 @@ type PresetCompareOptions struct {
 	// encode.
 	OriginalRoot string
 }
+
+// PresetProgress reports what ComparePresets is doing on a file.
+type PresetProgress struct {
+	File   string
+	Preset EncodePreset // "" while preparing the file
+	// Stage says what is running, e.g. "CRF 33: encoding sample 2 of 4",
+	// and Percent how far that one step is (0 to 100).
+	Stage   string
+	Percent float64
+	// Tried is set when a CRF has been scored: CRF, VMAF, LowVMAF and
+	// SizePercent (the samples' AV1 size as % of the original's video).
+	Tried                      bool
+	CRF                        int
+	VMAF, LowVMAF, SizePercent float64
+	// Done estimates how much of the file is done, 0 to 1.
+	Done float64
+}
+
+// Remaining estimates the time left of work that is done (0 to 1) after
+// elapsed, assuming the rest goes at the same pace. ok is false until
+// there is enough to go on.
+func Remaining(elapsed time.Duration, done float64) (left time.Duration, ok bool) {
+	if done < 0.02 || done > 1 || elapsed < 5*time.Second {
+		return 0, false
+	}
+	return time.Duration(float64(elapsed) * (1 - done) / done), true
+}
+
+// LeftText describes a Remaining estimate, e.g. "about 12 min left".
+func LeftText(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return "under a minute left"
+	case d < time.Hour:
+		return fmt.Sprintf("about %d min left", int(d.Round(time.Minute)/time.Minute))
+	default:
+		h := int(d / time.Hour)
+		return fmt.Sprintf("about %dh %02dm left", h, int((d-time.Duration(h)*time.Hour).Round(time.Minute)/time.Minute))
+	}
+}
+
+// searchShare is the part of a preset's work on a file that is the
+// quality search; the clips to watch are the rest.
+const searchShare = 0.95
 
 // viewSeconds is the length of the clips saved for watching.
 const viewSeconds = 10.0
@@ -150,6 +202,9 @@ func comparePresetsOne(ctx context.Context, file string, presets []EncodePreset,
 	}
 	var scenes []scene
 	if po.ClipsDir != "" {
+		if po.OnProgress != nil {
+			po.OnProgress(PresetProgress{File: file, Stage: "finding the darkest and the busiest scenes"})
+		}
 		if scenes, err = pickScenes(ctx, po.FFmpeg, file, info, work); err != nil {
 			return nil, err
 		}
@@ -164,6 +219,7 @@ func comparePresetsOne(ctx context.Context, file string, presets []EncodePreset,
 		}
 	}
 	var out []PresetResult
+	startCRF := -1 // the previous preset's CRF: the next search starts there
 	for i, o := range all {
 		if po.OriginalRoot != "" {
 			if rel := relTo(po.OriginalRoot, file); rel != "" {
@@ -172,61 +228,75 @@ func comparePresetsOne(ctx context.Context, file string, presets []EncodePreset,
 				}
 			}
 		}
-		r := PresetResult{File: file, Preset: presets[i], CRF: o.CRF, FilmGrain: o.FilmGrain, FileBytes: st.Size(), Duration: info.Duration}
+		preset := presets[i]
+		done := func(frac float64) float64 { return (float64(i) + frac) / float64(len(all)) }
+		progress := func(p PresetProgress) {
+			if po.OnProgress != nil {
+				p.File, p.Preset = file, preset
+				po.OnProgress(p)
+			}
+		}
+		r := PresetResult{File: file, Preset: preset, CRF: o.CRF, FilmGrain: o.FilmGrain, FileBytes: st.Size(), Duration: info.Duration}
 		// The same spread-out samples the encode's search uses.
+		progress(PresetProgress{Stage: "taking samples", Done: done(0)})
 		samples, err := extractSamples(ctx, o, file, info, work)
 		if err != nil {
 			return out, err
 		}
 		r.SampleSeconds = sampleSeconds(o, info, len(samples))
+		r.WholeFile = wholeFileSample(o, info)
 		for _, smp := range samples {
 			r.SampleBytes += smp.size
 		}
 		start := time.Now()
-		s := &searcher{o: o, info: info, samples: samples, work: work, grain: r.FilmGrain, emit: func(EncodeEvent) {}, tried: map[int]sampleResult{}}
-		crf, res, err := s.search(ctx, o.MinCRF, o.MaxCRF, o.CRF)
+		s := &searcher{o: o, info: info, samples: samples, work: work, grain: r.FilmGrain, tried: map[int]sampleResult{}, keep: true,
+			emit: func(e EncodeEvent) {
+				p := PresetProgress{CRF: e.CRF, Done: done(searchShare * e.Done)}
+				switch e.Kind {
+				case EncodeStage:
+					p.Stage, p.Percent = fmt.Sprintf("CRF %d: %s", e.CRF, e.Stage), e.Percent
+				case EncodeSearchStep:
+					p.Tried, p.VMAF, p.LowVMAF, p.SizePercent = true, e.VMAF, e.LowVMAF, e.Percent
+				default:
+					return
+				}
+				progress(p)
+			}}
+		from := o.CRF
+		if startCRF >= 0 {
+			from = startCRF
+		}
+		crf, res, err := s.search(ctx, o.MinCRF, o.MaxCRF, from)
 		if err != nil {
+			s.drop(-1)
 			return out, err
 		}
 		r.SearchTime = time.Since(start)
 		if crf < 0 {
+			s.drop(-1)
 			r.Note = fmt.Sprintf("VMAF %g not reached (%.1f at CRF %d)", o.TargetVMAF, res.vmaf, o.MinCRF)
 			report(r)
 			out = append(out, r)
 			continue
 		}
+		s.drop(crf)
+		startCRF = crf
 		r.CRF, r.VMAF, r.LowVMAF = crf, res.vmaf, res.low
-
-		// Time a clean encode of the samples at the chosen CRF.
-		start = time.Now()
-		for k, smp := range samples {
-			enc := filepath.Join(work, fmt.Sprintf("final-%s-%d.mkv", presets[i], k))
-			args := []string{"-hide_banner", "-nostdin", "-y", "-i", smp.path, "-map", "0:v:0"}
-			args = append(args, videoArgs(o, info, r.CRF, r.FilmGrain)...)
-			args = append(args, "-an", "-f", "matroska", enc)
-			if err := runFFmpeg(ctx, o.FFmpeg, args, nil); err != nil {
-				return out, fmt.Errorf("%s: encoding a sample: %w", file, err)
-			}
-			est, err := os.Stat(enc)
-			if err != nil {
-				return out, err
-			}
-			r.Bytes += est.Size()
-			_ = os.Remove(enc)
-		}
-		r.SampleEncodeTime = time.Since(start)
+		// The search already encoded the samples at this CRF: its size and
+		// encode time are those of a clean encode.
+		r.Bytes, r.SampleEncodeTime = res.sizes.Enc, res.encodeTime
 		for _, smp := range samples {
 			_ = os.Remove(smp.path)
 		}
-		for _, sc := range scenes {
-			dest := viewClipPath(po.ClipsDir, file, sc.name, string(presets[i]))
-			args := []string{"-hide_banner", "-nostdin", "-y", "-i", sc.path, "-map", "0:v:0"}
-			args = append(args, videoArgs(o, info, r.CRF, r.FilmGrain)...)
-			args = append(args, "-an", "-f", "matroska", dest)
-			if err := runFFmpeg(ctx, o.FFmpeg, args, nil); err != nil {
-				return out, fmt.Errorf("%s: encoding the %s clip: %w", file, sc.name, err)
-			}
-			r.Clips = append(r.Clips, dest)
+		clipsErr := saveClips(ctx, o, info, file, scenes, &r, res, po, func(k int, name string, pct float64) {
+			progress(PresetProgress{Stage: "encoding the " + name + " clip to watch", Percent: pct,
+				Done: done(searchShare + (1-searchShare)*(float64(k)+pct/100)/float64(len(scenes)))})
+		})
+		for _, p := range res.encodes {
+			_ = os.Remove(p)
+		}
+		if clipsErr != nil {
+			return out, clipsErr
 		}
 		report(r)
 		out = append(out, r)
@@ -234,9 +304,44 @@ func comparePresetsOne(ctx context.Context, file string, presets []EncodePreset,
 	return out, nil
 }
 
+// saveClips saves each scene to watch as preset r encodes it. It encodes
+// each distinct scene once: a scene that is the whole file of a file
+// sampled whole is the search's own encode, and the same window chosen as
+// both dark and busy is copied.
+func saveClips(ctx context.Context, o EncodeOptions, info *MediaInfo, file string, scenes []scene, r *PresetResult, res sampleResult,
+	po PresetCompareOptions, progress func(k int, name string, pct float64)) error {
+	saved := map[string]string{} // scene path -> clip saved from it
+	for k, sc := range scenes {
+		dest := viewClipPath(po.ClipsDir, file, sc.name, string(r.Preset))
+		switch {
+		case saved[sc.path] != "":
+			if err := copyWhole(saved[sc.path], dest); err != nil {
+				return err
+			}
+		case sc.whole && r.WholeFile && len(res.encodes) == 1:
+			if err := copyWhole(res.encodes[0], dest); err != nil {
+				return err
+			}
+		default:
+			args := []string{"-hide_banner", "-nostdin", "-y", "-i", sc.path, "-map", "0:v:0"}
+			args = append(args, videoArgs(o, info, r.CRF, r.FilmGrain)...)
+			args = append(args, "-an", "-progress", "pipe:1", "-nostats", "-f", "matroska", dest)
+			progress(k, sc.name, 0)
+			if err := runFFmpeg(ctx, o.FFmpeg, args, progressPercent(sc.seconds, func(pct float64) { progress(k, sc.name, pct) })); err != nil {
+				return fmt.Errorf("%s: encoding the %s clip: %w", file, sc.name, err)
+			}
+		}
+		saved[sc.path] = dest
+		r.Clips = append(r.Clips, dest)
+	}
+	return nil
+}
+
 type scene struct {
-	name string // "dark" or "busy"
-	path string
+	name    string // "dark" or "busy"
+	path    string
+	seconds float64
+	whole   bool // the whole video stream, not a window of it
 }
 
 // pickScenes copies ten 10-second windows spread over the file and keeps
@@ -253,11 +358,17 @@ func pickScenes(ctx context.Context, ffmpeg, src string, info *MediaInfo, work s
 		size   int64
 		bright float64
 	}
+	// A file not much longer than a clip is watched whole.
+	whole := info.Duration < 1.5*viewSeconds
+	secs := viewSeconds
+	if whole {
+		secs = info.Duration
+	}
 	var all []win
 	for i := 0; i < n; i++ {
 		p := filepath.Join(work, fmt.Sprintf("scene%d.mkv", i))
 		args := []string{"-hide_banner", "-nostdin", "-y"}
-		if info.Duration > viewSeconds {
+		if !whole {
 			start := info.Duration*(float64(i)+0.5)/float64(n) - viewSeconds/2
 			args = append(args, "-ss", strconv.FormatFloat(max(0, start), 'f', 3, 64), "-t", strconv.FormatFloat(viewSeconds, 'f', 3, 64))
 		}
@@ -291,7 +402,7 @@ func pickScenes(ctx context.Context, ffmpeg, src string, info *MediaInfo, work s
 			busy = w
 		}
 	}
-	return []scene{{"dark", dark.path}, {"busy", busy.path}}, nil
+	return []scene{{"dark", dark.path, secs, whole}, {"busy", busy.path, secs, whole}}, nil
 }
 
 var yavgRe = regexp.MustCompile(`lavfi\.signalstats\.YAVG=([0-9.]+)`)

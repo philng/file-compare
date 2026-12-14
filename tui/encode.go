@@ -46,6 +46,8 @@ type encodeState struct {
 	total   int
 	steps   []engine.EncodeEvent
 	prog    engine.EncodeEvent
+	stage   engine.EncodeEvent // what the quality search is running
+	done    float64            // of the current file, 0 to 1
 	runErr  error
 	started time.Time
 
@@ -112,7 +114,7 @@ func (m *Model) startEncode() tea.Cmd {
 		var lastSent time.Time
 		runLog, _ := engine.OpenEncodeLog(plan, plan.NewRoot, started, version)
 		err := engine.RunEncode(ctx, plan, engine.EncodeRunOptions{Log: runLog, OnEvent: func(e engine.EncodeEvent) {
-			if e.Kind == engine.EncodeProgress && time.Since(lastSent) < 200*time.Millisecond {
+			if (e.Kind == engine.EncodeProgress || e.Kind == engine.EncodeStage) && time.Since(lastSent) < 200*time.Millisecond {
 				return
 			}
 			lastSent = time.Now()
@@ -138,10 +140,17 @@ func (m Model) updateEncode(msg tea.Msg) (Model, tea.Cmd, bool) {
 		switch e.Kind {
 		case engine.EncodeJobStarted:
 			m.enc.current, m.enc.index, m.enc.steps, m.enc.prog = e.Job, e.Index, nil, engine.EncodeEvent{}
+			m.enc.stage, m.enc.done = engine.EncodeEvent{}, 0
 		case engine.EncodeSearchStep, engine.EncodeRecheck:
 			m.enc.steps = append(m.enc.steps, e)
+			m.enc.stage = engine.EncodeEvent{}
+		case engine.EncodeStage:
+			m.enc.stage = e
 		case engine.EncodeProgress:
-			m.enc.prog = e
+			m.enc.prog, m.enc.stage = e, engine.EncodeEvent{}
+		}
+		if e.Kind == engine.EncodeStage || e.Kind == engine.EncodeSearchStep || e.Kind == engine.EncodeProgress {
+			m.enc.done = max(m.enc.done, e.Done)
 		}
 		return m, waitFor(m.enc.events), true
 	case encodeDoneMsg:
@@ -325,16 +334,20 @@ func (m Model) renderEncode(b *strings.Builder) {
 			if m.enc.prog.Kind == engine.EncodeProgress {
 				fmt.Fprintf(b, "\nEncoding at CRF %d  %s\n", m.enc.prog.CRF, dimStyle.Render(m.enc.prog.Speed))
 				b.WriteString(m.fileBar.ViewAs(m.enc.prog.Percent/100) + "\n")
+			} else if m.enc.stage.Kind == engine.EncodeStage {
+				fmt.Fprintf(b, "\nChoosing quality: trying CRF %d, %s\n", m.enc.stage.CRF, m.enc.stage.Stage)
+				b.WriteString(m.fileBar.ViewAs(m.enc.stage.Percent/100) + "\n")
 			} else if m.enc.opts.TargetVMAF > 0 {
 				b.WriteString("\nChoosing quality…\n")
 			}
 		}
 		done := float64(max(0, m.enc.index-1))
-		if m.enc.prog.Kind == engine.EncodeProgress {
-			done += m.enc.prog.Percent / 100
+		if m.enc.current != nil {
+			done += m.enc.done
 		}
-		b.WriteString("\nOverall " + dimStyle.Render(fmt.Sprintf("%d files", m.enc.total)) + "\n")
-		b.WriteString(m.bar.ViewAs(done/float64(max(1, m.enc.total))) + "\n\n")
+		frac := done / float64(max(1, m.enc.total))
+		b.WriteString("\nOverall " + dimStyle.Render(fmt.Sprintf("%d files", m.enc.total)+etaText(m.now().Sub(m.enc.started), frac)) + "\n")
+		b.WriteString(m.bar.ViewAs(frac) + "\n\n")
 		b.WriteString(help("esc", "stop (the file in progress is discarded; finished files are kept)"))
 
 	case stepEncodeDone:
@@ -395,4 +408,13 @@ func (m Model) encodeReportText() string {
 		}
 	}
 	return b.String()
+}
+
+// etaText is " · about N min left" once there is enough progress to
+// estimate it from, else "".
+func etaText(elapsed time.Duration, done float64) string {
+	if left, ok := engine.Remaining(elapsed, done); ok {
+		return " · " + engine.LeftText(left)
+	}
+	return ""
 }

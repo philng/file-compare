@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/bits"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -218,6 +219,10 @@ type EncodeJob struct {
 	EncodeTime time.Duration
 
 	sizes sampleSizes
+	// reuse is the search's encode of the whole video at the chosen CRF,
+	// for a file short enough to be sampled whole: the full encode only
+	// adds the audio and subtitles to it.
+	reuse string
 }
 
 // sampleSizes adds up the sample encodes behind a prediction.
@@ -394,6 +399,9 @@ const (
 	EncodeProgress
 	// EncodeJobFinished is sent once a file is handled; Job.Status is final.
 	EncodeJobFinished
+	// EncodeStage reports what the quality search is running right now
+	// (Stage, CRF) and how far that one ffmpeg run is (Percent).
+	EncodeStage
 )
 
 // EncodeEvent reports progress during RunEncode. Like Event it carries no
@@ -407,6 +415,12 @@ type EncodeEvent struct {
 	LowVMAF      float64 // 5th percentile of frame scores
 	Percent      float64
 	Speed        string
+	// Stage describes an EncodeStage, e.g. "encoding sample 2 of 4".
+	Stage string
+	// Done estimates how much of the current file is done, 0 to 1, for
+	// EncodeStage and EncodeProgress: the search and the full encode
+	// together.
+	Done float64
 }
 
 // EncodeRunOptions control RunEncode.
@@ -612,8 +626,41 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 	}
 	j.CRF, j.FilmGrain, j.CRFFrom = o.CRF, o.FilmGrain, FromFixed
 
+	// Progress over the whole file: the search's share is its expected
+	// video encoded (about four tries of the samples, plus scoring)
+	// against the full encode's.
+	searchShare, searched := 0.0, false
 	if o.TargetVMAF > 0 {
-		crf, err := chooseQuality(ctx, o, plan, batch, j, emit)
+		secs, full := float64(o.Samples)*o.SampleSeconds, info.Duration
+		if wholeFileSample(o, info) {
+			secs, full = info.Duration, 0
+		}
+		search := 4 * secs / (1 - vmafShare)
+		searchShare = search / math.Max(search+full, 1e-9)
+	}
+	jobEmit := emit
+	emit = func(e EncodeEvent) {
+		switch e.Kind {
+		case EncodeStage, EncodeSearchStep:
+			searched = true
+			e.Done *= searchShare
+		case EncodeProgress:
+			w := searchShare
+			if !searched {
+				w = 0
+			}
+			e.Done = w + (1-w)*e.Percent/100
+		}
+		jobEmit(e)
+	}
+
+	if o.TargetVMAF > 0 {
+		work, err := os.MkdirTemp("", "filecompare-encode-")
+		if err != nil {
+			return err
+		}
+		defer func() { _ = os.RemoveAll(work) }()
+		crf, err := chooseQuality(ctx, o, plan, batch, j, work, emit)
 		if err != nil {
 			return err
 		}
@@ -672,6 +719,13 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 		"-map", fmt.Sprintf("0:v:%d", info.VideoIndex), "-map", "0:a?", "-map", "0:s?", "-map", "0:t?",
 		"-map_metadata", "0", "-map_chapters", "0"}
 	args = append(args, videoArgs(o, info, j.CRF, j.FilmGrain)...)
+	if j.reuse != "" {
+		// The search already encoded all of the video at this CRF with
+		// the same settings: take it, and the rest from the original.
+		args = []string{"-hide_banner", "-nostdin", "-y", "-i", j.reuse, "-i", j.Source.Path,
+			"-map", "0:v:0", "-map", "1:a?", "-map", "1:s?", "-map", "1:t?",
+			"-map_metadata", "1", "-map_chapters", "1", "-c:v", "copy"}
+	}
 	args = append(args, "-c:a", "copy", "-c:s", "copy", "-c:t", "copy")
 	for i, c := range info.Subtitles {
 		if c == "mov_text" { // MP4 text subtitles can't go into MKV as-is
@@ -947,26 +1001,54 @@ type sampleResult struct {
 	low     float64 // 5th percentile of frame scores
 	percent float64
 	sizes   sampleSizes
+	// encodeTime is how long the sample encodes took, without scoring.
+	encodeTime time.Duration
+	// encodes are the sample encodes, kept when searcher.keep is set.
+	encodes []string
 }
 
 type searcher struct {
-	o        EncodeOptions
-	info     *MediaInfo
-	samples  []sample
-	work     string
-	grain    int
-	emit     func(EncodeEvent)
-	tried    map[int]sampleResult
+	o       EncodeOptions
+	info    *MediaInfo
+	samples []sample
+	work    string
+	grain   int
+	emit    func(EncodeEvent)
+	tried   map[int]sampleResult
+	// keep keeps each CRF's sample encodes (sampleResult.encodes) instead
+	// of deleting them once scored; drop deletes the ones not needed.
+	keep     bool
 	vmafRuns int
+	// trials and expect count the CRFs tried and the expected total, for
+	// the progress estimate.
+	trials, expect int
+	done           float64 // the search's progress so far, 0 to 1
 }
 
+// vmafShare is the part of a trial's time spent scoring rather than
+// encoding, for the progress estimate (about a quarter at speed 4–6).
+const vmafShare = 0.25
+
+// fallbackSlope is the assumed VMAF lost per CRF step until the search
+// has two scores to measure it from.
+const fallbackSlope = 0.5
+
+// maxGuessStep limits how far the search's first guess jumps from the
+// first CRF tried.
+const maxGuessStep = 8
+
 // search finds the highest CRF in lo..hi (smallest file) whose samples
-// still reach the target VMAF, by bisection starting from start. It returns
-// -1 when even lo falls short, with that result.
+// still reach the target VMAF, starting from start. Each next CRF is
+// interpolated from the scores so far, which usually lands next to the
+// answer in two or three tries; a bisection step keeps the worst case
+// close to plain bisection. It returns -1 when even lo falls short, with
+// that result.
 func (s *searcher) search(ctx context.Context, lo, hi, start int) (int, sampleResult, error) {
 	low := lo
 	best := -1
 	mid := min(max(start, lo), hi)
+	s.expect = s.trials + min(4, rangeTrials(lo, hi))
+	first := s.trials
 	for lo <= hi {
 		r, err := s.try(ctx, mid)
 		if err != nil {
@@ -977,12 +1059,126 @@ func (s *searcher) search(ctx context.Context, lo, hi, start int) (int, sampleRe
 		} else {
 			hi = mid - 1
 		}
-		mid = (lo + hi) / 2
+		if lo > hi {
+			break
+		}
+		// Interpolated guesses usually finish within three tries; if not,
+		// every other try bisects so a misleading score can't stall it.
+		if n := s.trials - first; n >= 3 && n%2 == 1 {
+			mid = (lo + hi) / 2
+		} else {
+			mid = s.guess(lo, hi)
+		}
+		s.expect = s.trials + min(2, rangeTrials(lo, hi))
 	}
+	s.expect = s.trials
 	if best < 0 {
 		return -1, s.tried[low], nil
 	}
 	return best, s.tried[best], nil
+}
+
+// rangeTrials is how many tries bisection needs at most for lo..hi.
+func rangeTrials(lo, hi int) int {
+	if lo > hi {
+		return 0
+	}
+	return bits.Len(uint(hi - lo + 1))
+}
+
+// slack is how far a result is above the target (negative: below), on
+// whichever of the two conditions in passes is tighter.
+func (s *searcher) slack(r sampleResult) float64 {
+	return min(r.vmaf-s.o.TargetVMAF, r.low-(s.o.TargetVMAF-s.o.LowVMAFMargin))
+}
+
+// guess predicts the highest passing CRF in lo..hi from the CRFs tried so
+// far: interpolated between the closest pass and fail when there are
+// both, else extrapolated from the two tries nearest the answer, or from
+// a single try at fallbackSlope.
+func (s *searcher) guess(lo, hi int) int {
+	crfs := make([]int, 0, len(s.tried))
+	for crf := range s.tried {
+		crfs = append(crfs, crf)
+	}
+	sort.Ints(crfs)
+	pass, fail := -1, -1
+	for _, crf := range crfs {
+		if s.passes(s.tried[crf]) {
+			pass = crf
+		} else if fail < 0 {
+			fail = crf
+		}
+	}
+	// a and b are the two tries to draw the line through.
+	var a, b int
+	switch {
+	case pass >= 0 && fail >= 0:
+		a, b = pass, fail
+	case len(crfs) >= 2 && fail < 0: // all passed: the two highest
+		a, b = crfs[len(crfs)-2], crfs[len(crfs)-1]
+	case len(crfs) >= 2: // all failed: the two lowest
+		a, b = crfs[0], crfs[1]
+	case len(crfs) == 1:
+		sl := s.slack(s.tried[crfs[0]])
+		step := math.Max(-maxGuessStep, math.Min(maxGuessStep, sl/fallbackSlope))
+		return clampGuess(float64(crfs[0])+step, lo, hi)
+	default:
+		return (lo + hi) / 2
+	}
+	sa, sb := s.slack(s.tried[a]), s.slack(s.tried[b])
+	if sa <= sb { // scores not falling as the CRF rises: no line to follow
+		return (lo + hi) / 2
+	}
+	return clampGuess(float64(a)+sa/(sa-sb)*float64(b-a), lo, hi)
+}
+
+// clampGuess rounds a predicted CRF down, into lo..hi.
+func clampGuess(at float64, lo, hi int) int {
+	if math.IsNaN(at) {
+		return (lo + hi) / 2
+	}
+	return int(math.Min(math.Max(math.Floor(at), float64(lo)), float64(hi)))
+}
+
+// stage reports what the search is running: sample i (from 0) of the
+// current CRF, encoding or scoring, pct through that run.
+func (s *searcher) stage(crf, i int, scoring bool, pct float64) {
+	n := len(s.samples)
+	what := "encoding"
+	part := (1 - vmafShare) * pct / 100
+	if scoring {
+		what = "scoring VMAF of"
+		part = 1 - vmafShare + vmafShare*pct/100
+	}
+	stage := what + " the sample"
+	if n > 1 {
+		stage = fmt.Sprintf("%s sample %d of %d", what, i+1, n)
+	}
+	total := max(s.expect, s.trials+1)
+	s.done = math.Max(s.done, math.Min(1, (float64(s.trials)+(float64(i)+part)/float64(max(n, 1)))/float64(total)))
+	s.emit(EncodeEvent{Kind: EncodeStage, CRF: crf, Stage: stage, Percent: pct, Done: s.done})
+}
+
+// progressPercent returns an ffmpeg -progress line handler that reports
+// how far through seconds of video it is.
+func progressPercent(seconds float64, report func(pct float64)) func(string) {
+	last := -1.0
+	return func(line string) {
+		key, val, _ := strings.Cut(line, "=")
+		if key != "out_time_us" || seconds <= 0 {
+			return
+		}
+		us, err := strconv.ParseFloat(val, 64)
+		if err != nil {
+			return
+		}
+		pct := math.Min(100, math.Max(0, us/1e6/seconds*100))
+		if pct-last >= 1 || pct == 100 {
+			last = pct
+			report(pct)
+		}
+	}
 }
 
 // try encodes every sample at crf and scores it against the sample.
@@ -992,30 +1188,55 @@ func (s *searcher) try(ctx context.Context, crf int) (sampleResult, error) {
 	}
 	var frames []float64
 	var sizes sampleSizes
+	var encodes []string
+	var took time.Duration
 	for i, smp := range s.samples {
 		enc := filepath.Join(s.work, fmt.Sprintf("enc%d-crf%d.mkv", i, crf))
 		args := []string{"-hide_banner", "-nostdin", "-y", "-i", smp.path, "-map", "0:v:0"}
 		args = append(args, videoArgs(s.o, s.info, crf, s.grain)...)
-		args = append(args, "-an", "-f", "matroska", enc)
-		if err := runFFmpeg(ctx, s.o.FFmpeg, args, nil); err != nil {
+		args = append(args, "-an", "-progress", "pipe:1", "-nostats", "-f", "matroska", enc)
+		s.stage(crf, i, false, 0)
+		start := time.Now()
+		err := runFFmpeg(ctx, s.o.FFmpeg, args, progressPercent(smp.seconds, func(pct float64) { s.stage(crf, i, false, pct) }))
+		took += time.Since(start)
+		if err != nil {
 			return sampleResult{}, fmt.Errorf("encoding a sample at CRF %d: %w", crf, err)
 		}
 		st, err := os.Stat(enc)
 		if err != nil {
 			return sampleResult{}, err
 		}
-		v, err := s.vmaf(ctx, enc, smp.path)
+		s.stage(crf, i, true, 0)
+		v, err := s.vmaf(ctx, enc, smp, func(pct float64) { s.stage(crf, i, true, pct) })
 		if err != nil {
 			return sampleResult{}, err
 		}
-		_ = os.Remove(enc)
+		if s.keep {
+			encodes = append(encodes, enc)
+		} else {
+			_ = os.Remove(enc)
+		}
 		frames = append(frames, v...)
 		sizes = sizes.add(sampleSizes{Src: smp.size, Enc: st.Size(), Seconds: smp.seconds})
 	}
-	r := sampleResult{vmaf: mean(frames), low: percentile(frames, 5), percent: sizes.percent(), sizes: sizes}
+	r := sampleResult{vmaf: mean(frames), low: percentile(frames, 5), percent: sizes.percent(), sizes: sizes, encodeTime: took, encodes: encodes}
 	s.tried[crf] = r
-	s.emit(EncodeEvent{Kind: EncodeSearchStep, CRF: crf, VMAF: r.vmaf, LowVMAF: r.low, Percent: r.percent})
+	s.trials++
+	s.done = math.Max(s.done, float64(s.trials)/float64(max(s.expect, s.trials+1)))
+	s.emit(EncodeEvent{Kind: EncodeSearchStep, CRF: crf, VMAF: r.vmaf, LowVMAF: r.low, Percent: r.percent, Done: s.done})
 	return r, nil
+}
+
+// drop deletes the kept sample encodes of every CRF tried except keep.
+func (s *searcher) drop(keep int) {
+	for crf, r := range s.tried {
+		if crf == keep {
+			continue
+		}
+		for _, p := range r.encodes {
+			_ = os.Remove(p)
+		}
+	}
 }
 
 // passes reports whether a result meets the target: the mean score, and
@@ -1052,7 +1273,9 @@ func percentile(v []float64, p float64) float64 {
 // VMAF would count it as damage). Sources wider than 2560 pixels use the
 // 4K model; sources under 1080 lines are upscaled to 1080 for the 1080p
 // model.
-func (s *searcher) vmaf(ctx context.Context, encoded, ref string) ([]float64, error) {
+// report, if set, gets the percentage of the sample scored so far.
+func (s *searcher) vmaf(ctx context.Context, encoded string, smp sample, report func(pct float64)) ([]float64, error) {
+	ref := smp.path
 	// A dropped or extra frame shifts every later comparison and wrecks the
 	// score, so make sure the two line up first.
 	ne, err1 := packetCount(ctx, s.o.FFprobe, encoded)
@@ -1083,8 +1306,12 @@ func (s *searcher) vmaf(ctx context.Context, encoded, ref string) ([]float64, er
 	if s.grain > 0 {
 		args = append(args, "-export_side_data", "film_grain")
 	}
-	args = append(args, "-i", encoded, "-i", ref, "-lavfi", filter, "-f", "null", "-")
-	if err := runFFmpegIn(ctx, s.work, s.o.FFmpeg, args, nil, nil); err != nil {
+	args = append(args, "-i", encoded, "-i", ref, "-lavfi", filter, "-progress", "pipe:1", "-nostats", "-f", "null", "-")
+	var onLine func(string)
+	if report != nil {
+		onLine = progressPercent(smp.seconds, report)
+	}
+	if err := runFFmpegIn(ctx, s.work, s.o.FFmpeg, args, onLine, nil); err != nil {
 		return nil, fmt.Errorf("measuring VMAF: %w", err)
 	}
 	logPath := filepath.Join(s.work, logName)
