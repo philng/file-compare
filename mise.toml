@@ -5,6 +5,7 @@
 [tools]
 go = "1.27.5"
 golangci-lint = "2.16.0"
+goreleaser = "2.20.6"
 
 [env]
 CGO_ENABLED = "0"
@@ -32,7 +33,7 @@ depends = ["lint", "test"]
 
 [tasks.run]
 description = "Open the terminal UI"
-run = "go run ./cmd/av1compare"
+run = "go run ./cmd/filecompare"
 
 [tasks.fmt]
 description = "Format the code"
@@ -40,14 +41,11 @@ run = "golangci-lint fmt ./..."
 
 [tasks.build]
 description = "Build a binary for this machine into dist/"
-run = "go build -trimpath -ldflags '-s -w' -o dist/ ./cmd/av1compare"
+run = "go build -trimpath -ldflags '-s -w' -o dist/ ./cmd/filecompare"
 
-[tasks.dist]
-description = "Cross-compile binaries for every platform into dist/"
-run = '''
-for target in linux/amd64 linux/arm64 windows/amd64 darwin/amd64 darwin/arm64; do
-  os=${target%/*}; arch=${target#*/}; ext=""; [ "$os" = windows ] && ext=.exe
-  GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=${VERSION:-dev}" \
-    -o dist/av1compare-$os-$arch$ext ./cmd/av1compare
-done
-'''
+[tasks.snapshot]
+description = "Build release archives for every platform into dist/ without publishing"
+run = [
+  "goreleaser check",
+  "goreleaser release --snapshot --clean",
+]

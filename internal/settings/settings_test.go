@@ -41,8 +41,34 @@ func TestCorruptFile(t *testing.T) {
 }
 
 func TestDefaultStoreEnv(t *testing.T) {
-	t.Setenv("AV1COMPARE_CONFIG_DIR", "/tmp/x")
+	t.Setenv("FILECOMPARE_CONFIG_DIR", "/tmp/x")
 	if got := DefaultStore().Path; got != filepath.Join("/tmp/x", "settings.json") {
 		t.Error(got)
+	}
+}
+
+func TestLegacySettingsAreRead(t *testing.T) {
+	dir := t.TempDir()
+	old := &Store{Path: filepath.Join(dir, "av1compare", "settings.json")}
+	if err := old.Save(Settings{Original: "/old"}); err != nil {
+		t.Fatal(err)
+	}
+	s := &Store{Path: filepath.Join(dir, "filecompare", "settings.json"), LegacyPath: old.Path}
+	if v, _ := s.Load(); v.Original != "/old" {
+		t.Errorf("legacy not read: %+v", v)
+	}
+	if err := s.Save(Settings{Original: "/new"}); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := s.Load(); v.Original != "/new" {
+		t.Errorf("new path not preferred: %+v", v)
+	}
+}
+
+func TestDefaultStoreUsesNewNameWithLegacyFallback(t *testing.T) {
+	t.Setenv("FILECOMPARE_CONFIG_DIR", "")
+	s := DefaultStore()
+	if s.Path != "" && (filepath.Base(filepath.Dir(s.Path)) != "filecompare" || filepath.Base(filepath.Dir(s.LegacyPath)) != "av1compare") {
+		t.Errorf("paths %s %s", s.Path, s.LegacyPath)
 	}
 }

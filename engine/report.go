@@ -152,9 +152,9 @@ func RenderHTML(p *Plan, when time.Time) string {
 	s := Summarize(p)
 	esc := html.EscapeString
 	var b strings.Builder
-	b.WriteString("<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>AV1 compare report</title>" +
+	b.WriteString("<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>filecompare report</title>" +
 		"<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>" + reportCSS + "</style></head><body>\n")
-	b.WriteString("<h1>AV1 compare report</h1>\n")
+	b.WriteString("<h1>filecompare report</h1>\n")
 	fmt.Fprintf(&b, "<div class=\"meta\">%s · Original: %s · New: %s · Output: %s · Rule: keep original if within %g%% of the new file</div>\n",
 		when.Format("2006-01-02 15:04:05"), esc(p.OriginalRoot), esc(p.NewRoot), esc(p.OutputRoot), p.ThresholdPercent)
 	if p.DryRun {
@@ -198,9 +198,9 @@ func WriteReports(p *Plan, dir string, when time.Time) (htmlPath, csvPath string
 	if err = os.MkdirAll(dir, 0o755); err != nil {
 		return "", "", err
 	}
-	prefix := "av1compare-report"
+	prefix := "filecompare-report"
 	if p.DryRun {
-		prefix = "av1compare-dryrun"
+		prefix = "filecompare-dryrun"
 	}
 	base := filepath.Join(dir, prefix+"-"+when.Format("20060102-150405"))
 	htmlPath, csvPath = base+".html", base+".csv"

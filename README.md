@@ -1,4 +1,4 @@
-# file-compare (`av1compare`)
+# filecompare
 
 Compares a folder of **original** videos with a folder of **new** (AV1 re-encoded) videos and copies the better copy of each into a third **output** folder, then writes an HTML and CSV report.
 
@@ -15,16 +15,32 @@ Written in Go: one self-contained binary for Windows, macOS and Linux (including
 
 ## Install
 
-Download the binary for your platform from the latest CI run's **av1compare-binaries** artifact (Actions tab), put it on your `PATH`, and run it. Or build it yourself (see Development).
+Each release on the [Releases page](https://github.com/philng/file-compare/releases) has a single binary for Linux, macOS and Windows (amd64 and arm64), plus `checksums.txt`.
+
+**With mise** (recommended; installs into mise's own folder, nothing system-wide, so it suits Fedora Atomic):
+
+```sh
+# The repo is private, so mise needs a GitHub token to see the releases.
+export MISE_GITHUB_TOKEN=$(gh auth token)   # or a fine-grained token with read access to this repo
+mise use -g github:philng/file-compare      # latest release
+mise use -g github:philng/file-compare@0.1.0  # or a specific version
+filecompare --version
+```
+
+Put the `export` line in your shell profile (or use `mise settings` / a secrets manager) so upgrades with `mise upgrade` keep working.
+
+**By hand:** download the archive for your platform from the Releases page, unpack it, and put `filecompare` (or `filecompare.exe`) somewhere on your `PATH`.
+
+**From source:** see Development.
 
 ## Command line
 
 ```sh
 # 1. Preview: shows every decision and writes a dry-run report, copies nothing
-av1compare /media/original /media/av1 /media/output --dry-run
+filecompare /media/original /media/av1 /media/output --dry-run
 
 # 2. Do it
-av1compare /media/original /media/av1 /media/output
+filecompare /media/original /media/av1 /media/output
 ```
 
 | Option | Meaning |
@@ -41,18 +57,18 @@ Options can go before or after the folders. Exit code is `0` on success, `1` if 
 
 ## Terminal UI
 
-Run `av1compare` with no arguments:
+Run `filecompare` with no arguments:
 
 1. **Pick the folders.** Original, then New, then Output. Type or paste a path, press `tab` to complete it, or browse: `↑`/`↓` highlight a subfolder, `→` opens it, `←` goes up. `enter` chooses, `esc` goes back a step. The folders you used last time are filled in for you.
 2. **Preview.** A table shows every file with its original size, AV1 size, the size kept, percent saved and which copy is kept, plus totals. `+`/`-` change the 15% threshold and `c` toggles copying originals that have no AV1 file; the table updates straight away.
 3. **Run.** `d` does a dry run (report only). `r` asks for confirmation, then copies, with an overall and a per-file progress bar. `esc` cancels safely: the file being copied is discarded and nothing else is touched.
 4. **Results.** A summary, the report paths, and a scrollable list of errors, missing files and originals kept. `enter` returns to the preview, `q` quits.
 
-Folders and options are remembered in `~/.config/av1compare/settings.json` (or the platform's equivalent; set `AV1COMPARE_CONFIG_DIR` to move it). Flags such as `--threshold` and `--copy-missing` also work with the UI.
+Folders and options are remembered in `~/.config/filecompare/settings.json` (or the platform's equivalent; set `FILECOMPARE_CONFIG_DIR` to move it). Flags such as `--threshold` and `--copy-missing` also work with the UI.
 
 ## Report
 
-Each run writes `av1compare-report-<timestamp>.html` and `.csv` (or `av1compare-dryrun-...` for a preview) to the output folder. It shows:
+Each run writes `filecompare-report-<timestamp>.html` and `.csv` (or `filecompare-dryrun-...` for a preview) to the output folder. It shows:
 
 - totals: matched pairs, AV1 files kept, originals kept, files missing from either side, errors, and space saved overall (bytes and percent)
 - per file: original size, new size, kept size, bytes and percent saved, where it was copied, and why
@@ -63,7 +79,7 @@ Percent saved is measured against the original size, for each file and over all 
 
 - `engine/` does all the work: scanning, the 15% rule, copying, the summary and the HTML/CSV reports. It knows nothing about any UI. `engine.Run` reports progress as plain `engine.Event` values (file started, bytes copied, file finished) and stops cleanly when its `context` is cancelled.
 - `tui/` is the Bubble Tea terminal UI. It only calls the engine's public API, so it can be swapped for another front end (e.g. a desktop UI) without touching the engine.
-- `cmd/av1compare/` picks the UI or the command line.
+- `cmd/filecompare/` picks the UI or the command line.
 
 ```go
 plan, err := engine.BuildPlan("original", "new", "output", engine.DefaultOptions()) // scan and decide
@@ -81,7 +97,18 @@ mise trust && mise install      # fetches the pinned Go and golangci-lint into m
 mise run check                  # format check, vet, lint and tests (what CI runs)
 mise run run                    # open the terminal UI
 mise run build                  # binary for this machine in dist/
-mise run dist                   # binaries for every platform in dist/
+mise run snapshot               # release archives for every platform in dist/ (not published)
 ```
 
-Everything is pure Go with `CGO_ENABLED=0`: no C compiler or system libraries are needed. CI installs the same versions from `mise.toml` and runs `mise run check` on Linux, macOS and Windows (plus the race detector on Linux), then builds the binaries. Pull requests are merged once every check passes.
+Everything is pure Go with `CGO_ENABLED=0`: no C compiler or system libraries are needed. CI installs the same versions from `mise.toml` and runs `mise run check` on Linux, macOS and Windows (plus the race detector on Linux), then does a snapshot release build. Pull requests are merged once every check passes.
+
+## Releasing
+
+Releases are built by [GoReleaser](https://goreleaser.com) (pinned in `mise.toml`, config in `.goreleaser.yaml`). To publish one:
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The `release` workflow then runs the checks again, builds Linux/macOS/Windows for amd64 and arm64 with the version stamped in (`filecompare --version`), packages `.tar.gz` (`.zip` for Windows) archives with checksums, and creates a GitHub Release with a changelog of the merged pull requests.

@@ -332,7 +332,7 @@ func TestSummaryAndReports(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(filepath.Base(htmlPath), "av1compare-report") {
+	if !strings.Contains(filepath.Base(htmlPath), "filecompare-report") {
 		t.Errorf("name %s", htmlPath)
 	}
 	text, _ := os.ReadFile(htmlPath)

@@ -442,7 +442,7 @@ func errCount(n int) string {
 func (m Model) View() tea.View {
 	v := tea.NewView(m.render())
 	v.AltScreen = true
-	v.WindowTitle = "av1compare"
+	v.WindowTitle = "filecompare"
 	return v
 }
 
@@ -451,7 +451,7 @@ func (m Model) render() string {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString(titleStyle.Render("av1compare") + dimStyle.Render("  keep the smaller of each original / AV1 pair") + "\n\n")
+	b.WriteString(titleStyle.Render("filecompare") + dimStyle.Render("  keep the smaller of each original / AV1 pair") + "\n\n")
 	switch m.step {
 	case stepOriginal, stepNew, stepOutput:
 		b.WriteString(titleStyle.Render(stepTitles[m.step]) + "\n")

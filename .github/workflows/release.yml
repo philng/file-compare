@@ -1,0 +1,24 @@
+name: release
+# Push a tag like v0.1.0 to publish a GitHub Release with binaries for
+# Linux, macOS and Windows (amd64 and arm64).
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0 # GoReleaser needs history and tags for the changelog
+      - uses: jdx/mise-action@v4
+        with:
+          cache: true
+      - name: Lint and test
+        run: mise run check
+      - name: Build and publish
+        run: mise exec -- goreleaser release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

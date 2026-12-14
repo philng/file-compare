@@ -44,7 +44,7 @@ func TestDryRunThenRealRun(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(out, "a.mkv")); err == nil {
 		t.Fatal("dry run copied a file")
 	}
-	if !hasPrefix(out, "av1compare-dryrun", ".html") || !hasPrefix(out, "av1compare-dryrun", ".csv") {
+	if !hasPrefix(out, "filecompare-dryrun", ".html") || !hasPrefix(out, "filecompare-dryrun", ".csv") {
 		t.Error("dry-run report missing")
 	}
 
@@ -56,7 +56,7 @@ func TestDryRunThenRealRun(t *testing.T) {
 	if err != nil || info.Size() != 100 {
 		t.Fatal("file not copied")
 	}
-	if !hasPrefix(out, "av1compare-report", ".html") {
+	if !hasPrefix(out, "filecompare-report", ".html") {
 		t.Error("report missing")
 	}
 }
@@ -134,5 +134,19 @@ func TestWarningsPrintedEvenWhenQuiet(t *testing.T) {
 	s := buf.String()
 	if !strings.Contains(s, "Warning (New)") || !strings.Contains(s, "Skipped (warnings):     1") {
 		t.Errorf("output:\n%s", s)
+	}
+}
+
+func TestVersion(t *testing.T) {
+	orig := version
+	defer func() { version = orig }()
+	var buf bytes.Buffer
+	version = "1.2.3"
+	if code := run([]string{"--version"}, &buf, &buf); code != 0 || buf.String() != "filecompare 1.2.3\n" {
+		t.Errorf("exit %d output %q", code, buf.String())
+	}
+	version = ""
+	if currentVersion() == "" {
+		t.Error("empty version")
 	}
 }

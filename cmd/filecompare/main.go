@@ -1,4 +1,4 @@
-// Command av1compare compares an Original folder with a New (AV1 re-encoded)
+// Command filecompare compares an Original folder with a New (AV1 re-encoded)
 // folder and copies the better file for each name into an Output folder.
 // It runs anywhere Go does, including headless Linux servers.
 package main
@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -24,15 +25,28 @@ var (
 	startTUI    = func(cfg tui.Config) error { return tui.Run(cfg) }
 )
 
-var version = "dev"
+// version is set by the release build (-X main.version=...).
+var version = ""
+
+// currentVersion is the release version, else the module version from
+// `go install ...@vX`, else "dev".
+func currentVersion() string {
+	if version != "" {
+		return version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return strings.TrimPrefix(info.Main.Version, "v")
+	}
+	return "dev"
+}
 
 type extList []string
 
 func (e *extList) String() string     { return strings.Join(*e, ",") }
 func (e *extList) Set(v string) error { *e = append(*e, strings.Split(v, ",")...); return nil }
 
-const usage = `Usage: av1compare                            (opens the terminal UI)
-       av1compare [options] ORIGINAL NEW OUTPUT
+const usage = `Usage: filecompare                            (opens the terminal UI)
+       filecompare [options] ORIGINAL NEW OUTPUT
 
 Compares the ORIGINAL folder with the NEW (AV1 re-encoded) folder. Files are
 paired by name and subfolder, ignoring extension. The new file is copied to
@@ -55,7 +69,7 @@ func line(d *engine.Decision) string {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("av1compare", flag.ContinueOnError)
+	fs := flag.NewFlagSet("filecompare", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
 		fmt.Fprintf(stderr, usage, engine.DefaultThresholdPercent)
@@ -77,7 +91,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if *showVersion {
-		fmt.Fprintln(stdout, "av1compare", version)
+		fmt.Fprintln(stdout, "filecompare", currentVersion())
 		return 0
 	}
 	if fs.NArg() == 0 {
@@ -166,7 +180,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 // reorder moves flags ahead of positional arguments so that options can be
-// given after the folders, e.g. "av1compare a b c --dry-run".
+// given after the folders, e.g. "filecompare a b c --dry-run".
 func reorder(args []string) []string {
 	takesValue := map[string]bool{"threshold": true, "ext": true, "report-dir": true}
 	var flags, pos []string
