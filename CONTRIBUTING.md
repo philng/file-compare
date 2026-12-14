@@ -14,13 +14,16 @@
 
 - `engine/` does all the work: scanning, the 15% rule, moving, the summary and the HTML/CSV reports. It knows nothing about any UI. `engine.Run` reports progress as plain `engine.Event` values (file started, bytes copied, file finished) and stops cleanly when its `context` is cancelled.
 - `engine/encode.go` and `engine/probe.go` run ffmpeg/ffprobe for `filecompare encode`: probe, take samples, bisect the CRF against a VMAF target, then encode to a hidden `.<name>.filecompare-partial` file that is renamed into place. Progress comes out as `engine.EncodeEvent` values, like `engine.Event` for moves. Each finished encode is re-probed (`verifyEncode`) before it is renamed into place. `engine/batch.go` holds the batch grouping, `.filecompare-batch` overrides and the CRF cache; `engine/presets.go` is `compare-presets`. Tests use `internal/fakeff`, a fake ffmpeg that each test package builds once in `TestMain`, plus a few real-ffmpeg tests that need the ffmpeg from `mise.toml` (CI sets `FILECOMPARE_REQUIRE_FFMPEG=1` so they can't skip there).
+- `internal/safety` holds the pieces that protect files and know nothing about comparing or encoding: `Lock` (a `.filecompare.lock` per folder, never waits, takes over a dead process's lock on the same host), `FreeSpace`/`SameDrive`, `HashFile`, and `RunLog`. The run log is one JSONL file per run that is the run log, the move log and the crash journal at once: `Event` writes decisions/scores/errors, `Step` writes a file change (started → copied with SHA-256 → done/abandoned) and fsyncs it, and `PendingSteps` finds steps that a crashed run (a log with no `end` line) left unfinished. `engine.Run` locks all three folders, recovers pending moves (`recoverMoves`), checks space, then moves; cross-drive copies are hashed while copying and read back before the source is removed.
 - `tui/encode.go` is the encode screen (`e` on the preview), driven by `engine.EncodeEvent`.
 - `tui/` is the Bubble Tea terminal UI. It only calls the engine's public API, so it can be swapped for another front end (e.g. a desktop UI) without touching the engine.
 - `cmd/filecompare/` picks the UI or the command line.
 
 ```go
 plan, err := engine.BuildPlan("original", "new", "output", engine.DefaultOptions()) // scan and decide
-err = engine.Run(ctx, plan, engine.RunOptions{OnEvent: func(e engine.Event) { /* update your UI */ }})
+log, err := engine.OpenRunLog(plan, "output", false, time.Now(), version)            // the run's JSONL log
+err = engine.Run(ctx, plan, engine.RunOptions{Log: log, OnEvent: func(e engine.Event) { /* update your UI */ }})
+_ = engine.CloseRunLog(log, plan, err)
 html, csv, err := engine.WriteReports(plan, "output", time.Now())
 ```
 

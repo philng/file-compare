@@ -4,10 +4,12 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -112,6 +114,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		cfg := tui.Config{
 			Options: engine.Options{ThresholdPercent: *threshold, Extensions: exts, AllFiles: *allFiles, IncludeMissing: *includeMissing},
 			Store:   settings.DefaultStore(),
+			Version: currentVersion(),
 		}
 		fs.Visit(func(f *flag.Flag) { cfg.ThresholdSet = cfg.ThresholdSet || f.Name == "threshold" })
 		if err := startTUI(cfg); err != nil {
@@ -137,11 +140,30 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "DRY RUN: nothing will be moved.")
 		fmt.Fprintln(stdout)
 	}
-	engine.Execute(plan, *dryRun, func(i, total int, d *engine.Decision) {
-		if !*quiet {
-			fmt.Fprintf(stdout, "[%d/%d] %s\n", i, total, line(d))
+	dir := *reportDir
+	if dir == "" {
+		dir = output
+	}
+	now := time.Now()
+	runLog, logErr := engine.OpenRunLog(plan, dir, *dryRun, now, currentVersion())
+	if logErr != nil && !*dryRun {
+		// The log is also the crash journal: never move files without it.
+		fmt.Fprintln(stderr, "error: could not create the run log, so nothing was moved:", logErr)
+		return 1
+	}
+	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stopSignals()
+	runErr := engine.Run(ctx, plan, engine.RunOptions{DryRun: *dryRun, Log: runLog, OnEvent: func(e engine.Event) {
+		if e.Kind == engine.FileFinished && !*quiet {
+			fmt.Fprintf(stdout, "[%d/%d] %s\n", e.Index, e.Total, line(e.Decision))
 		}
-	})
+	}})
+	if runErr != nil {
+		fmt.Fprintln(stderr, "error:", runErr)
+	}
+	if err := engine.CloseRunLog(runLog, plan, runErr); err != nil && logErr == nil {
+		fmt.Fprintln(stderr, "error writing run log:", err)
+	}
 	if !*quiet {
 		for _, d := range plan.Decisions {
 			if d.Dest == "" {
@@ -155,11 +177,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	s := engine.Summarize(plan)
-	dir := *reportDir
-	if dir == "" {
-		dir = output
-	}
-	htmlPath, csvPath, err := engine.WriteReports(plan, dir, time.Now())
+	htmlPath, csvPath, err := engine.WriteReports(plan, dir, now)
 
 	fmt.Fprintln(stdout)
 	fmt.Fprintf(stdout, "Matched pairs:          %d\n", s.Pairs)
@@ -173,6 +191,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "Errors:                 %d\n", s.Errors+s.Failed)
 	fmt.Fprintf(stdout, "Skipped (warnings):     %d\n", s.Warnings)
 	if *dryRun {
+		if sp := engine.CheckSpace(plan); sp.Known {
+			fmt.Fprintf(stdout, "Space needed in Output: %s (%s free)", engine.HumanSize(sp.Needed), engine.HumanSize(sp.Free))
+			if !sp.Enough() {
+				fmt.Fprint(stdout, "  NOT ENOUGH SPACE: a real run would refuse to start")
+			}
+			fmt.Fprintln(stdout)
+		}
 		fmt.Fprintf(stdout, "Would move:             %d", s.Planned)
 	} else {
 		fmt.Fprintf(stdout, "Moved:                  %d", s.Moved)
@@ -190,7 +215,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	fmt.Fprintf(stdout, "Report:                 %s\n                        %s\n", htmlPath, csvPath)
-	if s.Errors > 0 || s.Failed > 0 {
+	if p := runLog.Path(); p != "" {
+		fmt.Fprintf(stdout, "Log:                    %s\n", p)
+	}
+	if runErr != nil || s.Errors > 0 || s.Failed > 0 {
 		return 1
 	}
 	return 0
