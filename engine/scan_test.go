@@ -127,7 +127,7 @@ func TestWarningsInReports(t *testing.T) {
 	defer f.Close()
 	rows, _ := csv.NewReader(f).ReadAll()
 	last := rows[len(rows)-1]
-	if last[0] != "a<b>.mkv" || last[1] != "warning" || !strings.HasPrefix(last[12], "New: Symlinked file") {
+	if last[0] != "a<b>.mkv" || last[1] != "warning" || !strings.HasPrefix(last[len(last)-1], "New: Symlinked file") {
 		t.Errorf("csv row %v", last)
 	}
 }

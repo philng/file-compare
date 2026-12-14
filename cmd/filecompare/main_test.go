@@ -38,7 +38,8 @@ func TestDryRunThenRealRun(t *testing.T) {
 	if code := run([]string{o, n, out, "--dry-run"}, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "DRY RUN") || !strings.Contains(stdout.String(), "Would move:             1") {
+	if !strings.Contains(stdout.String(), "DRY RUN") || !strings.Contains(stdout.String(), "Would move:             1") ||
+		!strings.Contains(stdout.String(), "(compression 90.0%)") || !strings.Contains(stdout.String(), "AV1 compression:        90.0%") {
 		t.Errorf("output: %s", stdout.String())
 	}
 	if _, err := os.Stat(filepath.Join(out, "a.mkv")); err == nil {

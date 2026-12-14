@@ -126,7 +126,7 @@ func TestFullRunMovesWinners(t *testing.T) {
 		t.Fatalf("step %d, plan %v, err %v", m.step, m.Plan(), m.planErr)
 	}
 	s := screen(m)
-	for _, want := range []string{"a.mp4", "b.mkv", "c.mkv", "AV1", "original", "missing AV1", "Pairs: 2"} {
+	for _, want := range []string{"a.mp4", "b.mkv", "c.mkv", "AV1", "original", "missing AV1", "Pairs: 2", "Compression", "80.0%", "5.0%", "AV1 compression: 42.5%"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("preview missing %q:\n%s", want, s)
 		}
@@ -281,6 +281,14 @@ func TestWindowResize(t *testing.T) {
 	mm, _ := m.Update(tea.WindowSizeMsg{Width: 60, Height: 15})
 	if s := mm.(Model).render(); !strings.Contains(s, "a.mp4") {
 		t.Errorf("small window lost rows:\n%s", s)
+	}
+	narrow, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
+	if s := narrow.(Model).render(); !strings.Contains(s, "Compression") || strings.Contains(s, "Kept") {
+		t.Errorf("80 columns should show Compression and drop Kept:\n%s", s)
+	}
+	wide, _ := narrow.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
+	if s := wide.(Model).render(); !strings.Contains(s, "Compression") || !strings.Contains(s, "Kept") || !strings.Contains(s, "a.mp4") {
+		t.Errorf("140 columns should show every column:\n%s", s)
 	}
 }
 

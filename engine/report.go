@@ -30,6 +30,13 @@ func HumanSize(n int64) string {
 	return ""
 }
 
+func compression(d *Decision) string {
+	if p, ok := d.CompressionPercent(); ok {
+		return strconv.FormatFloat(p, 'f', 1, 64)
+	}
+	return ""
+}
+
 func pct(d *Decision) string {
 	if p, ok := d.SavedPercent(); ok {
 		return strconv.FormatFloat(p, 'f', 1, 64)
@@ -46,7 +53,7 @@ func sizeOf(e *FileEntry) (raw, human string) {
 
 // CSVColumns is the CSV header.
 var CSVColumns = []string{
-	"file", "status", "original_path", "original_bytes", "new_path", "new_bytes",
+	"file", "status", "original_path", "original_bytes", "new_path", "new_bytes", "compression_percent",
 	"kept", "kept_bytes", "saved_bytes", "saved_percent", "output_path", "outcome", "note",
 }
 
@@ -81,11 +88,11 @@ func WriteCSV(p *Plan, path string) error {
 		if s, ok := d.SavedBytes(); ok {
 			saved = strconv.FormatInt(s, 10)
 		}
-		_ = w.Write([]string{d.Name(), string(d.Status), origPath, origBytes, newPath, newBytes,
+		_ = w.Write([]string{d.Name(), string(d.Status), origPath, origBytes, newPath, newBytes, compression(d),
 			kept, keptBytes, saved, pct(d), d.Dest, string(d.Outcome), d.Note})
 	}
 	for _, wr := range p.Warnings {
-		_ = w.Write([]string{wr.Rel, "warning", "", "", "", "", "", "", "", "", "", "", wr.Folder + ": " + wr.Message})
+		_ = w.Write([]string{wr.Rel, "warning", "", "", "", "", "", "", "", "", "", "", "", wr.Folder + ": " + wr.Message})
 	}
 	w.Flush()
 	if err := w.Error(); err != nil {
@@ -116,7 +123,7 @@ func section(b *strings.Builder, title string, rows []*Decision, empty string) {
 		fmt.Fprintf(b, "<h2>%s</h2><p>%s</p>\n", esc(title), esc(empty))
 		return
 	}
-	fmt.Fprintf(b, "<h2>%s (%d)</h2><table><tr><th>File</th><th>Status</th><th>Original</th><th>New</th>"+
+	fmt.Fprintf(b, "<h2>%s (%d)</h2><table><tr><th>File</th><th>Status</th><th>Original</th><th>New</th><th>Compression</th>"+
 		"<th>Kept</th><th>Saved</th><th>Saved %%</th><th>Result</th><th>Note</th></tr>\n", esc(title), len(rows))
 	for _, d := range rows {
 		_, o := sizeOf(d.Original)
@@ -126,9 +133,13 @@ func section(b *strings.Builder, title string, rows []*Decision, empty string) {
 		if s, ok := d.SavedBytes(); ok {
 			saved = HumanSize(s)
 		}
-		fmt.Fprintf(b, "<tr><td>%s</td><td class='s-%s'>%s</td><td class='n'>%s</td><td class='n'>%s</td>"+
+		comp := compression(d)
+		if comp != "" {
+			comp += "%"
+		}
+		fmt.Fprintf(b, "<tr><td>%s</td><td class='s-%s'>%s</td><td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td>"+
 			"<td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td><td>%s</td><td>%s</td></tr>\n",
-			esc(d.Name()), d.Status, d.Status.Label(), o, n, k, saved, pct(d),
+			esc(d.Name()), d.Status, d.Status.Label(), o, n, comp, k, saved, pct(d),
 			strings.ReplaceAll(string(d.Outcome), "_", " "), esc(d.Note))
 	}
 	b.WriteString("</table>\n")
@@ -169,6 +180,7 @@ func RenderHTML(p *Plan, when time.Time) string {
 		{"Already in Output", strconv.Itoa(s.AlreadyDone)},
 		{"Errors", strconv.Itoa(s.Errors + s.Failed)},
 		{"Warnings", strconv.Itoa(s.Warnings)},
+		{"AV1 compression", fmt.Sprintf("%.1f%%", s.CompressionPercent())},
 		{"Space saved", fmt.Sprintf("%s (%.1f%%)", HumanSize(s.SavedBytes()), s.SavedPercent())},
 		{"Original size", HumanSize(s.OriginalBytes)},
 		{"Output size", HumanSize(s.KeptBytes)},
