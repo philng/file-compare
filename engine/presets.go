@@ -296,7 +296,7 @@ func pickScenes(ctx context.Context, ffmpeg, src string, info *MediaInfo, work s
 
 var yavgRe = regexp.MustCompile(`lavfi\.signalstats\.YAVG=([0-9.]+)`)
 
-// viewClipPath names a saved clip, e.g. "film-dark-compact.mkv".
+// viewClipPath names a saved clip, e.g. "film-dark-small.mkv".
 // sampleSeconds is the total length of the samples extractSamples took.
 func sampleSeconds(o EncodeOptions, info *MediaInfo, n int) float64 {
 	if n == 1 && (info.Duration <= 0 || info.Duration < float64(o.Samples)*o.SampleSeconds*2) {

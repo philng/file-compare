@@ -34,7 +34,7 @@ Run `filecompare` with no arguments.
 
 4. **Read the results.** You see a summary, where the report was saved, and anything that needs a look. `enter` returns to the preview.
 
-5. **Encode from the app.** On the preview, `e` opens the encode screen. It lists what will be encoded and skipped. `p` switches between the quality and compact presets, `s` turns the quality search on or off, `+`/`-` adjusts the VMAF target (or the CRF when the search is off), and `b` toggles batching, and `t` compares the presets (below). `enter` starts. While it runs you see each CRF the search tried, then a progress bar for the encode. `esc` stops safely. It skips files predicted to lose the comparison at the threshold you set on the setup screen. When it's done, the encode report is written into New and `enter` takes you to the comparison. Your choices are remembered.
+5. **Encode from the app.** On the preview, `e` opens the encode screen. It lists what will be encoded and skipped. `p` switches between the fast and small presets, `s` turns the quality search on or off, `+`/`-` adjusts the VMAF target (or the CRF when the search is off), and `b` toggles batching, and `t` compares the presets (below). `enter` starts. While it runs you see each CRF the search tried, then a progress bar for the encode. `esc` stops safely. It skips files predicted to lose the comparison at the threshold you set on the setup screen. When it's done, the encode report is written into New and `enter` takes you to the comparison. Your choices are remembered.
 
 ## The command line
 
@@ -80,8 +80,10 @@ filecompare ~/Videos/original ~/Videos/av1 ~/Videos/keep             # then comp
 
 | `--preset` | Speed | VMAF target | Film grain | Use it for |
 | --- | --- | --- | --- | --- |
-| `quality` (default) | 6 | 95 | 8 | faster runs with an extra quality margin |
-| `compact` | 4 (about 2× slower) | 94 | 8 | smaller files, e.g. overnight batches |
+| `fast` (default) | 6 | 95 | 8 | quicker runs; bigger files |
+| `small` | 4 (about 2× slower) | 94 | 8 | noticeably smaller files, e.g. overnight batches |
+
+Both look about the same: one VMAF point is hard to see. The speed setting doesn't change the quality, because the search reaches the VMAF target either way. A slower speed reaches it with a smaller file.
 
 Not sure which to use? Try both on a few files that represent your library, such as a grainy film, a clean show and some animation:
 
@@ -90,17 +92,17 @@ filecompare compare-presets ~/Videos/original/film.mkv ~/Videos/original/show-s0
 filecompare compare-presets ~/Videos/original      # or let it pick from each batch group
 ```
 
-Given your Original folder, it sorts the videos into the same batch groups encode uses and tests a typical file of each group (the median size; `--per-group N` tests more). Then it also estimates the size and encode time of the whole folder for each preset, scaling each group from its tested files. In the app, press `t` on the encode screen: it shows the groups with their picks, and you can leave groups out (`space`) or try another file of a group (`←`/`→`). When it's done, `1` or `2` takes you back to the encode screen with quality or compact chosen. The app saves the clips in `New/filecompare-clips/`, which comparing and encoding ignore.
+Given your Original folder, it sorts the videos into the same batch groups encode uses and tests a typical file of each group (the median size; `--per-group N` tests more). Then it also estimates the size and encode time of the whole folder for each preset, scaling each group from its tested files. In the app, press `t` on the encode screen: it shows the groups with their picks, and you can leave groups out (`space`) or try another file of a group (`←`/`→`). When it's done, `1` or `2` takes you back to the encode screen with fast or small chosen. The app saves the clips in `New/filecompare-clips/`, which comparing and encoding ignore.
 
 It runs each preset's quality search on the same spread-out samples `encode` uses, then times an encode of those samples. It prints the CRF chosen, VMAF (mean and worst 5% of frames), the **estimated size and encode time for the whole file**, and a total per preset for all the files, so you know whether a batch is an overnight job or a weekend one. The size estimate replaces only the video at the samples' compression ratio, because audio and subtitles are copied. Expect estimates within about 10–20%. It takes a few minutes per file and writes nothing next to your videos.
 
-It also saves the darkest and the busiest 10 seconds of each file into `filecompare-clips/` (change with `--clips DIR`), as the original and as each preset encodes them, e.g. `film-dark-original.mkv`, `film-dark-quality.mkv`, `film-dark-compact.mkv`. Those are the scenes where VMAF is least reliable: banding in dark gradients, and grain and fine texture in busy scenes. A minute on your TV tells you more than the score.
+It also saves the darkest and the busiest 10 seconds of each file into `filecompare-clips/` (change with `--clips DIR`), as the original and as each preset encodes them, e.g. `film-dark-original.mkv`, `film-dark-fast.mkv`, `film-dark-small.mkv`. Those are the scenes where VMAF is least reliable: banding in dark gradients, and grain and fine texture in busy scenes. A minute on your TV tells you more than the score.
 
-Any option overrides the preset, e.g. `--preset compact --speed 5`. Audio, subtitles, chapters and HDR colour information are kept, and keyframes are placed every 10 seconds.
+Any option overrides the preset, e.g. `--preset small --speed 5`. Audio, subtitles, chapters and HDR colour information are kept, and keyframes are placed every 10 seconds.
 
 | Option | Meaning |
 | --- | --- |
-| `--preset NAME` | `quality` or `compact` |
+| `--preset NAME` | `fast` or `small` |
 | `--target-vmaf N` | VMAF score to reach (0 = off) |
 | `--crf N` | fixed CRF for every file, turns the search off |
 | `--speed N` | SVT-AV1 preset 0–13, lower is slower and smaller |

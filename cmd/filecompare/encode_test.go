@@ -80,8 +80,8 @@ func TestEncodeToggleAndPresets(t *testing.T) {
 	}{
 		{"fixed crf turns search off", []string{"-crf", "27"}, []string{"-crf 27", "film-grain=8", "-preset 6"}, []string{"libvmaf"}},
 		{"target 0 uses preset crf", []string{"-target-vmaf", "0"}, []string{"-crf 30"}, []string{"libvmaf"}},
-		{"compact preset", []string{"-preset", "compact", "-crf", "30"}, []string{"-preset 4", "film-grain=8"}, []string{"libvmaf"}},
-		{"override speed and grain", []string{"-preset", "compact", "-speed", "8", "-film-grain", "0", "-crf", "30"}, []string{"-preset 8", "tune=0 "}, []string{"film-grain"}},
+		{"small preset", []string{"-preset", "small", "-crf", "30"}, []string{"-preset 4", "film-grain=8"}, []string{"libvmaf"}},
+		{"override speed and grain", []string{"-preset", "small", "-speed", "8", "-film-grain", "0", "-crf", "30"}, []string{"-preset 8", "tune=0 "}, []string{"film-grain"}},
 		{"search", nil, []string{"libvmaf", "-preset 6"}, nil},
 		{"keep real grain", []string{"-film-grain", "keep", "-crf", "30"}, []string{"enable-tf=0"}, []string{"film-grain="}},
 		{"batch off", []string{"-batch=false"}, []string{"libvmaf"}, nil},
@@ -160,7 +160,7 @@ func TestComparePresetsCommand(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, stderr.String())
 	}
 	s := stdout.String()
-	for _, want := range []string{"File", "quality", "compact", "VMAF", "Est. size", "Est. time", "vs quality", "Total (1 files)", "Clips to watch"} {
+	for _, want := range []string{"File", "fast", "small", "VMAF", "Est. size", "Est. time", "vs fast", "Total (1 files)", "Clips to watch"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in:\n%s", want, s)
 		}

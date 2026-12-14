@@ -60,7 +60,7 @@ filecompare ~/Videos/Original ~/Videos/New ~/Videos/Output      # move the keepe
 - **Matches by name, not extension.** `Show/S01/ep1.mp4` pairs with `Show/S01/ep1.mkv`, and subfolders are recreated in Output.
 - **Never loses a file.** Nothing is deleted or overwritten. Moves across drives are checksum-verified before the original is removed, a crash mid-move is finished or rolled back on the next run, only one run at a time can touch a folder, and a run won't start if Output's drive is too full.
 - **Encodes for quality, not a fixed setting.** `filecompare encode` test-encodes samples of each file and picks the smallest AV1 that still reaches a VMAF target (95 by default), with checks against bad frames, grain and truncated output. Files that wouldn't beat the original are skipped instead of wasting hours.
-- **Two presets, and a way to choose.** `quality` (faster) or `compact` (smaller, about 2× slower). `filecompare compare-presets` (or `t` on the encode screen) tries both on a few of your files and estimates the size and time for the whole library.
+- **Two presets, and a way to choose.** `fast` (bigger files) or `small` (noticeably smaller, about 2× slower). `filecompare compare-presets` (or `t` on the encode screen) tries both on a few of your files and estimates the size and time for the whole library.
 - **Reports and logs.** Every run writes a dark-themed HTML report, a CSV and a log of every decision and move.
 
 The [guide](docs/guide.md) has every key, option and rule.

@@ -55,7 +55,7 @@ type encodeState struct {
 func (m *Model) initEncode(presetName string, searchOff bool, vmaf float64, crf int) {
 	p := engine.EncodePreset(presetName)
 	if _, err := engine.EncodeOptionsFor(p); err != nil || p == "" {
-		p = engine.PresetQuality
+		p = engine.PresetFast
 	}
 	m.enc.preset, m.enc.search, m.enc.batch = p, !searchOff, true
 	m.applyPreset()
@@ -165,10 +165,10 @@ func (m Model) handleEncodeKey(key string) (tea.Model, tea.Cmd) {
 			m.step = stepPreview
 			return m, nil
 		case "p":
-			if m.enc.preset == engine.PresetQuality {
-				m.enc.preset = engine.PresetCompact
+			if m.enc.preset == engine.PresetFast {
+				m.enc.preset = engine.PresetSmall
 			} else {
-				m.enc.preset = engine.PresetQuality
+				m.enc.preset = engine.PresetFast
 			}
 			m.applyPreset()
 		case "s":

@@ -64,19 +64,19 @@ func fixedCRF(crf int) EncodeOptions {
 }
 
 func TestPresets(t *testing.T) {
-	q, err := EncodeOptionsFor(PresetQuality)
+	q, err := EncodeOptionsFor(PresetFast)
 	if err != nil || q.Preset != 6 || q.TargetVMAF != 95 || q.FilmGrain != 8 || q.KeyframeSeconds != 10 {
-		t.Errorf("quality = %+v, %v", q, err)
+		t.Errorf("fast = %+v, %v", q, err)
 	}
-	c, err := EncodeOptionsFor(PresetCompact)
+	c, err := EncodeOptionsFor(PresetSmall)
 	if err != nil || c.Preset != 4 || c.TargetVMAF != 94 || c.FilmGrain != 8 {
-		t.Errorf("compact = %+v, %v", c, err)
+		t.Errorf("small = %+v, %v", c, err)
 	}
 	if _, err := EncodeOptionsFor("tiny"); err == nil {
 		t.Error("unknown preset accepted")
 	}
 	if d := DefaultEncodeOptions(); d.Preset != q.Preset || d.TargetVMAF != q.TargetVMAF || d.FilmGrain != q.FilmGrain {
-		t.Error("default is not the quality preset")
+		t.Error("default is not the fast preset")
 	}
 }
 
