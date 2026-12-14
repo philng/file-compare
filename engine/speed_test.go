@@ -171,7 +171,7 @@ func TestSameSceneEncodedOnce(t *testing.T) {
 func TestComparePresetsReportsProgress(t *testing.T) {
 	base := t.TempDir()
 	f := filepath.Join(base, "film.mkv")
-	makeVideoFile(t, f, 110, 600000)
+	makeVideoFile(t, f, 108, 600000) // VMAF 93 (the presets' target) at CRF 30
 	opts, _ := fakeOptions(t, fakeDefaults())
 	var events []PresetProgress
 	res, err := ComparePresets(context.Background(), []string{f}, PresetCompareOptions{

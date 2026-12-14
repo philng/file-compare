@@ -45,7 +45,9 @@ func piecewise(pts map[int]float64) func(c float64) float64 {
 // more than 5 (bisection of 10–55 takes 5 or 6 every time; v0.3.0 took
 // 4.84 on average, up to 7).
 func TestSearchOnCurvedScores(t *testing.T) {
+	// The curves below are built around VMAF 95.
 	o := DefaultEncodeOptions()
+	o.TargetVMAF = 95
 	type curve struct {
 		name      string
 		mean, low func(c float64) float64
