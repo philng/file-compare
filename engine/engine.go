@@ -8,15 +8,15 @@
 package engine
 
 import (
-	"context"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/philng/file-compare/internal/safety"
 )
 
 // DefaultThresholdPercent is the default rule: keep the original when it is at most this much
@@ -524,206 +524,8 @@ type RunOptions struct {
 	// OnEvent, if set, receives progress events. It is called from the
 	// goroutine running Run.
 	OnEvent func(Event)
-}
-
-// Execute moves each winner into the Output folder. With dryRun nothing is
-// written. Files already in Output are skipped, never overwritten, so a run
-// can be safely repeated or resumed.
-func Execute(plan *Plan, dryRun bool, progress ProgressFunc) {
-	_ = Run(context.Background(), plan, RunOptions{DryRun: dryRun, OnEvent: func(e Event) {
-		if progress != nil && e.Kind == FileFinished {
-			progress(e.Index, e.Total, e.Decision)
-		}
-	}})
-}
-
-// Run is Execute with cancellation and byte-level progress events. When ctx
-// is cancelled a cross-drive copy in progress is abandoned (its partial temp
-// file is removed and the source is left in place), the remaining files are marked Cancelled, and ctx.Err() is
-// returned.
-func Run(ctx context.Context, plan *Plan, opts RunOptions) error {
-	plan.DryRun = opts.DryRun
-	emit := func(e Event) {
-		if opts.OnEvent != nil {
-			opts.OnEvent(e)
-		}
-	}
-	var todo []*Decision
-	var runTotal int64
-	for _, d := range plan.Decisions {
-		if d.Dest != "" {
-			todo = append(todo, d)
-			runTotal += d.Winner.Size
-		}
-	}
-	var runDone int64
-	for i, d := range todo {
-		ev := Event{Index: i + 1, Total: len(todo), Decision: d, FileTotal: d.Winner.Size, RunTotal: runTotal}
-		if err := ctx.Err(); err != nil {
-			for _, rest := range todo[i:] {
-				rest.Outcome = Cancelled
-				rest.addNote("Run cancelled before this file")
-			}
-			return err
-		}
-		ev.Kind, ev.RunDone = FileStarted, runDone
-		emit(ev)
-		if _, err := os.Lstat(d.Dest); err == nil {
-			d.Outcome = SkippedExists
-			d.addNote("Output file already exists, not overwritten")
-		} else if opts.DryRun {
-			d.Outcome = Planned
-		} else {
-			base := runDone
-			res, err := moveFile(ctx, d.Winner.Path, d.Dest, func(n int64) {
-				ev.Kind, ev.FileDone, ev.RunDone = BytesCopied, n, base+n
-				emit(ev)
-			})
-			switch {
-			case err == nil && res.removeErr == nil:
-				d.Outcome = Moved
-			case err == nil:
-				// Copied across drives, but the original could not be removed.
-				d.Outcome = Copied
-				d.addNote("Copied to Output, but the source file could not be removed: " + errText(res.removeErr))
-			case ctx.Err() != nil:
-				d.Outcome = Cancelled
-				d.addNote("Move cancelled; source untouched, partial copy removed")
-			default:
-				d.Outcome = Failed
-				d.addNote("Move failed: " + err.Error())
-			}
-		}
-		runDone += d.Winner.Size
-		ev.Kind, ev.FileDone, ev.RunDone = FileFinished, d.Winner.Size, runDone
-		emit(ev)
-		if d.Outcome == Cancelled {
-			for _, rest := range todo[i+1:] {
-				rest.Outcome = Cancelled
-				rest.addNote("Run cancelled before this file")
-			}
-			return ctx.Err()
-		}
-	}
-	return nil
-}
-
-const copyChunk = 4 << 20
-
-type moveResult struct {
-	renamed   bool  // moved with a rename (same drive)
-	removeErr error // copied across drives, but removing the source failed
-}
-
-// renameFile is os.Rename; tests replace it to simulate moving across drives.
-var renameFile = os.Rename
-
-// moveFile moves src to dest without ever overwriting dest. On the same
-// drive this is an instant rename. Otherwise (or if the rename is refused)
-// the file is copied through a temporary name, the copy's size is checked
-// against the source, and only then is the source removed. If anything goes
-// wrong before that point the source is left untouched.
-func moveFile(ctx context.Context, src, dest string, progress func(int64)) (moveResult, error) {
-	if err := ctx.Err(); err != nil {
-		return moveResult{}, err
-	}
-	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-		return moveResult{}, err
-	}
-	info, err := os.Stat(src)
-	if err != nil {
-		return moveResult{}, err
-	}
-	if _, err := os.Lstat(dest); err == nil {
-		return moveResult{}, fmt.Errorf("%s already exists", dest)
-	}
-	if err := renameFile(src, dest); err == nil {
-		if progress != nil {
-			progress(info.Size())
-		}
-		return moveResult{renamed: true}, nil
-	}
-	// Different drive (or rename refused): copy, verify, then remove.
-	if err := copyFile(ctx, src, dest, progress); err != nil {
-		return moveResult{}, err
-	}
-	out, err := os.Stat(dest)
-	if err != nil {
-		return moveResult{}, err
-	}
-	if out.Size() != info.Size() {
-		_ = os.Remove(dest) // our own incomplete copy
-		return moveResult{}, fmt.Errorf("copy is %d bytes but the source is %d; source kept", out.Size(), info.Size())
-	}
-	return moveResult{removeErr: os.Remove(src)}, nil
-}
-
-// copyFile copies through a temporary name so an interrupted copy never
-// leaves a half-written file under the final name. It keeps the source's
-// modification time and checks ctx between chunks.
-func copyFile(ctx context.Context, src, dest string, progress func(int64)) (err error) {
-	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-		return err
-	}
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = in.Close() }()
-	info, err := in.Stat()
-	if err != nil {
-		return err
-	}
-	tmp := filepath.Join(filepath.Dir(dest), "."+filepath.Base(dest)+".filecompare-partial")
-	out, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err != nil {
-			_ = out.Close()
-			_ = os.Remove(tmp) // only ever our own partial temp file
-		}
-	}()
-	buf := make([]byte, copyChunk)
-	var done int64
-	for {
-		if err = ctx.Err(); err != nil {
-			return err
-		}
-		n, rerr := in.Read(buf)
-		if n > 0 {
-			if _, err = out.Write(buf[:n]); err != nil {
-				return err
-			}
-			done += int64(n)
-			if progress != nil {
-				progress(done)
-			}
-		}
-		if rerr == io.EOF {
-			break
-		}
-		if rerr != nil {
-			err = rerr
-			return err
-		}
-	}
-	if err = out.Sync(); err != nil {
-		return err
-	}
-	if err = out.Close(); err != nil {
-		return err
-	}
-	if _, statErr := os.Lstat(dest); statErr == nil {
-		err = fmt.Errorf("%s appeared during copy", dest)
-		return err
-	}
-	if err = os.Rename(tmp, dest); err != nil {
-		return err
-	}
-	_ = os.Chtimes(dest, info.ModTime(), info.ModTime())
-	return nil
+	// Log, if set, gets a line for every decision, move and error.
+	Log *safety.RunLog
 }
 
 // Summary totals a plan.

@@ -24,7 +24,7 @@ filecompare ~/Videos/original ~/Videos/av1 ~/Videos/keep --dry-run   # preview, 
 filecompare ~/Videos/original ~/Videos/av1 ~/Videos/keep             # do it
 ```
 
-Either way you get a report (`filecompare-report-<time>.html` and `.csv`) in the Output folder.
+Either way you get a report (`filecompare-report-<time>.html` and `.csv`) and a log (`.jsonl`) in the Output folder.
 
 ## Install
 
@@ -70,7 +70,7 @@ Run `filecompare` with no arguments.
    | `w` | show items that were skipped while scanning |
    | `esc` / `q` | change folders / quit |
 
-3. **Watch it move.** On the same drive a move is instant. Across drives, each file is copied, its size is checked, and only then is it removed from its folder, with progress bars showing how far along it is. `esc` cancels safely: a file part-way through stays in its folder.
+3. **Watch it move.** On the same drive a move is instant. Across drives, each file is copied, the copy is read back and its checksum compared with the original's, and only then is the original removed from its folder, with progress bars showing how far along it is. `esc` cancels safely: a file part-way through stays in its folder.
 
 4. **Read the results.** You see a summary, where the report was saved, and anything that needs a look. `enter` returns to the preview.
 
@@ -168,12 +168,17 @@ On macOS, `brew install ffmpeg` includes both.
 - If one folder has the same name twice, like `movie.mkv` and `movie.mp4`, that name is reported as an error and skipped.
 - Folders that can't be read, and symlinked files, show up as warnings. They're never dropped silently.
 - Running again is safe. Files moved by an earlier run are listed as "already in Output", and nothing in Output is overwritten.
+- Only one run at a time works on a set of folders. While moving, a `.filecompare.lock` file sits in Original, New and Output, so a second run (say, one in the app and one over SSH) stops with a message saying which run holds them. A lock left by a crashed run on the same machine is cleared automatically; if one is left on a network share by another machine, delete the file.
+- Before moving, it checks that Output's drive has room for everything that has to be copied there, and refuses to start if not. A dry run shows the space needed and free.
+- If the machine crashes or loses power mid-move, the next run finishes it: a copy that was fully written and verified has its original removed, and a half-written copy is deleted and the file moved again. Nothing is removed unless its checksum still matches.
 
 ### The report
 
 The HTML and CSV report lists:
 - totals: pairs, AV1 files kept, originals kept, files missing on either side, errors, and space saved (in GB and %)
 - every file, with its sizes, the percent saved and where it was moved
+
+The log (`filecompare-report-<time>.jsonl`, one JSON record per line) has the detail: why each file was kept, every move (from where to where, renamed or copied and checksum-verified), and every error. It's also what lets a later run finish a move a crash interrupted.
 
 Folders and options are remembered in `~/.config/filecompare/` (or your system's equivalent).
 

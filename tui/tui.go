@@ -7,6 +7,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -68,6 +69,8 @@ type Config struct {
 	Encode engine.EncodeOptions
 	// Now is used for report timestamps; nil means time.Now.
 	Now func() time.Time
+	// Version is recorded in each run log.
+	Version string
 }
 
 type (
@@ -80,6 +83,7 @@ type (
 		err       error
 		htmlPath  string
 		csvPath   string
+		logPath   string
 		reportErr error
 	}
 )
@@ -190,9 +194,18 @@ func (m *Model) startRun(dryRun bool) tea.Cmd {
 	ch := make(chan tea.Msg, 64)
 	m.events = ch
 	plan, outDir, now := m.plan, m.dirs[2], m.now()
+	version := m.cfg.Version
 	go func() {
 		var lastSent time.Time
-		err := engine.Run(ctx, plan, engine.RunOptions{DryRun: dryRun, OnEvent: func(e engine.Event) {
+		runLog, logErr := engine.OpenRunLog(plan, outDir, dryRun, now, version)
+		if logErr != nil && !dryRun {
+			// The log is also the crash journal: never move files without it.
+			err := fmt.Errorf("could not create the run log, so nothing was moved: %w", logErr)
+			html, csv, rerr := engine.WriteReports(plan, outDir, now)
+			ch <- doneMsg{err: err, htmlPath: html, csvPath: csv, reportErr: rerr}
+			return
+		}
+		err := engine.Run(ctx, plan, engine.RunOptions{DryRun: dryRun, Log: runLog, OnEvent: func(e engine.Event) {
 			// Byte updates are throttled; start/finish events always go through.
 			if e.Kind == engine.BytesCopied && time.Since(lastSent) < 100*time.Millisecond {
 				return
@@ -200,8 +213,9 @@ func (m *Model) startRun(dryRun bool) tea.Cmd {
 			lastSent = time.Now()
 			ch <- eventMsg{e}
 		}})
+		_ = engine.CloseRunLog(runLog, plan, err)
 		html, csv, rerr := engine.WriteReports(plan, outDir, now)
-		ch <- doneMsg{err: err, htmlPath: html, csvPath: csv, reportErr: rerr}
+		ch <- doneMsg{err: err, htmlPath: html, csvPath: csv, logPath: runLog.Path(), reportErr: rerr}
 	}()
 	return waitFor(ch)
 }
@@ -588,8 +602,10 @@ func (m Model) render() string {
 		r := m.result
 		heading := okStyle.Render("Done.")
 		switch {
-		case r.err != nil:
+		case errors.Is(r.err, context.Canceled):
 			heading = warnStyle.Render("Cancelled.")
+		case r.err != nil:
+			heading = errStyle.Render("Stopped: " + r.err.Error())
 		case m.dryRun:
 			heading = okStyle.Render("Dry run finished. Nothing was moved.")
 		}
@@ -606,6 +622,9 @@ func (m Model) render() string {
 			b.WriteString(errStyle.Render("Could not write report: "+r.reportErr.Error()) + "\n")
 		} else {
 			b.WriteString(dimStyle.Render("Report: ") + r.htmlPath + "\n" + dimStyle.Render("        ") + r.csvPath + "\n")
+		}
+		if r.logPath != "" {
+			b.WriteString(dimStyle.Render("Log:    ") + r.logPath + "\n")
 		}
 		b.WriteString("\n" + m.report.View() + "\n")
 		b.WriteString(help("↑↓", "scroll", "enter", "back to preview", "q", "quit"))
