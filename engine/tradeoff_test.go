@@ -180,3 +180,27 @@ func TestReportShowsSettledAndSpeed(t *testing.T) {
 		t.Errorf("note %q", c.note)
 	}
 }
+
+// The pick is scored again on every frame; if it falls short there, the
+// CRF steps down until it holds: the target, unless it had settled below.
+func TestFullRescoreStepsDown(t *testing.T) {
+	o := DefaultEncodeOptions()
+	o.MaxVMAFDrop = 0
+	mean := func(c int) float64 { return 100 - 0.25*float64(c) } // 93 at CRF 28
+	s, _ := curveSearcher(o, mean, func(c int) int64 { return int64(1000 * (70 - c)) }, func(int) float64 { return 1 })
+	inner := s.measure
+	s.measure = func(o EncodeOptions, c int) sampleResult {
+		r := inner(o, c)
+		r.subsampled = true
+		return r
+	}
+	// Every frame scores 0.6 lower than every 3rd: CRF 28 falls to 92.4,
+	// and 25 (93.15) is the highest that holds.
+	s.measureFull = func(_ EncodeOptions, c int) sampleResult {
+		return sampleResult{vmaf: mean(c) - 0.6, low: mean(c) - 2.6}
+	}
+	crf, r, _, err := s.quality(context.Background(), o.MinCRF, o.MaxCRF, 22)
+	if err != nil || crf != 25 || r.vmaf < o.TargetVMAF || r.subsampled {
+		t.Errorf("CRF %d, VMAF %.2f, subsampled %v, %v", crf, r.vmaf, r.subsampled, err)
+	}
+}

@@ -1121,6 +1121,8 @@ type searcher struct {
 	tried   map[int]sampleResult
 	// measure, if set, replaces encoding and scoring the samples (tests).
 	measure func(o EncodeOptions, crf int) sampleResult
+	// measureFull, if set, replaces the every-frame re-score (tests).
+	measureFull func(o EncodeOptions, crf int) sampleResult
 	// checkTime makes the search stop with errTooSlow when its first try
 	// shows the encode would take longer than MaxEncodeRatio allows.
 	checkTime bool
@@ -1336,8 +1338,14 @@ func (s *searcher) quality(ctx context.Context, lo, hi, start int) (crf int, r s
 		return 0, kr, note, err
 	}
 	// Scored on every frame it may fall just short: step down to a CRF
-	// that holds.
-	for !s.passesFloor(kr) && kcrf > lo {
+	// that holds (the target, or the floor where it settled below it).
+	holds := func(r sampleResult) bool {
+		if kcrf > crf {
+			return s.passesFloor(r)
+		}
+		return s.passes(r)
+	}
+	for !holds(kr) && kcrf > lo {
 		kcrf--
 		if _, err := s.try(ctx, kcrf); err != nil {
 			return 0, kr, note, err
@@ -1388,6 +1396,12 @@ func (s *searcher) points() []cachePoint {
 func (s *searcher) rescore(ctx context.Context, crf int) (sampleResult, error) {
 	r := s.tried[crf]
 	if !r.subsampled {
+		return r, nil
+	}
+	if s.measureFull != nil {
+		full := s.measureFull(s.o, crf)
+		r.vmaf, r.low, r.subsampled = full.vmaf, full.low, false
+		s.tried[crf] = r
 		return r, nil
 	}
 	files := r.scratch

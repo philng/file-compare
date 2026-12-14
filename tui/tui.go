@@ -153,6 +153,9 @@ func New(cfg Config) Model {
 	m.bar = progress.New(progress.WithDefaultBlend(), progress.WithWidth(50))
 	m.fileBar = progress.New(progress.WithDefaultBlend(), progress.WithWidth(50))
 	m.report = viewport.New()
+	// Wrap report lines (wide tables, long paths) rather than cut them off
+	// at the window's edge, where the estimated time column sat.
+	m.report.SoftWrap = true
 	m.table = table.New(table.WithFocused(true))
 	m.initEncode(saved.EncodePreset, saved.EncodeSearchOff, saved.EncodeTargetVMAF, saved.EncodeCRF)
 	m.gotoPicker(stepOriginal)
@@ -566,10 +569,26 @@ func errCount(n int) string {
 
 // View implements tea.Model.
 func (m Model) View() tea.View {
-	v := tea.NewView(m.render())
+	v := tea.NewView(fitWidth(m.render(), m.width))
 	v.AltScreen = true
 	v.WindowTitle = "filecompare"
 	return v
+}
+
+// fitWidth wraps every line wider than the terminal, at spaces where it
+// can, keeping colours. The terminal doesn't wrap the app's screen itself:
+// without this, the end of a long line (a path, the key help) is cut off.
+func fitWidth(s string, width int) string {
+	if width <= 0 {
+		return s
+	}
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		if lipgloss.Width(l) > width {
+			lines[i] = lipgloss.Wrap(l, width, "")
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (m Model) render() string {

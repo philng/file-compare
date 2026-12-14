@@ -10,6 +10,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/exp/teatest/v2"
 
 	"github.com/philng/file-compare/engine"
@@ -402,5 +403,51 @@ func TestSummaryWrapsToWidth(t *testing.T) {
 		if w := lipgloss.Width(line); w > 80 {
 			t.Errorf("summary line %d wide: %q", w, line)
 		}
+	}
+}
+
+// Lines wider than the terminal wrap instead of being cut off: the
+// terminal doesn't wrap the app's screen (PowerShell showed it first).
+func TestViewWrapsToTerminalWidth(t *testing.T) {
+	long := keyStyle.Render("enter") + " " + dimStyle.Render(strings.Repeat("word ", 30))
+	got := fitWidth("short\n"+long, 40)
+	lines := strings.Split(got, "\n")
+	if len(lines) < 4 || lines[0] != "short" {
+		t.Fatalf("%q", got)
+	}
+	for _, l := range lines {
+		if w := lipgloss.Width(l); w > 40 {
+			t.Errorf("line %d cells wide: %q", w, l)
+		}
+	}
+	if plain := ansi.Strip(strings.Join(lines[1:], " ")); strings.Count(plain, "word") != 30 || !strings.HasPrefix(plain, "enter word") {
+		t.Errorf("text lost: %q", plain)
+	}
+	if fitWidth(long, 0) != long {
+		t.Error("width 0 (unknown) changed the text")
+	}
+
+	// A real screen at 50 columns: every line fits.
+	f := setup(t)
+	m, _ := press(t, f.encodeModel(t), "enter", "enter", "enter", "e")
+	model, _ := m.Update(tea.WindowSizeMsg{Width: 50, Height: 40})
+	for _, l := range strings.Split(model.View().Content, "\n") {
+		if w := lipgloss.Width(l); w > 50 {
+			t.Errorf("encode screen line %d cells wide: %q", w, ansi.Strip(l))
+		}
+	}
+}
+
+// A narrow window wraps the reports' wide lines instead of cutting off
+// their last columns (compare-presets' estimated encode time).
+func TestReportWrapsInNarrowWindow(t *testing.T) {
+	f := setup(t)
+	m := f.model()
+	model, _ := m.Update(tea.WindowSizeMsg{Width: 60, Height: 40})
+	m = model.(Model)
+	m.report.SetContent("File  Preset  CRF  VMAF  worst 5%  Est. size  of original  Est. time 1h23m  (+0% size, 1.0× time vs fast)")
+	view := ansi.Strip(m.report.View())
+	if !strings.Contains(strings.Join(strings.Fields(view), ""), "Est.time1h23m") {
+		t.Errorf("estimated time cut off:\n%s", view)
 	}
 }

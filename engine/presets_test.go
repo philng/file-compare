@@ -131,12 +131,14 @@ func TestComparePresetsSavesClipsToWatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"dark-original", "busy-original", "dark-fast", "busy-fast", "dark-small", "busy-small"} {
+	// The fake's windows are all alike, so the darkest is also the
+	// busiest: one scene, saved once and named for both.
+	for _, name := range []string{"dark+busy-original", "dark+busy-fast", "dark+busy-small"} {
 		if st, err := os.Stat(filepath.Join(clips, "My Film-"+name+".mkv")); err != nil || st.Size() == 0 {
 			t.Errorf("missing clip %s", name)
 		}
 	}
-	if len(res[0].Clips) != 2 || len(res[1].Clips) != 2 {
+	if len(res[0].Clips) != 1 || len(res[1].Clips) != 1 {
 		t.Errorf("clips listed: %v %v", res[0].Clips, res[1].Clips)
 	}
 	// Ten 10-second windows spread over the 600 s file, then the chosen

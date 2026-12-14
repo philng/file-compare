@@ -366,7 +366,7 @@ func saveClips(ctx context.Context, o EncodeOptions, info *MediaInfo, file strin
 }
 
 type scene struct {
-	name    string // "dark" or "busy"
+	name    string // "dark", "busy", or "dark+busy" when one scene is both
 	path    string
 	seconds float64
 	whole   bool // the whole video stream, not a window of it
@@ -374,7 +374,8 @@ type scene struct {
 
 // pickScenes copies ten 10-second windows spread over the file and keeps
 // the darkest (lowest average luma) and the busiest (most bytes, i.e. the
-// hardest to compress). A short file gives a single window for both.
+// hardest to compress). When one window is both, or a short file gives a
+// single window, it is returned once as "dark+busy".
 func pickScenes(ctx context.Context, ffmpeg, src string, info *MediaInfo, work string) ([]scene, error) {
 	const windows = 10
 	n := windows
@@ -429,6 +430,11 @@ func pickScenes(ctx context.Context, ffmpeg, src string, info *MediaInfo, work s
 		if w.size > busy.size {
 			busy = w
 		}
+	}
+	if dark.path == busy.path {
+		// One scene is both: it's the hardest case anyway, so it is saved
+		// (and encoded) once, named for both.
+		return []scene{{"dark+busy", dark.path, secs, whole}}, nil
 	}
 	return []scene{{"dark", dark.path, secs, whole}, {"busy", busy.path, secs, whole}}, nil
 }

@@ -131,7 +131,7 @@ func TestShortFileClipsNotEncodedAgain(t *testing.T) {
 		t.Errorf("%d encodes, %d search VMAF scores, %d in all", encodes, vm, countVMAF(cmds()))
 	}
 	for _, r := range res {
-		if !r.WholeFile || len(r.Clips) != 2 {
+		if !r.WholeFile || len(r.Clips) != 1 || !strings.Contains(r.Clips[0], "dark+busy") {
 			t.Fatalf("%+v", r)
 		}
 		for _, c := range r.Clips {
@@ -170,7 +170,7 @@ func TestSameSceneEncodedOnce(t *testing.T) {
 		t.Errorf("clip encodes: %d", clipEncodes)
 	}
 	for _, r := range res {
-		if len(r.Clips) != 2 {
+		if len(r.Clips) != 1 {
 			t.Errorf("%+v", r)
 		}
 	}
