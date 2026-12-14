@@ -161,6 +161,7 @@ func RenderEncodeHTML(p *EncodePlan, when time.Time) string {
 	esc := html.EscapeString
 	var b strings.Builder
 	b.WriteString(HTMLHead("filecompare encode report"))
+	b.WriteString("<style>td.n{white-space:nowrap}</style>\n")
 	b.WriteString("<h1>filecompare encode report</h1>\n")
 	rule := fmt.Sprintf("skip files predicted to lose the comparison (threshold %g%%)", o.ThresholdPercent)
 	if o.AlwaysEncode || o.TargetVMAF == 0 {
