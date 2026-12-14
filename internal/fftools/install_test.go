@@ -85,7 +85,11 @@ func serve(t *testing.T, name, format string, data []byte) Pin {
 		_, _ = w.Write(data)
 	}))
 	t.Cleanup(srv.Close)
-	return Pin{Name: name, URL: srv.URL + "/" + name + "." + format, SHA256: hash(data), Format: format}
+	return onePin(name, srv.URL+"/"+name+"."+format, hash(data), format)
+}
+
+func onePin(name, url, sha, format string) Pin {
+	return Pin{Name: name, Archives: []Archive{{URL: url, SHA256: sha, Format: format}}}
 }
 
 func TestInstallTarXZ(t *testing.T) {
@@ -143,8 +147,8 @@ func TestInstallZipFromFile(t *testing.T) {
 	if err := os.WriteFile(archive, b, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	pin := Pin{Name: "zip-build", URL: "http://127.0.0.1:1/never-used.zip", SHA256: hash(b), Format: "zip"}
-	if _, err := Install(context.Background(), pin, InstallOptions{From: archive}); err != nil {
+	pin := onePin("zip-build", "http://127.0.0.1:1/never-used.zip", hash(b), "zip")
+	if _, err := Install(context.Background(), pin, InstallOptions{From: []string{archive}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, name, ok := Managed(); !ok || name != "zip-build" {
@@ -158,7 +162,7 @@ func TestInstallFailuresKeepThePreviousInstall(t *testing.T) {
 	cases := map[string]func(t *testing.T) (Pin, InstallOptions){
 		"checksum mismatch": func(t *testing.T) (Pin, InstallOptions) {
 			p := serve(t, "bad", "tar.xz", good)
-			p.SHA256 = strings.Repeat("0", 64)
+			p.Archives[0].SHA256 = strings.Repeat("0", 64)
 			return p, InstallOptions{}
 		},
 		"no ffprobe": func(t *testing.T) (Pin, InstallOptions) {
@@ -170,7 +174,7 @@ func TestInstallFailuresKeepThePreviousInstall(t *testing.T) {
 		"not found": func(t *testing.T) (Pin, InstallOptions) {
 			srv := httptest.NewServer(http.NotFoundHandler())
 			t.Cleanup(srv.Close)
-			return Pin{Name: "bad", URL: srv.URL + "/x.tar.xz", SHA256: hash(good), Format: "tar.xz"}, InstallOptions{}
+			return onePin("bad", srv.URL+"/x.tar.xz", hash(good), "tar.xz"), InstallOptions{}
 		},
 		"connection dropped": func(t *testing.T) (Pin, InstallOptions) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -183,7 +187,7 @@ func TestInstallFailuresKeepThePreviousInstall(t *testing.T) {
 				}
 			}))
 			t.Cleanup(srv.Close)
-			return Pin{Name: "bad", URL: srv.URL + "/x.tar.xz", SHA256: hash(good), Format: "tar.xz"}, InstallOptions{}
+			return onePin("bad", srv.URL+"/x.tar.xz", hash(good), "tar.xz"), InstallOptions{}
 		},
 		"not an archive": func(t *testing.T) (Pin, InstallOptions) {
 			return serve(t, "bad", "tar.xz", []byte("<html>rate limited</html>")), InstallOptions{}
@@ -253,24 +257,84 @@ func TestPinsMatchMiseToml(t *testing.T) {
 	}
 	for misePlatform, goPlatform := range map[string]string{"linux-x64": "linux/amd64", "linux-arm64": "linux/arm64", "windows-x64": "windows/amd64"} {
 		p := pins[goPlatform]
-		asset := filepath.Base(p.URL)
+		asset := filepath.Base(p.Archives[0].URL)
 		if ok, _ := filepath.Match(patterns[misePlatform], asset); !ok {
 			t.Errorf("%s: asset %s doesn't match mise.toml's %q", goPlatform, asset, patterns[misePlatform])
 		}
 	}
 	for plat, p := range pins {
-		if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(p.SHA256) || !strings.HasPrefix(p.URL, "https://github.com/BtbN/FFmpeg-Builds/releases/download/"+BuildTag+"/") ||
-			!strings.HasSuffix(p.URL, "/"+p.Name+"."+p.Format) {
-			t.Errorf("%s: bad pin %+v", plat, p)
+		if p.Name == "" || p.Builder == "" || len(p.Archives) == 0 {
+			t.Errorf("%s: incomplete pin %+v", plat, p)
+		}
+		for _, a := range p.Archives {
+			if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(a.SHA256) || !strings.HasPrefix(a.URL, "https://") || !strings.HasSuffix(a.URL, "."+a.Format) {
+				t.Errorf("%s: bad archive %+v", plat, a)
+			}
+		}
+		if strings.HasPrefix(plat, "linux/") || strings.HasPrefix(plat, "windows/") {
+			a := p.Archives[0]
+			if len(p.Archives) != 1 || !strings.HasPrefix(a.URL, "https://github.com/BtbN/FFmpeg-Builds/releases/download/"+BuildTag+"/") || !strings.HasSuffix(a.URL, "/"+p.Name+"."+a.Format) {
+				t.Errorf("%s: not the BtbN build on the mise.toml tag: %+v", plat, p)
+			}
 		}
 	}
-	for _, plat := range []string{"linux/amd64", "linux/arm64", "windows/amd64", "windows/arm64"} {
+	for _, plat := range []string{"linux/amd64", "linux/arm64", "windows/amd64", "windows/arm64", "darwin/amd64", "darwin/arm64"} {
 		goos, goarch, _ := strings.Cut(plat, "/")
 		if _, ok := PinFor(goos, goarch); !ok {
 			t.Errorf("no pin for %s", plat)
 		}
 	}
-	if _, ok := PinFor("darwin", "arm64"); ok {
-		t.Error("macOS has a pin; update UnsupportedHint")
+	if _, ok := PinFor("freebsd", "amd64"); ok {
+		t.Error("unexpected pin")
+	}
+}
+
+// macOS builds come as one zip per program.
+func TestInstallSeveralArchives(t *testing.T) {
+	t.Setenv(EnvDataDir, t.TempDir())
+	ffZip := zipped(t, []entry{{Exe("ffmpeg"), "ff"}})
+	probeZip := zipped(t, []entry{{Exe("ffprobe"), "probe"}})
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ffmpeg.zip", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(ffZip) })
+	mux.HandleFunc("/ffprobe.zip", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(probeZip) })
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	pin := Pin{Name: "two", Archives: []Archive{
+		{URL: srv.URL + "/ffmpeg.zip", SHA256: hash(ffZip), Format: "zip"},
+		{URL: srv.URL + "/ffprobe.zip", SHA256: hash(probeZip), Format: "zip"},
+	}}
+	var lastDone, lastTotal int64
+	got, err := Install(context.Background(), pin, InstallOptions{Progress: func(d, tot int64) { lastDone, lastTotal = d, tot }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := int64(len(ffZip) + len(probeZip)); lastDone != want || lastTotal != want {
+		t.Errorf("progress ended at %d of %d, want %d of %d", lastDone, lastTotal, want, want)
+	}
+	if b, _ := os.ReadFile(got.FFprobe); string(b) != "probe" {
+		t.Errorf("ffprobe = %q", b)
+	}
+
+	// From files, in any order; a missing or unknown file is refused.
+	dir := t.TempDir()
+	ffFile, probeFile, other := filepath.Join(dir, "ffmpeg.zip"), filepath.Join(dir, "ffprobe.zip"), filepath.Join(dir, "other.zip")
+	for name, b := range map[string][]byte{ffFile: ffZip, probeFile: probeZip, other: []byte("x")} {
+		if err := os.WriteFile(name, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srv.Close()
+	pin.Name = "two-from-files"
+	if _, err := Install(context.Background(), pin, InstallOptions{From: []string{ffFile}}); err == nil || !strings.Contains(err.Error(), "ffprobe.zip") {
+		t.Errorf("one file of two: %v", err)
+	}
+	if _, err := Install(context.Background(), pin, InstallOptions{From: []string{other, ffFile}}); err == nil || !strings.Contains(err.Error(), "not one of the expected files") {
+		t.Errorf("unknown file: %v", err)
+	}
+	if _, err := Install(context.Background(), pin, InstallOptions{From: []string{probeFile, ffFile}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, name, ok := Managed(); !ok || name != "two-from-files" {
+		t.Errorf("not installed: %q", name)
 	}
 }

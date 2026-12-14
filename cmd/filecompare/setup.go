@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"runtime"
 	"strings"
 
 	"github.com/philng/file-compare/engine"
@@ -18,12 +17,11 @@ import (
 
 const setupUsage = `Usage: filecompare setup-ffmpeg [options]
 
-Downloads a static ffmpeg and ffprobe with SVT-AV1 and VMAF (about 60 MB)
+Downloads a static ffmpeg and ffprobe with SVT-AV1 and VMAF (roughly 100 MB)
 for filecompare to use, checks its SHA-256 and installs it in filecompare's
 own data folder. Nothing is put on your PATH and no other ffmpeg is changed.
 encode, compare-presets and the app use this copy unless --ffmpeg is given.
-
-On macOS, install ffmpeg with Homebrew instead: brew install ffmpeg.
+Works on Linux, Windows and macOS (x64 and ARM).
 
 Options:
 `
@@ -42,6 +40,12 @@ func verifyTools(ctx context.Context, t fftools.Tools) error {
 	return engine.CheckVMAF(ctx, t.FFmpeg)
 }
 
+// fileList is a repeatable flag of file names.
+type fileList []string
+
+func (f *fileList) String() string     { return strings.Join(*f, ", ") }
+func (f *fileList) Set(v string) error { *f = append(*f, v); return nil }
+
 func runSetupFFmpeg(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("filecompare setup-ffmpeg", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -51,7 +55,8 @@ func runSetupFFmpeg(args []string, stdout, stderr io.Writer) int {
 	}
 	status := fs.Bool("status", false, "show which ffmpeg filecompare uses and whether it can encode")
 	remove := fs.Bool("remove", false, "delete the copy setup-ffmpeg installed")
-	from := fs.String("from", "", "install from this downloaded `archive` instead of downloading it (it must be the expected file)")
+	var from fileList
+	fs.Var(&from, "from", "install from this downloaded `archive` instead of downloading (repeat for each file; each must be an expected file)")
 	force := fs.Bool("force", false, "download and install again even if already installed")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -80,7 +85,7 @@ func runSetupFFmpeg(args []string, stdout, stderr io.Writer) int {
 		pin, ok = *pinOverride, true
 	}
 	if !ok {
-		fmt.Fprintln(stderr, fftools.UnsupportedHint(runtime.GOOS))
+		fmt.Fprintln(stderr, fftools.UnsupportedHint())
 		return 1
 	}
 	if t, name, ok := fftools.Managed(); ok && name == pin.Name && !*force {
@@ -91,14 +96,17 @@ func runSetupFFmpeg(args []string, stdout, stderr io.Writer) int {
 	}
 
 	live := interactive()
-	if *from != "" {
-		fmt.Fprintf(stdout, "Installing ffmpeg from %s…\n", *from)
+	if len(from) > 0 {
+		fmt.Fprintf(stdout, "Installing ffmpeg from %s…\n", strings.Join(from, ", "))
 	} else {
-		fmt.Fprintf(stdout, "Downloading ffmpeg (%s) from %s…\n", pin.Name, pin.URL)
+		fmt.Fprintf(stdout, "Downloading ffmpeg (%s) from:\n", pin.Name)
+		for _, a := range pin.Archives {
+			fmt.Fprintf(stdout, "  %s\n", a.URL)
+		}
 	}
 	last := -1
 	t, err := fftools.Install(ctx, pin, fftools.InstallOptions{
-		From:   *from,
+		From:   from,
 		Verify: verifyTools,
 		Progress: func(done, total int64) {
 			if !live || total <= 0 {
@@ -123,7 +131,7 @@ func runSetupFFmpeg(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "Installed and checked (SVT-AV1 and VMAF work): %s\n", t.FFmpeg)
 	fmt.Fprintln(stdout, "filecompare will use it from now on. It is not on your PATH, so other programs are unaffected.")
-	fmt.Fprintln(stdout, "ffmpeg is GPL software, built by BtbN/FFmpeg-Builds; its licence is next to it.")
+	fmt.Fprintf(stdout, "ffmpeg is GPL software; this build is by %s.\n", pin.Builder)
 	return 0
 }
 

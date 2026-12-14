@@ -20,9 +20,9 @@ import (
 
 // InstallOptions tune Install.
 type InstallOptions struct {
-	// From installs from an archive already on disk instead of downloading
-	// it. It is still checked against the pin's SHA-256.
-	From string
+	// From installs from archives already on disk instead of downloading
+	// them; each is matched to the pin by its SHA-256.
+	From []string
 	// Client downloads the archive; nil means http.DefaultClient, which
 	// honours HTTPS_PROXY.
 	Client *http.Client
@@ -38,11 +38,11 @@ type InstallOptions struct {
 // the licence, which the GPL asks to travel with them.
 func wanted() []string { return []string{Exe("ffmpeg"), Exe("ffprobe"), "LICENSE.txt"} }
 
-// Install downloads pin (or reads opts.From), checks its SHA-256, extracts
-// ffmpeg and ffprobe into Root()/pin.Name and makes that the installed
-// copy. Nothing counts as installed until every step has worked, so an
-// interrupted install leaves the previous one (or none) in use. Older
-// builds are removed afterwards.
+// Install downloads pin's archives (or reads opts.From), checks each
+// SHA-256, extracts ffmpeg and ffprobe into Root()/pin.Name and makes that
+// the installed copy. Nothing counts as installed until every step has
+// worked, so an interrupted install leaves the previous one (or none) in
+// use. Older builds are removed afterwards.
 func Install(ctx context.Context, pin Pin, opts InstallOptions) (Tools, error) {
 	root, err := Root()
 	if err != nil {
@@ -57,13 +57,26 @@ func Install(ctx context.Context, pin Pin, opts InstallOptions) (Tools, error) {
 	}
 	defer func() { _ = os.RemoveAll(work) }()
 
-	archive := filepath.Join(work, "archive."+pin.Format)
-	if err := fetch(ctx, pin, opts, archive); err != nil {
+	sources, err := matchFrom(pin, opts.From)
+	if err != nil {
 		return Tools{}, err
 	}
+	pw := &progressWriter{total: totalSize(ctx, pin, sources, opts.Client), fn: opts.Progress}
 	staged := filepath.Join(work, pin.Name)
-	if err := extract(archive, pin.Format, staged); err != nil {
-		return Tools{}, fmt.Errorf("unpacking %s: %w", path.Base(pin.URL), err)
+	found := map[string]bool{}
+	for i, a := range pin.Archives {
+		archive := filepath.Join(work, fmt.Sprintf("archive%d.%s", i, a.Format))
+		if err := fetch(ctx, a, sources[i], opts.Client, pw, archive); err != nil {
+			return Tools{}, err
+		}
+		if err := extract(archive, a.Format, staged, found); err != nil {
+			return Tools{}, fmt.Errorf("unpacking %s: %w", path.Base(a.URL), err)
+		}
+	}
+	for _, p := range []string{Exe("ffmpeg"), Exe("ffprobe")} {
+		if !found[p] {
+			return Tools{}, fmt.Errorf("unpacking %s: the download has no %s", pin.Name, p)
+		}
 	}
 	t := Tools{FFmpeg: filepath.Join(staged, Exe("ffmpeg")), FFprobe: filepath.Join(staged, Exe("ffprobe")), Source: SourceManaged}
 	if opts.Verify != nil {
@@ -87,6 +100,85 @@ func Install(ctx context.Context, pin Pin, opts InstallOptions) (Tools, error) {
 	return t, nil
 }
 
+// matchFrom pairs local files with the pin's archives by their SHA-256.
+// With no files, every archive is downloaded (empty names).
+func matchFrom(pin Pin, from []string) ([]string, error) {
+	sources := make([]string, len(pin.Archives))
+	if len(from) == 0 {
+		return sources, nil
+	}
+	for _, f := range from {
+		sum, err := fileSHA256(f)
+		if err != nil {
+			return nil, err
+		}
+		matched := false
+		for i, a := range pin.Archives {
+			if strings.EqualFold(sum, a.SHA256) {
+				sources[i], matched = f, true
+			}
+		}
+		if !matched {
+			return nil, fmt.Errorf("%s is not one of the expected files (SHA-256 %s); nothing was installed", f, sum)
+		}
+	}
+	for i, a := range pin.Archives {
+		if sources[i] == "" {
+			return nil, fmt.Errorf("also give %s (download it from %s)", path.Base(a.URL), a.URL)
+		}
+	}
+	return sources, nil
+}
+
+func fileSHA256(name string) (string, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// totalSize is the bytes to fetch, for progress: file sizes, or the sizes
+// the server reports. -1 when any is unknown.
+func totalSize(ctx context.Context, pin Pin, sources []string, client *http.Client) int64 {
+	if client == nil {
+		client = http.DefaultClient
+	}
+	var total int64
+	for i, a := range pin.Archives {
+		if sources[i] != "" {
+			st, err := os.Stat(sources[i])
+			if err != nil {
+				return -1
+			}
+			total += st.Size()
+			continue
+		}
+		if len(pin.Archives) == 1 {
+			return -1 // the GET's Content-Length is used instead
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodHead, a.URL, nil)
+		if err != nil {
+			return -1
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return -1
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || resp.ContentLength <= 0 {
+			return -1
+		}
+		total += resp.ContentLength
+	}
+	return total
+}
+
 // Remove deletes every installed build. Afterwards Resolve falls back to
 // PATH.
 func Remove() error {
@@ -97,27 +189,22 @@ func Remove() error {
 	return os.RemoveAll(root)
 }
 
-// fetch copies the archive to dst, hashing it on the way, and fails unless
-// the hash matches the pin.
-func fetch(ctx context.Context, pin Pin, opts InstallOptions, dst string) error {
-	var src io.Reader
-	total := int64(-1)
-	if opts.From != "" {
-		f, err := os.Open(opts.From)
+// fetch copies an archive (from local file src, or downloaded when src is
+// empty) to dst, hashing it on the way, and fails unless the hash matches.
+func fetch(ctx context.Context, a Archive, src string, client *http.Client, pw *progressWriter, dst string) error {
+	var r io.Reader
+	if src != "" {
+		f, err := os.Open(src)
 		if err != nil {
 			return err
 		}
 		defer func() { _ = f.Close() }()
-		if st, err := f.Stat(); err == nil {
-			total = st.Size()
-		}
-		src = f
+		r = f
 	} else {
-		client := opts.Client
 		if client == nil {
 			client = http.DefaultClient
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, pin.URL, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.URL, nil)
 		if err != nil {
 			return err
 		}
@@ -127,18 +214,19 @@ func fetch(ctx context.Context, pin Pin, opts InstallOptions, dst string) error 
 		}
 		defer func() { _ = resp.Body.Close() }()
 		if resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("downloading ffmpeg from %s: %s", pin.URL, resp.Status)
+			return fmt.Errorf("downloading ffmpeg from %s: %s", a.URL, resp.Status)
 		}
-		total = resp.ContentLength
-		src = resp.Body
+		if pw.total < 0 && resp.ContentLength > 0 && pw.done == 0 {
+			pw.total = resp.ContentLength
+		}
+		r = resp.Body
 	}
 	out, err := os.Create(dst)
 	if err != nil {
 		return err
 	}
 	h := sha256.New()
-	pw := &progressWriter{total: total, fn: opts.Progress}
-	_, err = io.Copy(io.MultiWriter(out, h, pw), contextReader{ctx, src})
+	_, err = io.Copy(io.MultiWriter(out, h, pw), contextReader{ctx, r})
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
@@ -148,8 +236,8 @@ func fetch(ctx context.Context, pin Pin, opts InstallOptions, dst string) error 
 		}
 		return fmt.Errorf("downloading ffmpeg: %w", err)
 	}
-	if got := hex.EncodeToString(h.Sum(nil)); !strings.EqualFold(got, pin.SHA256) {
-		return fmt.Errorf("the ffmpeg archive is not the expected file (SHA-256 %s, expected %s); nothing was installed", got, pin.SHA256)
+	if got := hex.EncodeToString(h.Sum(nil)); !strings.EqualFold(got, a.SHA256) {
+		return fmt.Errorf("%s is not the expected file (SHA-256 %s, expected %s); nothing was installed", path.Base(a.URL), got, a.SHA256)
 	}
 	return nil
 }
@@ -181,8 +269,8 @@ func (c contextReader) Read(b []byte) (int, error) {
 }
 
 // extract writes the wanted files from the archive, wherever they sit in
-// it, flat into dir. It fails if ffmpeg or ffprobe is missing.
-func extract(archive, format, dir string) error {
+// it, flat into dir, and records them in found.
+func extract(archive, format, dir string, found map[string]bool) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
@@ -190,7 +278,6 @@ func extract(archive, format, dir string) error {
 	for _, w := range wanted() {
 		want[w] = true
 	}
-	found := map[string]bool{}
 	write := func(name string, r io.Reader) error {
 		base := path.Base(strings.ReplaceAll(name, `\`, "/"))
 		if !want[base] || found[base] {
@@ -259,11 +346,6 @@ func extract(archive, format, dir string) error {
 		}
 	default:
 		return fmt.Errorf("unknown archive format %q", format)
-	}
-	for _, p := range []string{Exe("ffmpeg"), Exe("ffprobe")} {
-		if !found[p] {
-			return fmt.Errorf("the archive has no %s", p)
-		}
 	}
 	return nil
 }
