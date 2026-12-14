@@ -5,13 +5,14 @@
 - Keep the original when `original <= new × (1 + threshold/100)`, otherwise keep the new file. The default threshold is 15.
 - The match key is the path relative to the folder, minus the extension, lower-cased.
 - Default extensions: `.mkv .mp4 .m4v .avi .mov .webm .ts .m2ts .mts .wmv .flv .mpg .mpeg .vob .ogv .3gp`.
-- Copies are written to `.<name>.filecompare-partial`, then renamed, and the modification time is kept. A cancelled or failed copy removes its own temp file.
+- Winners are moved with a rename when Output is on the same drive. Otherwise they are copied to `.<name>.filecompare-partial`, renamed into place (keeping the modification time), size-checked against the source, and only then is the source removed. A cancelled or failed copy removes its own temp file and leaves the source in place. If the source can't be removed, the outcome is `copied` and both copies remain.
+- On a rerun, a file whose partner is gone but whose name is already in Output is reported as `already_in_output`.
 - The Output folder can't be the same as, inside, or contain either source folder (symlinks are resolved first).
 - Settings are stored in `<user config dir>/filecompare/settings.json`. `FILECOMPARE_CONFIG_DIR` overrides it, and the old `av1compare` folder is still read if it's there.
 
 ## Architecture
 
-- `engine/` does all the work: scanning, the 15% rule, copying, the summary and the HTML/CSV reports. It knows nothing about any UI. `engine.Run` reports progress as plain `engine.Event` values (file started, bytes copied, file finished) and stops cleanly when its `context` is cancelled.
+- `engine/` does all the work: scanning, the 15% rule, moving, the summary and the HTML/CSV reports. It knows nothing about any UI. `engine.Run` reports progress as plain `engine.Event` values (file started, bytes copied, file finished) and stops cleanly when its `context` is cancelled.
 - `tui/` is the Bubble Tea terminal UI. It only calls the engine's public API, so it can be swapped for another front end (e.g. a desktop UI) without touching the engine.
 - `cmd/filecompare/` picks the UI or the command line.
 

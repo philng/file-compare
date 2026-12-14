@@ -38,7 +38,7 @@ func TestDryRunThenRealRun(t *testing.T) {
 	if code := run([]string{o, n, out, "--dry-run"}, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "DRY RUN") || !strings.Contains(stdout.String(), "Would copy:             1") {
+	if !strings.Contains(stdout.String(), "DRY RUN") || !strings.Contains(stdout.String(), "Would move:             1") {
 		t.Errorf("output: %s", stdout.String())
 	}
 	if _, err := os.Stat(filepath.Join(out, "a.mkv")); err == nil {
@@ -106,10 +106,10 @@ func TestNoArgsOpensTUIOnlyInTerminal(t *testing.T) {
 	}
 
 	interactive = func() bool { return true }
-	if code := run([]string{"--threshold", "0", "--copy-missing"}, &buf, &buf); code != 0 || got == nil {
+	if code := run([]string{"--threshold", "0", "--include-missing"}, &buf, &buf); code != 0 || got == nil {
 		t.Fatalf("exit %d", code)
 	}
-	if !got.ThresholdSet || got.Options.ThresholdPercent != 0 || !got.Options.CopyMissing {
+	if !got.ThresholdSet || got.Options.ThresholdPercent != 0 || !got.Options.IncludeMissing {
 		t.Errorf("config %+v", got)
 	}
 	got = nil

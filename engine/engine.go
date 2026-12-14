@@ -1,10 +1,10 @@
 // Package engine pairs files from an Original folder and a New (re-encoded)
 // folder by their path relative to each folder, ignoring the extension,
-// decides which copy to keep, and copies the winner into a separate Output
+// decides which copy to keep, and moves the winner into a separate Output
 // folder.
 //
-// Nothing is ever deleted or modified in the Original or New folders, and
-// nothing that already exists in the Output folder is overwritten.
+// Only the winning file leaves its folder; the other copy stays where it is.
+// Nothing is deleted outright, and nothing already in Output is overwritten.
 package engine
 
 import (
@@ -36,7 +36,10 @@ const (
 	KeepOriginal    Status = "kept_original"
 	MissingNew      Status = "missing_new"      // in Original only
 	MissingOriginal Status = "missing_original" // in New only
-	Error           Status = "error"
+	// AlreadyDone: only one side is left and a file with this name is
+	// already in Output, i.e. it was moved there by an earlier run.
+	AlreadyDone Status = "already_in_output"
+	Error       Status = "error"
 )
 
 // Label is a human-readable name for the status.
@@ -50,6 +53,8 @@ func (s Status) Label() string {
 		return "Missing from New"
 	case MissingOriginal:
 		return "Missing from Original"
+	case AlreadyDone:
+		return "Already in Output"
 	default:
 		return "Error"
 	}
@@ -58,10 +63,11 @@ func (s Status) Label() string {
 type Outcome string
 
 const (
-	Planned       Outcome = "planned" // dry run: would copy
-	Copied        Outcome = "copied"
+	Planned       Outcome = "planned" // dry run: would move
+	Moved         Outcome = "moved"
+	Copied        Outcome = "copied" // moved across drives but the source could not be removed
 	SkippedExists Outcome = "skipped_exists"
-	NotCopied     Outcome = "not_copied"
+	NotMoved      Outcome = "not_moved"
 	Failed        Outcome = "failed"
 	Cancelled     Outcome = "cancelled"
 )
@@ -81,7 +87,7 @@ type Decision struct {
 	Status   Status
 	Note     string
 	Winner   *FileEntry
-	Dest     string // where the winner is copied, empty if nothing is copied
+	Dest     string // where the winner is moved, empty if nothing is moved
 	Outcome  Outcome
 }
 
@@ -137,8 +143,8 @@ type Options struct {
 	Extensions []string
 	// AllFiles considers every file regardless of extension.
 	AllFiles bool
-	// CopyMissing also copies originals with no re-encode into Output.
-	CopyMissing bool
+	// IncludeMissing also moves originals with no re-encode into Output.
+	IncludeMissing bool
 }
 
 // DefaultOptions returns the standard rules.
@@ -361,7 +367,7 @@ func extSet(opts Options) map[string]bool {
 }
 
 // BuildPlan scans both folders and decides what happens to every file.
-// Nothing is copied until Execute is called.
+// Nothing is moved until Execute or Run is called.
 func BuildPlan(original, newDir, output string, opts Options) (*Plan, error) {
 	if err := checkRoots(original, newDir, output); err != nil {
 		return nil, err
@@ -380,6 +386,18 @@ func BuildPlan(original, newDir, output string, opts Options) (*Plan, error) {
 	}
 	origFiles, origDupes := origScan.Files, origScan.Dupes
 	newFiles, newDupes := newScan.Files, newScan.Dupes
+
+	// Files already in Output (from an earlier run) explain why one side of a
+	// pair is now missing.
+	inOutput := map[string]*FileEntry{}
+	if info, err := os.Stat(output); err == nil && info.IsDir() {
+		if outScan, err := ScanFolder(output, "Output", exts); err == nil {
+			inOutput = outScan.Files
+			for k, v := range outScan.Dupes {
+				inOutput[k] = v[0]
+			}
+		}
+	}
 
 	keySet := map[string]bool{}
 	for _, m := range []map[string]*FileEntry{origFiles, newFiles} {
@@ -405,7 +423,7 @@ func BuildPlan(original, newDir, output string, opts Options) (*Plan, error) {
 	for _, k := range keys {
 		o, n := origFiles[k], newFiles[k]
 		od, nd := origDupes[k], newDupes[k]
-		d := &Decision{Key: k, Original: o, New: n, Outcome: NotCopied}
+		d := &Decision{Key: k, Original: o, New: n, Outcome: NotMoved}
 		switch {
 		case od != nil || nd != nil:
 			var names []string
@@ -420,12 +438,15 @@ func BuildPlan(original, newDir, output string, opts Options) (*Plan, error) {
 			}
 			d.Status = Error
 			d.Note = "Ambiguous: several files share this name with different extensions: " + strings.Join(names, ", ")
+		case (o == nil || n == nil) && inOutput[k] != nil:
+			d.Status = AlreadyDone
+			d.Note = "Already in Output from an earlier run (" + inOutput[k].Rel + "); left where it is"
 		case o != nil && n == nil:
 			d.Status = MissingNew
 			d.Note = "No re-encoded file found in New folder"
-			if opts.CopyMissing {
+			if opts.IncludeMissing {
 				d.Winner = o
-				d.addNote("original copied to Output")
+				d.addNote("original moved to Output")
 			}
 		case n != nil && o == nil:
 			d.Status = MissingOriginal
@@ -466,7 +487,7 @@ type EventKind int
 const (
 	// FileStarted is sent before a file is handled.
 	FileStarted EventKind = iota
-	// BytesCopied is sent while a file is being copied.
+	// BytesCopied is sent while a file is moved (once for a same-drive rename).
 	BytesCopied
 	// FileFinished is sent once a file is handled; Decision.Outcome is final.
 	FileFinished
@@ -476,8 +497,8 @@ const (
 // end (CLI, terminal UI, desktop UI) can consume it.
 type Event struct {
 	Kind     EventKind
-	Index    int // 1-based position among the files to copy
-	Total    int // number of files to copy
+	Index    int // 1-based position among the files to move
+	Total    int // number of files to move
 	Decision *Decision
 	// Bytes for the current file, and for the whole run.
 	FileDone, FileTotal int64
@@ -492,7 +513,7 @@ type RunOptions struct {
 	OnEvent func(Event)
 }
 
-// Execute copies each winner into the Output folder. With dryRun nothing is
+// Execute moves each winner into the Output folder. With dryRun nothing is
 // written. Files already in Output are skipped, never overwritten, so a run
 // can be safely repeated or resumed.
 func Execute(plan *Plan, dryRun bool, progress ProgressFunc) {
@@ -504,8 +525,8 @@ func Execute(plan *Plan, dryRun bool, progress ProgressFunc) {
 }
 
 // Run is Execute with cancellation and byte-level progress events. When ctx
-// is cancelled the file being copied is abandoned (its partial temp file is
-// removed), the remaining files are marked Cancelled, and ctx.Err() is
+// is cancelled a cross-drive copy in progress is abandoned (its partial temp
+// file is removed and the source is left in place), the remaining files are marked Cancelled, and ctx.Err() is
 // returned.
 func Run(ctx context.Context, plan *Plan, opts RunOptions) error {
 	plan.DryRun = opts.DryRun
@@ -541,19 +562,23 @@ func Run(ctx context.Context, plan *Plan, opts RunOptions) error {
 			d.Outcome = Planned
 		} else {
 			base := runDone
-			err := copyFile(ctx, d.Winner.Path, d.Dest, func(n int64) {
+			res, err := moveFile(ctx, d.Winner.Path, d.Dest, func(n int64) {
 				ev.Kind, ev.FileDone, ev.RunDone = BytesCopied, n, base+n
 				emit(ev)
 			})
 			switch {
+			case err == nil && res.removeErr == nil:
+				d.Outcome = Moved
 			case err == nil:
+				// Copied across drives, but the original could not be removed.
 				d.Outcome = Copied
+				d.addNote("Copied to Output, but the source file could not be removed: " + errText(res.removeErr))
 			case ctx.Err() != nil:
 				d.Outcome = Cancelled
-				d.addNote("Copy cancelled; partial file removed")
+				d.addNote("Move cancelled; source untouched, partial copy removed")
 			default:
 				d.Outcome = Failed
-				d.addNote("Copy failed: " + err.Error())
+				d.addNote("Move failed: " + err.Error())
 			}
 		}
 		runDone += d.Winner.Size
@@ -571,6 +596,54 @@ func Run(ctx context.Context, plan *Plan, opts RunOptions) error {
 }
 
 const copyChunk = 4 << 20
+
+type moveResult struct {
+	renamed   bool  // moved with a rename (same drive)
+	removeErr error // copied across drives, but removing the source failed
+}
+
+// renameFile is os.Rename; tests replace it to simulate moving across drives.
+var renameFile = os.Rename
+
+// moveFile moves src to dest without ever overwriting dest. On the same
+// drive this is an instant rename. Otherwise (or if the rename is refused)
+// the file is copied through a temporary name, the copy's size is checked
+// against the source, and only then is the source removed. If anything goes
+// wrong before that point the source is left untouched.
+func moveFile(ctx context.Context, src, dest string, progress func(int64)) (moveResult, error) {
+	if err := ctx.Err(); err != nil {
+		return moveResult{}, err
+	}
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		return moveResult{}, err
+	}
+	info, err := os.Stat(src)
+	if err != nil {
+		return moveResult{}, err
+	}
+	if _, err := os.Lstat(dest); err == nil {
+		return moveResult{}, fmt.Errorf("%s already exists", dest)
+	}
+	if err := renameFile(src, dest); err == nil {
+		if progress != nil {
+			progress(info.Size())
+		}
+		return moveResult{renamed: true}, nil
+	}
+	// Different drive (or rename refused): copy, verify, then remove.
+	if err := copyFile(ctx, src, dest, progress); err != nil {
+		return moveResult{}, err
+	}
+	out, err := os.Stat(dest)
+	if err != nil {
+		return moveResult{}, err
+	}
+	if out.Size() != info.Size() {
+		_ = os.Remove(dest) // our own incomplete copy
+		return moveResult{}, fmt.Errorf("copy is %d bytes but the source is %d; source kept", out.Size(), info.Size())
+	}
+	return moveResult{removeErr: os.Remove(src)}, nil
+}
 
 // copyFile copies through a temporary name so an interrupted copy never
 // leaves a half-written file under the final name. It keeps the source's
@@ -643,8 +716,9 @@ func copyFile(ctx context.Context, src, dest string, progress func(int64)) (err 
 // Summary totals a plan.
 type Summary struct {
 	Pairs, KeptNew, KeptOriginal, MissingNew, MissingOriginal, Errors int
+	AlreadyDone                                                       int
 	Warnings                                                          int
-	Copied, Planned, SkippedExists, Failed, Cancelled                 int
+	Moved, Copied, Planned, SkippedExists, Failed, Cancelled          int
 	OriginalBytes, KeptBytes, NewBytes                                int64 // matched pairs only
 }
 
@@ -672,10 +746,14 @@ func Summarize(p *Plan) Summary {
 			s.MissingNew++
 		case MissingOriginal:
 			s.MissingOriginal++
+		case AlreadyDone:
+			s.AlreadyDone++
 		case Error:
 			s.Errors++
 		}
 		switch d.Outcome {
+		case Moved:
+			s.Moved++
 		case Copied:
 			s.Copied++
 		case Planned:

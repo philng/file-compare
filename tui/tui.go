@@ -48,7 +48,7 @@ const (
 var stepTitles = [...]string{
 	stepOriginal: "Step 1 of 3 · Choose the Original folder",
 	stepNew:      "Step 2 of 3 · Choose the New (AV1) folder",
-	stepOutput:   "Step 3 of 3 · Choose the Output folder (kept files are copied here)",
+	stepOutput:   "Step 3 of 3 · Choose the Output folder (kept files are moved here)",
 }
 
 // Config sets up the UI. Empty folders fall back to the remembered ones.
@@ -126,8 +126,8 @@ func New(cfg Config) Model {
 			m.opts.ThresholdPercent = saved.ThresholdPercent
 		}
 	}
-	if saved.CopyMissing {
-		m.opts.CopyMissing = true
+	if saved.IncludeMissing {
+		m.opts.IncludeMissing = true
 	}
 	m.width, m.height = 100, 30
 	m.bar = progress.New(progress.WithDefaultBlend(), progress.WithWidth(50))
@@ -146,7 +146,7 @@ func (m *Model) gotoPicker(s step) {
 func (m *Model) save() {
 	_ = m.cfg.Store.Save(settings.Settings{
 		Original: m.dirs[0], New: m.dirs[1], Output: m.dirs[2],
-		ThresholdPercent: m.opts.ThresholdPercent, CopyMissing: m.opts.CopyMissing,
+		ThresholdPercent: m.opts.ThresholdPercent, IncludeMissing: m.opts.IncludeMissing,
 	})
 }
 
@@ -312,7 +312,7 @@ func (m Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.showWarnings = !m.showWarnings && len(m.plan.Warnings) > 0
 			return m, nil
 		case "c":
-			m.opts.CopyMissing = !m.opts.CopyMissing
+			m.opts.IncludeMissing = !m.opts.IncludeMissing
 			m.save()
 			return m, m.buildPlan()
 		}
@@ -377,6 +377,8 @@ func keepLabel(d *engine.Decision) string {
 		return "missing AV1"
 	case engine.MissingOriginal:
 		return "missing original"
+	case engine.AlreadyDone:
+		return "already in Output"
 	}
 	return "error"
 }
@@ -473,10 +475,10 @@ func (m Model) render() string {
 	case stepPreview:
 		b.WriteString(m.foldersLine() + "\n")
 		cm := "off"
-		if m.opts.CopyMissing {
+		if m.opts.IncludeMissing {
 			cm = "on"
 		}
-		b.WriteString(dimStyle.Render(fmt.Sprintf("Rule: keep the original if it is within %g%% of the AV1 size · copy originals with no AV1: %s", m.opts.ThresholdPercent, cm)) + "\n\n")
+		b.WriteString(dimStyle.Render(fmt.Sprintf("Rule: keep the original if it is within %g%% of the AV1 size · include originals with no AV1: %s", m.opts.ThresholdPercent, cm)) + "\n\n")
 		switch {
 		case m.planErr != nil:
 			b.WriteString(errStyle.Render("Error: "+m.planErr.Error()) + "\n\n")
@@ -498,10 +500,10 @@ func (m Model) render() string {
 			b.WriteString(m.table.View() + "\n")
 		}
 		if m.confirm {
-			b.WriteString(warnStyle.Render(fmt.Sprintf("Copy %d files (%s) into %s? Nothing is deleted or overwritten. y/n",
+			b.WriteString(warnStyle.Render(fmt.Sprintf("Move %d files (%s) into %s? The other copy of each stays where it is. Nothing is overwritten. y/n",
 				s.Planned, engine.HumanSize(plannedBytes(m.plan)), m.dirs[2])))
 		} else {
-			pairs := []string{"↑↓", "scroll", "d", "dry run", "r", "run", "+/-", "threshold", "c", "copy missing"}
+			pairs := []string{"↑↓", "scroll", "d", "dry run", "r", "run", "+/-", "threshold", "c", "include missing"}
 			if len(m.plan.Warnings) > 0 {
 				pairs = append(pairs, "w", "skipped items")
 			}
@@ -509,7 +511,7 @@ func (m Model) render() string {
 		}
 
 	case stepRunning:
-		verb := "Copying"
+		verb := "Moving"
 		if m.dryRun {
 			verb = "Dry run"
 		}
@@ -526,7 +528,7 @@ func (m Model) render() string {
 			b.WriteString("This file " + dimStyle.Render(fmt.Sprintf("%s / %s", engine.HumanSize(e.FileDone), engine.HumanSize(e.FileTotal))) + "\n")
 			b.WriteString(m.fileBar.ViewAs(ratio(e.FileDone, e.FileTotal)) + "\n\n")
 		}
-		b.WriteString(help("esc", "cancel (the file being copied is discarded, nothing else is touched)"))
+		b.WriteString(help("esc", "cancel (a file being copied across drives stays in its folder; nothing else is touched)"))
 
 	case stepDone:
 		r := m.result
@@ -535,14 +537,14 @@ func (m Model) render() string {
 		case r.err != nil:
 			heading = warnStyle.Render("Cancelled.")
 		case m.dryRun:
-			heading = okStyle.Render("Dry run finished. Nothing was copied.")
+			heading = okStyle.Render("Dry run finished. Nothing was moved.")
 		}
 		b.WriteString(heading + "\n\n")
 		s := m.summary
-		verb := "Copied"
-		n := s.Copied
+		verb := "Moved"
+		n := s.Moved + s.Copied
 		if m.dryRun {
-			verb, n = "Would copy", s.Planned
+			verb, n = "Would move", s.Planned
 		}
 		fmt.Fprintf(&b, "%s %d files · skipped %d already in Output\n", verb, n, s.SkippedExists)
 		b.WriteString(summaryLine(s) + "\n")
@@ -614,6 +616,7 @@ func (m Model) reportText() string {
 	})
 	section("Missing AV1 file", func(d *engine.Decision) bool { return d.Status == engine.MissingNew })
 	section("Missing original", func(d *engine.Decision) bool { return d.Status == engine.MissingOriginal })
+	section("Already in Output from an earlier run", func(d *engine.Decision) bool { return d.Status == engine.AlreadyDone })
 	section("Originals kept", func(d *engine.Decision) bool { return d.Status == engine.KeepOriginal })
 	section("Already in Output (not overwritten)", func(d *engine.Decision) bool { return d.Outcome == engine.SkippedExists })
 	if b.Len() == 0 {

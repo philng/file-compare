@@ -119,7 +119,7 @@ func runCmd(c tea.Cmd) tea.Msg {
 
 func screen(m Model) string { return m.render() }
 
-func TestFullRunCopiesWinners(t *testing.T) {
+func TestFullRunMovesWinners(t *testing.T) {
 	f := setup(t)
 	m, _ := press(t, f.model(), "enter", "enter", "enter")
 	if m.step != stepPreview || m.Plan() == nil {
@@ -140,24 +140,28 @@ func TestFullRunCopiesWinners(t *testing.T) {
 		t.Fatalf("step %d", m.step)
 	}
 	if info, err := os.Stat(filepath.Join(f.out, "a.mkv")); err != nil || info.Size() != 200 {
-		t.Error("AV1 file not copied")
+		t.Error("AV1 file not moved")
 	}
 	if info, err := os.Stat(filepath.Join(f.out, "b.mkv")); err != nil || info.Size() != 1000 {
-		t.Error("original not copied")
+		t.Error("original not moved")
 	}
 	if _, err := os.Stat(filepath.Join(f.out, "c.mkv")); err == nil {
-		t.Error("missing-AV1 file copied without copy-missing")
+		t.Error("missing-AV1 file moved without include-missing")
 	}
 	s = screen(m)
-	if !strings.Contains(s, "Done.") || !strings.Contains(s, "Copied 2 files") || !strings.Contains(s, "filecompare-report-") {
+	if !strings.Contains(s, "Done.") || !strings.Contains(s, "Moved 2 files") || !strings.Contains(s, "filecompare-report-") {
 		t.Errorf("done screen:\n%s", s)
 	}
 	if !strings.Contains(m.reportText(), "c.mkv") {
 		t.Error("report view should list the missing file")
 	}
 	// Sources untouched.
-	if info, _ := os.Stat(filepath.Join(f.n, "a.mkv")); info.Size() != 200 {
-		t.Error("source changed")
+	// Winners left their folders; the losing copies stayed.
+	if _, err := os.Stat(filepath.Join(f.n, "a.mkv")); err == nil {
+		t.Error("AV1 winner still in New")
+	}
+	if info, err := os.Stat(filepath.Join(f.n, "b.mkv")); err != nil || info.Size() != 950 {
+		t.Error("losing AV1 copy changed")
 	}
 }
 
@@ -175,7 +179,7 @@ func TestConfirmNoDoesNothing(t *testing.T) {
 func TestDryRunCopiesNothing(t *testing.T) {
 	f := setup(t)
 	m, _ := press(t, f.model(), "enter", "enter", "enter", "d")
-	if m.step != stepDone || !strings.Contains(screen(m), "Dry run finished") || !strings.Contains(screen(m), "Would copy 2 files") {
+	if m.step != stepDone || !strings.Contains(screen(m), "Dry run finished") || !strings.Contains(screen(m), "Would move 2 files") {
 		t.Fatalf("screen:\n%s", screen(m))
 	}
 	entries, _ := os.ReadDir(f.out)
@@ -191,7 +195,7 @@ func TestDryRunCopiesNothing(t *testing.T) {
 	}
 }
 
-func TestThresholdAndCopyMissingKeys(t *testing.T) {
+func TestThresholdAndIncludeMissingKeys(t *testing.T) {
 	f := setup(t)
 	m, _ := press(t, f.model(), "enter", "enter", "enter")
 	if engine.Summarize(m.Plan()).KeptOriginal != 1 {
@@ -205,11 +209,11 @@ func TestThresholdAndCopyMissingKeys(t *testing.T) {
 		t.Errorf("threshold %g, summary %+v", m.opts.ThresholdPercent, engine.Summarize(m.Plan()))
 	}
 	m, _ = press(t, m, "+", "c")
-	if m.opts.ThresholdPercent != 6 || !m.opts.CopyMissing || m.Plan().Decisions[2].Winner == nil {
+	if m.opts.ThresholdPercent != 6 || !m.opts.IncludeMissing || m.Plan().Decisions[2].Winner == nil {
 		t.Error("copy missing not applied")
 	}
 	saved, _ := f.store.Load()
-	if saved.ThresholdPercent != 6 || !saved.CopyMissing {
+	if saved.ThresholdPercent != 6 || !saved.IncludeMissing {
 		t.Errorf("settings not saved: %+v", saved)
 	}
 }
@@ -297,8 +301,8 @@ func TestProgramEndToEnd(t *testing.T) {
 		teatest.WithDuration(10*time.Second))
 	tm.Send(key("q"))
 	final := tm.FinalModel(t, teatest.WithFinalTimeout(5*time.Second)).(Model)
-	if s := engine.Summarize(final.Plan()); s.Copied != 2 {
-		t.Errorf("copied %d", s.Copied)
+	if s := engine.Summarize(final.Plan()); s.Moved != 2 {
+		t.Errorf("moved %d", s.Moved)
 	}
 }
 

@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/csv"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -113,11 +115,11 @@ func TestMissingBothSides(t *testing.T) {
 	}
 }
 
-func TestCopyMissing(t *testing.T) {
+func TestIncludeMissing(t *testing.T) {
 	o, n, out := dirs(t)
 	makeFile(t, filepath.Join(o, "only_orig.mkv"), 10)
 	opts := DefaultOptions()
-	opts.CopyMissing = true
+	opts.IncludeMissing = true
 	p := plan(t, o, n, out, opts)
 	Execute(p, false, nil)
 	if size(t, filepath.Join(out, "only_orig.mkv")) != 10 || p.Decisions[0].Status != MissingNew {
@@ -194,12 +196,12 @@ func TestEmptyNewFileKeepsOriginal(t *testing.T) {
 	}
 }
 
-func TestSourcesUntouchedAndDryRunCopiesNothing(t *testing.T) {
+func TestMoveWinnersLeavesLosersAndDryRunMovesNothing(t *testing.T) {
 	o, n, out := dirs(t)
 	makeFile(t, filepath.Join(o, "a.mkv"), 1000)
-	makeFile(t, filepath.Join(n, "a.mkv"), 100)
+	makeFile(t, filepath.Join(n, "a.mkv"), 100) // AV1 wins
 	makeFile(t, filepath.Join(o, "b.mkv"), 1000)
-	makeFile(t, filepath.Join(n, "b.mkv"), 990)
+	makeFile(t, filepath.Join(n, "b.mkv"), 990) // original wins
 	beforeO, beforeN := snapshot(t, o), snapshot(t, n)
 
 	p := plan(t, o, n, out, DefaultOptions())
@@ -212,32 +214,94 @@ func TestSourcesUntouchedAndDryRunCopiesNothing(t *testing.T) {
 	if _, err := os.Stat(out); err == nil {
 		t.Fatal("dry run created output")
 	}
+	if len(snapshot(t, o)) != len(beforeO) || len(snapshot(t, n)) != len(beforeN) {
+		t.Fatal("dry run changed a source folder")
+	}
 
 	p = plan(t, o, n, out, DefaultOptions())
 	Execute(p, false, nil)
 	for _, d := range p.Decisions {
-		if d.Outcome != Copied {
-			t.Errorf("outcome %s", d.Outcome)
+		if d.Outcome != Moved {
+			t.Errorf("%s: outcome %s", d.Name(), d.Outcome)
 		}
 	}
-	if len(snapshot(t, o)) != len(beforeO) || len(snapshot(t, n)) != len(beforeN) {
-		t.Error("source folders changed")
-	}
-	for k, v := range beforeO {
-		if snapshot(t, o)[k] != v {
-			t.Error("original changed")
+	// Winners left their folders...
+	for _, gone := range []string{filepath.Join(n, "a.mkv"), filepath.Join(o, "b.mkv")} {
+		if _, err := os.Stat(gone); err == nil {
+			t.Errorf("%s should have been moved", gone)
 		}
+	}
+	// ...losers stayed exactly as they were.
+	if snapshot(t, o)[filepath.Join(o, "a.mkv")] != beforeO[filepath.Join(o, "a.mkv")] ||
+		snapshot(t, n)[filepath.Join(n, "b.mkv")] != beforeN[filepath.Join(n, "b.mkv")] {
+		t.Error("losing copy changed")
 	}
 	if size(t, filepath.Join(out, "a.mkv")) != 100 || size(t, filepath.Join(out, "b.mkv")) != 1000 {
-		t.Error("wrong files copied")
+		t.Error("wrong files in Output")
 	}
 	entries, _ := os.ReadDir(out)
 	if len(entries) != 2 {
 		t.Errorf("leftover files in output: %v", entries)
 	}
+	if s := Summarize(p); s.Moved != 2 {
+		t.Errorf("summary %+v", s)
+	}
 }
 
-func TestCopyKeepsModTime(t *testing.T) {
+// crossDrive makes every rename fail, as it does between drives.
+func crossDrive(t *testing.T) {
+	orig := renameFile
+	renameFile = func(string, string) error {
+		return &os.LinkError{Op: "rename", Err: errors.New("invalid cross-device link")}
+	}
+	t.Cleanup(func() { renameFile = orig })
+}
+
+func TestMoveAcrossDrivesCopiesThenRemovesSource(t *testing.T) {
+	crossDrive(t)
+	o, n, out := dirs(t)
+	makeFile(t, filepath.Join(o, "a.mkv"), 10<<20)
+	makeFile(t, filepath.Join(n, "a.mkv"), 1<<20)
+	when := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+	os.Chtimes(filepath.Join(n, "a.mkv"), when, when)
+	p := plan(t, o, n, out, DefaultOptions())
+	Execute(p, false, nil)
+	if p.Decisions[0].Outcome != Moved {
+		t.Fatalf("outcome %s %q", p.Decisions[0].Outcome, p.Decisions[0].Note)
+	}
+	if _, err := os.Stat(filepath.Join(n, "a.mkv")); err == nil {
+		t.Error("source not removed after copy")
+	}
+	info, err := os.Stat(filepath.Join(out, "a.mkv"))
+	if err != nil || info.Size() != 1<<20 || !info.ModTime().Equal(when) {
+		t.Errorf("copy wrong: %v", info)
+	}
+	if size(t, filepath.Join(o, "a.mkv")) != 10<<20 {
+		t.Error("loser changed")
+	}
+}
+
+func TestMoveAcrossDrivesKeepsSourceIfItCannotBeRemoved(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs Unix permissions as a normal user")
+	}
+	crossDrive(t)
+	o, n, out := dirs(t)
+	makeFile(t, filepath.Join(o, "a.mkv"), 1000)
+	makeFile(t, filepath.Join(n, "a.mkv"), 100)
+	os.Chmod(n, 0o555) // can't remove files from New
+	t.Cleanup(func() { os.Chmod(n, 0o755) })
+	p := plan(t, o, n, out, DefaultOptions())
+	Execute(p, false, nil)
+	d := p.Decisions[0]
+	if d.Outcome != Copied || !strings.Contains(d.Note, "could not be removed") {
+		t.Fatalf("outcome %s %q", d.Outcome, d.Note)
+	}
+	if size(t, filepath.Join(n, "a.mkv")) != 100 || size(t, filepath.Join(out, "a.mkv")) != 100 {
+		t.Error("both copies should exist")
+	}
+}
+func TestMoveKeepsModTime(t *testing.T) {
 	o, n, out := dirs(t)
 	makeFile(t, filepath.Join(o, "a.mkv"), 1000)
 	makeFile(t, filepath.Join(n, "a.mkv"), 100)
@@ -264,16 +328,42 @@ func TestExistingOutputNeverOverwritten(t *testing.T) {
 
 func TestRerunIsSafe(t *testing.T) {
 	o, n, out := dirs(t)
-	makeFile(t, filepath.Join(o, "a.mkv"), 1000)
+	makeFile(t, filepath.Join(o, "a.mp4"), 1000)
 	makeFile(t, filepath.Join(n, "a.mkv"), 100)
+	makeFile(t, filepath.Join(o, "b.mkv"), 1000)
+	makeFile(t, filepath.Join(n, "b.mkv"), 990)
 	Execute(plan(t, o, n, out, DefaultOptions()), false, nil)
+	before := snapshot(t, out)
+
+	// Second run: each pair now has one side left, and its winner is in Output.
 	p := plan(t, o, n, out, DefaultOptions())
 	Execute(p, false, nil)
-	if p.Decisions[0].Outcome != SkippedExists {
-		t.Error("second run should skip")
+	s := Summarize(p)
+	if s.AlreadyDone != 2 || s.MissingNew != 0 || s.MissingOriginal != 0 || s.Moved != 0 {
+		t.Errorf("summary %+v", s)
+	}
+	for _, d := range p.Decisions {
+		if !strings.Contains(d.Note, "earlier run") {
+			t.Errorf("%s: note %q", d.Name(), d.Note)
+		}
+	}
+	after := snapshot(t, out)
+	if len(after) != len(before) {
+		t.Error("second run changed Output")
 	}
 }
 
+func TestExistingOutputBlocksMove(t *testing.T) {
+	o, n, out := dirs(t)
+	makeFile(t, filepath.Join(o, "a.mkv"), 1000)
+	makeFile(t, filepath.Join(n, "a.mkv"), 100)
+	makeFile(t, filepath.Join(out, "a.mkv"), 7)
+	p := plan(t, o, n, out, DefaultOptions())
+	Execute(p, false, nil)
+	if p.Decisions[0].Outcome != SkippedExists || size(t, filepath.Join(n, "a.mkv")) != 100 {
+		t.Error("source should stay when Output already has the name")
+	}
+}
 func TestProgressCallback(t *testing.T) {
 	o, n, out := dirs(t)
 	makeFile(t, filepath.Join(o, "a.mkv"), 1000)
@@ -363,7 +453,7 @@ func TestSummaryAndReports(t *testing.T) {
 func TestHTMLEscapesNames(t *testing.T) {
 	// Built in memory: '<' and '>' are not allowed in Windows filenames.
 	e := &FileEntry{Path: "a&<b>.mkv", Rel: "a&<b>.mkv", Size: 10}
-	p := &Plan{Decisions: []*Decision{{Key: "a&<b>", Original: e, Status: MissingNew, Outcome: NotCopied}}}
+	p := &Plan{Decisions: []*Decision{{Key: "a&<b>", Original: e, Status: MissingNew, Outcome: NotMoved}}}
 	if h := RenderHTML(p, time.Now()); strings.Contains(h, "a&<b>") || !strings.Contains(h, "a&amp;&lt;b&gt;") {
 		t.Error("filename not escaped")
 	}
@@ -393,6 +483,7 @@ func TestOutputInsideSourceViaSymlink(t *testing.T) {
 }
 
 func TestRunEvents(t *testing.T) {
+	crossDrive(t) // so the 10 MiB file is copied in chunks
 	o, n, out := dirs(t)
 	makeFile(t, filepath.Join(o, "a.mkv"), 10<<20)
 	makeFile(t, filepath.Join(n, "a.mkv"), 9<<20) // original kept, 10 MiB copied in chunks
@@ -449,6 +540,7 @@ func TestRunCancelledBeforeStart(t *testing.T) {
 }
 
 func TestRunCancelledMidCopyLeavesNoPartialFile(t *testing.T) {
+	crossDrive(t)
 	o, n, out := dirs(t)
 	makeFile(t, filepath.Join(o, "a.mkv"), 20<<20)
 	makeFile(t, filepath.Join(n, "a.mkv"), 1<<20)
@@ -474,5 +566,9 @@ func TestRunCancelledMidCopyLeavesNoPartialFile(t *testing.T) {
 	entries, _ := os.ReadDir(out)
 	if len(entries) != 0 {
 		t.Errorf("left files behind: %v", entries)
+	}
+	// Sources are untouched when a move is cancelled.
+	if size(t, filepath.Join(o, "a.mkv")) != 20<<20 || size(t, filepath.Join(n, "b.mkv")) != 1<<20 {
+		t.Error("source changed after cancel")
 	}
 }
