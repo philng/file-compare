@@ -27,6 +27,12 @@ func TestComparePresetsRunningShowsSteps(t *testing.T) {
 			t.Errorf("missing %q:\n%s", want, s)
 		}
 	}
+	// A finished preset shows its estimates as soon as it's done.
+	m, _ = m.updatePresets(presetsMsg{result: &engine.PresetResult{File: "/x/film.mkv", Preset: engine.PresetFast, CRF: 33, VMAF: 95.1,
+		FileBytes: 1000, Duration: 600, SampleSeconds: 60, SampleBytes: 100, Bytes: 40, SearchTime: time.Minute, SampleEncodeTime: 10 * time.Second}})
+	if s := screen(m); !strings.Contains(s, "film.mkv · fast: CRF 33, VMAF 95.10, about") || !strings.Contains(s, "about 2m40s to encode") {
+		t.Errorf("finished line:\n%s", s)
+	}
 	// A new file starts its list afresh; the overall bar never goes back.
 	m, _ = m.updatePresets(presetsMsg{started: "/x/show.mkv"})
 	if len(m.pre.tried) != 0 || m.pre.fileDone != 0 || m.pre.tested != 2 {

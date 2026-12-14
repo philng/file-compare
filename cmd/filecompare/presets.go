@@ -122,7 +122,7 @@ func runComparePresets(args []string, stdout, stderr io.Writer) int {
 			if live {
 				fmt.Fprint(stdout, "\r\033[K")
 			}
-			fmt.Fprintf(stdout, "  done: %s, %s\n", r.File, r.Preset)
+			fmt.Fprintf(stdout, "  done: %s, %s: %s\n", r.File, r.Preset, r.Summary())
 		},
 		OnProgress: func(p engine.PresetProgress) {
 			if p.File != lastFile {
