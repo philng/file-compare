@@ -5,6 +5,7 @@
 // It understands only the command lines the engine builds:
 //
 //   - ffprobe ... -show_streams FILE: prints JSON describing FILE.
+//   - ffmpeg -version: prints a version line.
 //   - ffmpeg -encoders / -filters: lists libsvtav1 and libvmaf.
 //   - ffmpeg ... -c:v copy ... OUT: copies the input (sample extraction).
 //   - ffmpeg ... -c:v libsvtav1 -crf N ... OUT: writes a fake AV1 file whose
@@ -78,6 +79,10 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	}
 	if has(args, "-show_streams") {
 		return probe(args[len(args)-1], stdout)
+	}
+	if len(args) == 1 && args[0] == "-version" {
+		fmt.Fprintln(stdout, "ffmpeg version fakeff Copyright (c) the filecompare tests")
+		return 0
 	}
 	if has(args, "-encoders") {
 		if os.Getenv(EnvNoSVT) != "1" {

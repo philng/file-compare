@@ -20,7 +20,7 @@ Put the `export` line in your shell profile so `mise upgrade` keeps working. Pin
 
 **By hand:** download the archive for your system from [Releases](https://github.com/philng/file-compare/releases), unpack it, and put `filecompare` (`filecompare.exe` on Windows) on your `PATH`.
 
-**For encoding** you also need ffmpeg with SVT-AV1 and VMAF. On macOS, `brew install ffmpeg`. On Linux and Windows, see [getting ffmpeg](docs/guide.md#encoding-to-av1) for a static build that installs through mise without touching the system.
+**For encoding** you also need ffmpeg with SVT-AV1 and VMAF. On macOS, `brew install ffmpeg`. On Linux and Windows, see [getting ffmpeg](docs/guide.md#getting-ffmpeg) for a static build that installs through mise without touching the system.
 
 ## Quick start
 

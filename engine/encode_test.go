@@ -2,10 +2,12 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/philng/file-compare/internal/fakeff"
 )
@@ -433,7 +435,7 @@ func TestMissingToolsReported(t *testing.T) {
 
 	opts.FFmpeg = filepath.Join(base, "no-such-ffmpeg")
 	plan, _ = BuildEncodePlan(o, filepath.Join(base, "n3"), "", opts)
-	if err := RunEncode(context.Background(), plan, EncodeRunOptions{}); err == nil || !strings.Contains(err.Error(), "install ffmpeg") {
+	if err := RunEncode(context.Background(), plan, EncodeRunOptions{}); !errors.Is(err, ErrTools) || !strings.Contains(err.Error(), "ffmpeg not found") {
 		t.Errorf("err = %v", err)
 	}
 }
@@ -485,5 +487,50 @@ func TestEncodeCancelledBeforeStart(t *testing.T) {
 	}
 	if plan.Jobs[0].Status != EncodeCancelled {
 		t.Errorf("%+v", plan.Jobs[0])
+	}
+}
+
+func TestCheckToolsErrorsMatchErrTools(t *testing.T) {
+	base := t.TempDir()
+	opts, _ := fakeOptions(t, DefaultEncodeOptions())
+	missing := opts
+	missing.FFprobe = filepath.Join(base, "no-such-ffprobe")
+	err := CheckTools(context.Background(), missing)
+	if !errors.Is(err, ErrTools) || !strings.Contains(err.Error(), "ffprobe not found") {
+		t.Errorf("missing ffprobe: %v", err)
+	}
+	t.Setenv(fakeff.EnvNoVMAF, "1")
+	err = CheckTools(context.Background(), opts)
+	if !errors.Is(err, ErrTools) || !strings.Contains(err.Error(), opts.FFmpeg) || !strings.Contains(err.Error(), "--crf") {
+		t.Errorf("no VMAF: %v", err)
+	}
+	if err := CheckTools(context.Background(), func() EncodeOptions { o := opts; o.TargetVMAF = 0; return o }()); err != nil {
+		t.Errorf("fixed CRF needs no VMAF: %v", err)
+	}
+}
+
+func TestEncodeLogRecordsFFmpeg(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeFile(t, filepath.Join(o, "a.mkv"), 100)
+	opts, _ := fakeOptions(t, DefaultEncodeOptions())
+	plan, err := BuildEncodePlan(o, n, "", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, err := OpenEncodeLog(plan, base, time.Now(), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runErr := RunEncode(context.Background(), plan, EncodeRunOptions{Log: log})
+	if err := CloseEncodeLog(log, plan, runErr); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(log.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"tools"`) || !strings.Contains(string(b), "ffmpeg version fakeff") {
+		t.Errorf("log does not record the ffmpeg used:\n%s", b)
 	}
 }

@@ -114,16 +114,22 @@ Any option overrides the preset, e.g. `--preset small --speed 5`. Audio, subtitl
 | `--threshold P` | the comparison's rule: skip files predicted to lose it (15) |
 | `--always-encode` | encode every file, even ones predicted to lose |
 | `--report-dir DIR` | where to write the encode report (default: New) |
-| `--ffmpeg`, `--ffprobe` | which programs to run |
+| `--ffmpeg`, `--ffprobe` | which programs to run (see [Getting ffmpeg](#getting-ffmpeg)) |
 | `-n`, `--dry-run`, `-q`, `--ext`, `--all-files` | as for comparing |
 
 **Encode report.** Each run writes `filecompare-encode-<date>-<time>.html` and `.csv` into New, in the same dark style as the comparison report. At the top are totals: files encoded, not worth encoding, skipped and failed, size before and after, space saved and time taken. Below that, every file is listed with its CRF and how it was chosen (search, batch, narrowed, cache or fixed), its batch group, VMAF mean and worst 5%, film grain, original and AV1 size (or the predicted size for skipped files), percent saved, encode time, and the reason it was skipped or failed. Scans ignore these report files, even with `--all-files`.
 
 It's safe to stop and restart. Each file is written under a hidden temporary name and only gets its real name when finished, `Ctrl+C` removes the half-written file, and a rerun skips everything already in New (or in Output, if you pass it).
 
+### Getting ffmpeg
+
 **It needs ffmpeg with SVT-AV1 and VMAF.** Many distribution builds lack VMAF. The easiest way to get a suitable one on Linux or Windows is the static build the project itself uses: copy the `[tools."github:BtbN/FFmpeg-Builds"]` section of this repo's [`mise.toml`](../mise.toml) into your global `~/.config/mise/config.toml` (under its `[tools]`), then run `mise install`. That puts a static `ffmpeg` and `ffprobe` on your `PATH` without touching the system.
 
 On macOS, `brew install ffmpeg` includes both.
+
+**Which ffmpeg is used.** `--ffmpeg`/`--ffprobe` win when given. Otherwise filecompare uses the copy it installed for itself, if there is one, and then `ffmpeg` and `ffprobe` on your `PATH`. Its own copy lives in filecompare's data folder (`~/.local/share/filecompare/ffmpeg` on Linux, `~/Library/Application Support/filecompare/ffmpeg` on macOS, `%LOCALAPPDATA%\filecompare\ffmpeg` on Windows; `FILECOMPARE_DATA_DIR` moves it) and is never put on your `PATH`, so it doesn't affect any other ffmpeg you have. Each encode log records which ffmpeg ran and its version.
+
+If the ffmpeg found can't encode, the error says which one was used and what it lacks (the SVT-AV1 encoder, or the VMAF filter that the quality search needs; `--crf` works without VMAF).
 
 ## How files are matched
 

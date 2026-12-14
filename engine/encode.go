@@ -418,26 +418,59 @@ type EncodeRunOptions struct {
 	Log *safety.RunLog
 }
 
+// ErrTools marks a CheckTools failure: ffmpeg or ffprobe is missing, can't
+// run, or lacks SVT-AV1 or VMAF. Front ends use it to offer a fix.
+var ErrTools = errors.New("no suitable ffmpeg")
+
+// toolsError is a CheckTools failure; it matches ErrTools.
+type toolsError struct{ msg string }
+
+func (e *toolsError) Error() string        { return e.msg }
+func (e *toolsError) Is(target error) bool { return target == ErrTools }
+
+// where names a program with the full path it resolves to, when that
+// differs, e.g. "ffmpeg (/usr/bin/ffmpeg)".
+func where(program string) string {
+	if p, err := exec.LookPath(program); err == nil && p != program {
+		return fmt.Sprintf("%s (%s)", program, p)
+	}
+	return program
+}
+
+// ffmpegVersion is the first line of "ffmpeg -version", for the log.
+func ffmpegVersion(ctx context.Context, ffmpeg string) string {
+	out, err := exec.CommandContext(ctx, ffmpeg, "-version").Output()
+	if err != nil {
+		return "version unknown"
+	}
+	line, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
+	return strings.TrimSpace(line)
+}
+
 // CheckTools verifies that ffmpeg and ffprobe run and that ffmpeg has the
-// SVT-AV1 encoder, and the VMAF filter when the search needs it.
+// SVT-AV1 encoder, and the VMAF filter when the search needs it. Its errors
+// match ErrTools.
 func CheckTools(ctx context.Context, opts EncodeOptions) error {
 	if _, err := exec.LookPath(opts.FFprobe); err != nil {
-		return fmt.Errorf("ffprobe not found (%s): install ffmpeg, or pass its location", opts.FFprobe)
+		return &toolsError{fmt.Sprintf("ffprobe not found (%s)", opts.FFprobe)}
 	}
 	out, err := exec.CommandContext(ctx, opts.FFmpeg, "-hide_banner", "-encoders").Output()
 	if err != nil {
-		return fmt.Errorf("ffmpeg could not be run (%s): install ffmpeg, or pass its location: %v", opts.FFmpeg, err)
+		if _, lerr := exec.LookPath(opts.FFmpeg); lerr != nil {
+			return &toolsError{fmt.Sprintf("ffmpeg not found (%s)", opts.FFmpeg)}
+		}
+		return &toolsError{fmt.Sprintf("%s could not be run: %v", where(opts.FFmpeg), err)}
 	}
 	if !strings.Contains(string(out), "libsvtav1") {
-		return errors.New("this ffmpeg has no SVT-AV1 encoder (libsvtav1); use a build that includes it")
+		return &toolsError{fmt.Sprintf("%s has no SVT-AV1 encoder (libsvtav1)", where(opts.FFmpeg))}
 	}
 	if opts.TargetVMAF > 0 {
 		out, err := exec.CommandContext(ctx, opts.FFmpeg, "-hide_banner", "-filters").Output()
 		if err != nil {
-			return fmt.Errorf("ffmpeg could not list its filters: %v", err)
+			return &toolsError{fmt.Sprintf("%s could not list its filters: %v", where(opts.FFmpeg), err)}
 		}
 		if !strings.Contains(string(out), "libvmaf") {
-			return errors.New("this ffmpeg has no VMAF filter (libvmaf), which target-quality search needs; use a build that includes it, or set a fixed CRF")
+			return &toolsError{fmt.Sprintf("%s has no VMAF filter (libvmaf), which the quality search needs; a fixed CRF (--crf) works without it", where(opts.FFmpeg))}
 		}
 	}
 	return nil
@@ -478,6 +511,8 @@ func RunEncode(ctx context.Context, plan *EncodePlan, opts EncodeRunOptions) err
 		}
 		return stop(err.Error(), err)
 	}
+	log.Event("tools", "", "Using "+where(plan.Options.FFmpeg)+": "+ffmpegVersion(ctx, plan.Options.FFmpeg),
+		map[string]any{"ffmpeg": plan.Options.FFmpeg, "ffprobe": plan.Options.FFprobe})
 	// A compare run moving files out of these folders, or a second encode,
 	// must not run at the same time.
 	unlock, skipped, err := safety.Lock("filecompare encode", plan.OriginalRoot, plan.NewRoot)

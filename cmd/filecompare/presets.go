@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/philng/file-compare/engine"
+	"github.com/philng/file-compare/internal/fftools"
 )
 
 const presetsUsage = `Usage: filecompare compare-presets [options] FILE...
@@ -47,8 +49,8 @@ func runComparePresets(args []string, stdout, stderr io.Writer) int {
 		fs.PrintDefaults()
 	}
 	clipsDir := fs.String("clips", "filecompare-clips", "`folder` for the dark- and busy-scene clips to watch (empty: don't save any)")
-	ffmpeg := fs.String("ffmpeg", "ffmpeg", "ffmpeg `program` to run")
-	ffprobe := fs.String("ffprobe", "ffprobe", "ffprobe `program` to run")
+	ffmpeg := fs.String("ffmpeg", "", "ffmpeg `program` to run (default: the copy from setup-ffmpeg, else ffmpeg on PATH)")
+	ffprobe := fs.String("ffprobe", "", "ffprobe `program` to run (default: from the same place as ffmpeg)")
 	perGroup := fs.Int("per-group", 1, "with a folder: how many typical files of each batch group to test")
 	var exts extList
 	fs.Var(&exts, "ext", "with a folder: only consider this `extension` (repeatable or comma-separated)")
@@ -60,6 +62,7 @@ func runComparePresets(args []string, stdout, stderr io.Writer) int {
 		fs.Usage()
 		return 2
 	}
+	tools := fftools.Resolve(*ffmpeg, *ffprobe)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	files := fs.Args()
@@ -72,7 +75,7 @@ func runComparePresets(args []string, stdout, stderr io.Writer) int {
 		}
 		original = files[0]
 		o := engine.DefaultEncodeOptions()
-		o.FFprobe, o.Extensions, o.AllFiles = *ffprobe, exts, *allFiles
+		o.FFprobe, o.Extensions, o.AllFiles = tools.FFprobe, exts, *allFiles
 		fmt.Fprintf(stdout, "Reading the videos in %s to group them…\n", original)
 		var warnings []engine.Warning
 		groups, warnings, err = engine.GroupOriginals(ctx, original, o, nil)
@@ -110,7 +113,7 @@ func runComparePresets(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "Running each preset on samples of %d file(s). This takes a few minutes per file.\n", len(files))
 	results, err := engine.ComparePresets(ctx, files, engine.PresetCompareOptions{
-		FFmpeg: *ffmpeg, FFprobe: *ffprobe, ClipsDir: *clipsDir, OriginalRoot: original,
+		FFmpeg: tools.FFmpeg, FFprobe: tools.FFprobe, ClipsDir: *clipsDir, OriginalRoot: original,
 		OnResult: func(r engine.PresetResult) {
 			fmt.Fprintf(stdout, "  done: %s, %s\n", r.File, r.Preset)
 		},
@@ -131,6 +134,9 @@ func runComparePresets(args []string, stdout, stderr io.Writer) int {
 			return 130
 		}
 		fmt.Fprintln(stderr, "error:", err)
+		if errors.Is(err, engine.ErrTools) {
+			fmt.Fprintf(stderr, "Used %s. %s\n", tools.Describe(), fftools.FixHint())
+		}
 		return 1
 	}
 	return 0

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/philng/file-compare/engine"
+	"github.com/philng/file-compare/internal/fftools"
 	"github.com/philng/file-compare/internal/safety"
 )
 
@@ -63,8 +65,8 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	alwaysEncode := fs.Bool("always-encode", false, "encode every file, even when the search predicts it would lose the comparison")
 	batch := fs.Bool("batch", true, "reuse the CRF found for similar files (same codec, size, frame rate, HDR, bitrate, or a folder holding a "+engine.BatchMarker+" file); -batch=false searches every file")
 	keyframe := fs.Float64("keyframe-seconds", def.KeyframeSeconds, "keyframe interval in `seconds`")
-	ffmpeg := fs.String("ffmpeg", def.FFmpeg, "ffmpeg `program` to run")
-	ffprobe := fs.String("ffprobe", def.FFprobe, "ffprobe `program` to run")
+	ffmpeg := fs.String("ffmpeg", "", "ffmpeg `program` to run (default: the copy from setup-ffmpeg, else ffmpeg on PATH)")
+	ffprobe := fs.String("ffprobe", "", "ffprobe `program` to run (default: from the same place as ffmpeg)")
 	var exts extList
 	fs.Var(&exts, "ext", "only encode this `extension` (repeatable or comma-separated); default: common video types")
 	allFiles := fs.Bool("all-files", false, "consider every file regardless of extension")
@@ -140,7 +142,8 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	if set["keyframe-seconds"] {
 		opts.KeyframeSeconds = *keyframe
 	}
-	opts.FFmpeg, opts.FFprobe = *ffmpeg, *ffprobe
+	tools := fftools.Resolve(*ffmpeg, *ffprobe)
+	opts.FFmpeg, opts.FFprobe = tools.FFmpeg, tools.FFprobe
 	opts.Extensions, opts.AllFiles = exts, *allFiles
 
 	output := ""
@@ -246,6 +249,9 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 		return 130
 	case runErr != nil:
 		fmt.Fprintln(stderr, "error:", runErr)
+		if errors.Is(runErr, engine.ErrTools) {
+			fmt.Fprintf(stderr, "Used %s. %s\n", tools.Describe(), fftools.FixHint())
+		}
 		return 1
 	case reportErr != nil:
 		fmt.Fprintln(stderr, "error: writing the report:", reportErr)

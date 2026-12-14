@@ -127,6 +127,9 @@ func TestEncodeCancelAndErrors(t *testing.T) {
 	if m.step != stepEncodeDone || !strings.Contains(screen(m), "libsvtav1") {
 		t.Errorf("missing encoder not reported:\n%s", screen(m))
 	}
+	if !strings.Contains(screen(m), "Getting ffmpeg") {
+		t.Errorf("no hint on how to get ffmpeg:\n%s", screen(m))
+	}
 
 	// Cancelling marks the files stopped and leaves nothing behind.
 	t.Setenv(fakeff.EnvNoSVT, "")
