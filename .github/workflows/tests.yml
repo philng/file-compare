@@ -1,7 +1,7 @@
 name: tests
 # Pull requests and main run on Linux only, to save Actions minutes.
-# macOS and Windows run before every release (see release.yml), or on demand:
-# Actions > tests > Run workflow.
+# Windows also runs before every release (see release.yml). Both macOS and
+# Windows run on demand: Actions > tests > Run workflow.
 on:
   push:
     branches: [main]

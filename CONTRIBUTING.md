@@ -46,8 +46,8 @@ Releases are built by [GoReleaser](https://goreleaser.com) (pinned in `mise.toml
 - **One click:** on GitHub go to **Actions → release → Run workflow**, enter a version such as `0.2.0`, and run it from `main`; or
 - **By tag:** `git tag v0.2.0 && git push origin v0.2.0`.
 
-The `release` workflow first runs the full checks on **Linux, macOS and Windows**. Only if all three pass does it create the tag (for the button) and publish: binaries for Linux/macOS/Windows on amd64 and arm64 with the version stamped in (`filecompare --version`), `.tar.gz` archives (`.zip` for Windows), checksums, and a changelog of the merged pull requests.
+The `release` workflow first runs the full checks on **Linux and Windows** in parallel. Only if both pass does it create the tag (for the button) and publish: binaries for Linux/macOS/Windows on amd64 and arm64 with the version stamped in (`filecompare --version`), `.tar.gz` archives (`.zip` for Windows), checksums, and a changelog of the merged pull requests. macOS isn't part of the release gate, because its runners are slow and cost 10× the minutes. Its binaries are still built and published, and you can test it on demand (below).
 
 ## CI
 
-To save GitHub Actions minutes, pull requests and pushes to `main` run the checks on **Linux only**, plus a snapshot release build. macOS and Windows run before every release, and on demand via **Actions → tests → Run workflow**. Pull requests are merged once Linux CI is green.
+To save GitHub Actions minutes, pull requests and pushes to `main` run the checks on **Linux only**, plus a snapshot release build. Windows also runs before every release. macOS and Windows both run on demand via **Actions → tests → Run workflow**. Go's module and build caches and the mise tools (Go, golangci-lint, ffmpeg) are cached between runs. The race detector runs on Linux only. Pull requests are merged once Linux CI is green.
