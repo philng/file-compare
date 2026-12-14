@@ -497,3 +497,19 @@ func TestParseProbe(t *testing.T) {
 		t.Errorf("args %v", g)
 	}
 }
+
+func TestEncodeCancelledBeforeStart(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeFile(t, filepath.Join(o, "a.mkv"), 100)
+	opts, _ := fakeOptions(t, fixedCRF(30))
+	plan, _ := BuildEncodePlan(o, n, "", opts)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := RunEncode(ctx, plan, EncodeRunOptions{}); err != context.Canceled {
+		t.Errorf("err = %v", err)
+	}
+	if plan.Jobs[0].Status != EncodeCancelled {
+		t.Errorf("%+v", plan.Jobs[0])
+	}
+}

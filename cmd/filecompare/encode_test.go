@@ -53,7 +53,7 @@ func TestEncodeCommand(t *testing.T) {
 		t.Fatalf("exit %d: %s\n%s", code, stderr.String(), stdout.String())
 	}
 	s := stdout.String()
-	for _, want := range []string{"target VMAF 95", "CRF 30: VMAF 95.00", "Encoded: CRF 30 (search), VMAF 95.0", "Encoded:        1", "Skipped:        1"} {
+	for _, want := range []string{"target VMAF 95", "CRF 30: VMAF 95.00 (worst 5%: 93.00)", "Encoded: CRF 30 (search), VMAF 95.0", "Encoded:        1", "Skipped:        1"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in:\n%s", want, s)
 		}
@@ -75,6 +75,7 @@ func TestEncodeToggleAndPresets(t *testing.T) {
 		{"compact preset", []string{"-preset", "compact", "-crf", "30"}, []string{"-preset 4", "psnr"}, []string{"libvmaf"}},
 		{"override speed and grain", []string{"-preset", "compact", "-speed", "8", "-film-grain", "0", "-crf", "30"}, []string{"-preset 8", "tune=0 "}, []string{"film-grain", "psnr"}},
 		{"search", nil, []string{"libvmaf", "-preset 6"}, nil},
+		{"keep real grain", []string{"-film-grain", "keep", "-crf", "30"}, []string{"enable-tf=0"}, []string{"film-grain="}},
 		{"batch off", []string{"-batch=false"}, []string{"libvmaf"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -147,11 +148,11 @@ func TestComparePresetsCommand(t *testing.T) {
 	mk(t, f, 600000)
 	ff, _ := fakeFF(t)
 	var stdout, stderr bytes.Buffer
-	if code := run(append([]string{"compare-presets", f, "-seconds", "30"}, ff...), &stdout, &stderr); code != 0 {
+	if code := run(append([]string{"compare-presets", f, "-seconds", "30", "-clips", filepath.Join(base, "clips")}, ff...), &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr.String())
 	}
 	s := stdout.String()
-	for _, want := range []string{"File", "quality", "compact", "VMAF", "vs quality"} {
+	for _, want := range []string{"File", "quality", "compact", "VMAF", "vs quality", "Clips to watch"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in:\n%s", want, s)
 		}

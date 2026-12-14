@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -79,5 +80,36 @@ func TestComparePresetsReportsProblems(t *testing.T) {
 	t.Setenv(fakeff.EnvNoVMAF, "1")
 	if _, err := ComparePresets(context.Background(), []string{a}, PresetCompareOptions{FFmpeg: opts.FFmpeg, FFprobe: opts.FFprobe}); err == nil || !strings.Contains(err.Error(), "libvmaf") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestComparePresetsSavesClipsToWatch(t *testing.T) {
+	base := t.TempDir()
+	f := filepath.Join(base, "My Film.mkv")
+	makeVideoFile(t, f, 110, 600000)
+	opts, cmds := fakeOptions(t, DefaultEncodeOptions())
+	clips := filepath.Join(base, "clips")
+	res, err := ComparePresets(context.Background(), []string{f}, PresetCompareOptions{FFmpeg: opts.FFmpeg, FFprobe: opts.FFprobe, ClipsDir: clips})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"dark-original", "busy-original", "dark-quality", "busy-quality", "dark-compact", "busy-compact"} {
+		if st, err := os.Stat(filepath.Join(clips, "My Film-"+name+".mkv")); err != nil || st.Size() == 0 {
+			t.Errorf("missing clip %s", name)
+		}
+	}
+	if len(res[0].Clips) != 2 || len(res[1].Clips) != 2 {
+		t.Errorf("clips listed: %v %v", res[0].Clips, res[1].Clips)
+	}
+	// Ten 10-second windows spread over the 600 s file, then the chosen
+	// scenes encoded at each preset's CRF.
+	windows := 0
+	for _, c := range cmds() {
+		if argValue(c, "-c:v") == "copy" && argValue(c, "-t") == "10.000" {
+			windows++
+		}
+	}
+	if windows != 10 {
+		t.Errorf("windows %d", windows)
 	}
 }

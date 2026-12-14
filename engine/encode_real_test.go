@@ -130,7 +130,8 @@ func TestRealFFmpegComparePresets(t *testing.T) {
 	base := t.TempDir()
 	f := filepath.Join(base, "clip.mp4")
 	makeVideo(t, f, "2")
-	res, err := ComparePresets(context.Background(), []string{f}, PresetCompareOptions{ClipSeconds: 60})
+	clips := filepath.Join(base, "clips")
+	res, err := ComparePresets(context.Background(), []string{f}, PresetCompareOptions{ClipSeconds: 60, ClipsDir: clips})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,8 +140,58 @@ func TestRealFFmpegComparePresets(t *testing.T) {
 	}
 	for _, r := range res {
 		t.Logf("%s: CRF %d grain %d VMAF %.2f %d bytes (%.0f%%) search %s encode %s", r.Preset, r.CRF, r.FilmGrain, r.VMAF, r.Bytes, r.Percent(), r.SearchTime, r.EncodeTime)
-		if r.Note == "" && (r.Bytes == 0 || r.VMAF <= 0) {
+		if r.Note == "" && (r.Bytes == 0 || r.VMAF <= 0 || len(r.Clips) != 2) {
 			t.Errorf("%+v", r)
 		}
+	}
+}
+
+func TestRealFFmpegKeepsHDR10(t *testing.T) {
+	opts := realFFmpeg(t, false)
+	if out, _ := exec.Command("ffmpeg", "-hide_banner", "-encoders").Output(); !strings.Contains(string(out), "libx265") {
+		t.Skip("no libx265 to make an HDR10 source")
+	}
+	opts.Preset, opts.CRF = 12, 35
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	src := filepath.Join(o, "hdr.mkv")
+	if err := os.MkdirAll(o, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+		"-f", "lavfi", "-i", "testsrc2=size=320x240:rate=24:duration=2",
+		"-c:v", "libx265", "-pix_fmt", "yuv420p10le",
+		"-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc",
+		"-x265-params", "log-level=error:hdr10=1:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,50):max-cll=1000,400",
+		src)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("making HDR10 source: %v\n%s", err, out)
+	}
+	info, err := Probe(context.Background(), "ffprobe", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ProbeHDR10(context.Background(), "ffprobe", src, info); err != nil {
+		t.Fatal(err)
+	}
+	if info.MasteringDisplay == "" || info.ContentLight != "1000,400" {
+		t.Fatalf("source metadata not read: %+v", info)
+	}
+	plan, _ := BuildEncodePlan(o, n, "", opts)
+	if err := RunEncode(context.Background(), plan, EncodeRunOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if j := plan.Jobs[0]; j.Status != EncodeDone {
+		t.Fatalf("%s: %s", j.Status, j.Note)
+	}
+	out, err := Probe(context.Background(), "ffprobe", filepath.Join(n, "hdr.mkv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ProbeHDR10(context.Background(), "ffprobe", filepath.Join(n, "hdr.mkv"), out); err != nil {
+		t.Fatal(err)
+	}
+	if !out.HDR() || out.ColorPrimaries != "bt2020" || out.MasteringDisplay != info.MasteringDisplay || out.ContentLight != "1000,400" {
+		t.Errorf("HDR10 not kept:\nsource %+v\noutput %+v", info, out)
 	}
 }

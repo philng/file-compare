@@ -3,6 +3,7 @@ package engine
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -50,6 +51,11 @@ func (p EncodePreset) Describe() string {
 // for grainy ones.
 const FilmGrainAuto = -1
 
+// FilmGrainKeep turns film-grain synthesis off and keeps the source's real
+// grain, at the cost of a bigger file: SVT-AV1's temporal filtering, which
+// smooths grain away, is turned off too.
+const FilmGrainKeep = -2
+
 // Grain detection thresholds: the luma PSNR between a sample and a strongly
 // denoised (hqdn3d) copy of it. Clean sources change little when denoised (high
 // PSNR); grainy ones change a lot.
@@ -71,10 +77,14 @@ type EncodeOptions struct {
 	// CRF is the fixed quality used when TargetVMAF is 0, and the first
 	// guess of the search otherwise. Lower is better quality, bigger file.
 	CRF int
+	// LowVMAFMargin also requires the worst 5% of frames to score at least
+	// TargetVMAF - LowVMAFMargin, so a bad scene can't hide in the average.
+	LowVMAFMargin float64
 	// MinCRF and MaxCRF bound the search.
 	MinCRF, MaxCRF int
-	// FilmGrain is SVT-AV1's film-grain denoise level (0 off, up to 50), or
-	// FilmGrainAuto.
+	// FilmGrain is SVT-AV1's film-grain denoise level (0 off, up to 50),
+	// FilmGrainAuto or FilmGrainKeep. A .filecompare-batch file can
+	// override it for a folder with grain=N|auto|keep.
 	FilmGrain int
 	// KeyframeSeconds sets the keyframe interval, scaled to each file's
 	// frame rate (scene cuts still get their own keyframes).
@@ -107,7 +117,7 @@ func DefaultEncodeOptions() EncodeOptions {
 func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 	o := EncodeOptions{
 		FFmpeg: "ffmpeg", FFprobe: "ffprobe",
-		Preset: 6, TargetVMAF: 95, CRF: 30, MinCRF: 10, MaxCRF: 55,
+		Preset: 6, TargetVMAF: 95, LowVMAFMargin: 5, CRF: 30, MinCRF: 10, MaxCRF: 55,
 		FilmGrain: 8, KeyframeSeconds: 10,
 		Samples: 4, SampleSeconds: 20, MaxEncodedPercent: 85, Batch: true,
 	}
@@ -131,12 +141,14 @@ func (o EncodeOptions) validate() error {
 		return errors.New("CRF must be between 1 and 63")
 	case o.TargetVMAF > 0 && (o.MinCRF < 1 || o.MaxCRF > 63 || o.MinCRF > o.MaxCRF):
 		return errors.New("the CRF search range must be within 1–63, minimum first")
-	case o.FilmGrain != FilmGrainAuto && (o.FilmGrain < 0 || o.FilmGrain > 50):
-		return errors.New("film grain must be auto or between 0 and 50")
+	case o.FilmGrain != FilmGrainAuto && o.FilmGrain != FilmGrainKeep && (o.FilmGrain < 0 || o.FilmGrain > 50):
+		return errors.New("film grain must be auto, keep, or between 0 and 50")
 	case o.KeyframeSeconds <= 0:
 		return errors.New("keyframe interval must be positive")
 	case o.needsSamples() && (o.Samples < 1 || o.SampleSeconds <= 0):
 		return errors.New("at least one sample of positive length is needed")
+	case o.LowVMAFMargin < 0:
+		return errors.New("the low-VMAF margin must be zero or positive")
 	case o.MaxEncodedPercent < 0:
 		return errors.New("maximum encoded size must be zero (off) or positive")
 	}
@@ -147,14 +159,22 @@ func (o EncodeOptions) needsSamples() bool {
 	return o.TargetVMAF > 0 || o.FilmGrain == FilmGrainAuto
 }
 
+// GrainLabel names a film-grain setting.
+func GrainLabel(g int) string {
+	switch g {
+	case FilmGrainAuto:
+		return "auto"
+	case FilmGrainKeep:
+		return "keep real grain"
+	}
+	return strconv.Itoa(g)
+}
+
 // Mode describes how quality is chosen, e.g. for a summary line.
 func (o EncodeOptions) Mode() string {
-	grain := strconv.Itoa(o.FilmGrain)
-	if o.FilmGrain == FilmGrainAuto {
-		grain = "auto"
-	}
+	grain := GrainLabel(o.FilmGrain)
 	if o.TargetVMAF > 0 {
-		return fmt.Sprintf("target VMAF %g (CRF %d–%d), speed %d, film grain %s", o.TargetVMAF, o.MinCRF, o.MaxCRF, o.Preset, grain)
+		return fmt.Sprintf("target VMAF %g, worst 5%% of frames ≥ %g (CRF %d–%d), speed %d, film grain %s", o.TargetVMAF, o.TargetVMAF-o.LowVMAFMargin, o.MinCRF, o.MaxCRF, o.Preset, grain)
 	}
 	return fmt.Sprintf("fixed CRF %d, speed %d, film grain %s", o.CRF, o.Preset, grain)
 }
@@ -347,6 +367,7 @@ type EncodeEvent struct {
 	Job          *EncodeJob
 	CRF          int
 	VMAF         float64
+	LowVMAF      float64 // 5th percentile of frame scores
 	Percent      float64
 	Speed        string
 }
@@ -399,6 +420,10 @@ func RunEncode(ctx context.Context, plan *EncodePlan, opts EncodeRunOptions) err
 		return nil
 	}
 	if err := CheckTools(ctx, plan.Options); err != nil {
+		if ctx.Err() != nil {
+			cancelRest(todo)
+			return ctx.Err()
+		}
 		return err
 	}
 	batch := loadBatchState(plan)
@@ -441,7 +466,10 @@ func cancelRest(jobs []*EncodeJob) {
 }
 
 func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *EncodeJob, emit func(EncodeEvent)) error {
-	o := plan.Options
+	o, err := applyBatchSettings(plan.Options, plan.OriginalRoot, j.Source.Rel)
+	if err != nil {
+		return err
+	}
 	info, err := Probe(ctx, o.FFprobe, j.Source.Path)
 	if err != nil {
 		return err
@@ -451,6 +479,16 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 		j.Status = EncodeSkipped
 		j.Note = "Already AV1; not re-encoded"
 		return nil
+	}
+	if info.DolbyVision == 5 {
+		j.Status = EncodeSkipped
+		j.Note = "Dolby Vision profile 5 has no HDR10 fallback, so the AV1 colours would be wrong; not encoded"
+		return nil
+	}
+	if info.HDR() {
+		if err := ProbeHDR10(ctx, o.FFprobe, j.Source.Path, info); err != nil {
+			return err
+		}
 	}
 	j.CRF, j.FilmGrain, j.CRFFrom = o.CRF, o.FilmGrain, FromFixed
 
@@ -533,6 +571,10 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 		_ = os.Remove(tmp)
 		return errors.New("ffmpeg produced no output")
 	}
+	if err := verifyEncode(ctx, o.FFprobe, info, tmp); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
 	if _, err := os.Lstat(j.Dest); err == nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("%s appeared during the encode; not overwritten", j.Dest)
@@ -543,6 +585,37 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 	}
 	j.OutputSize = out.Size()
 	j.Status = EncodeDone
+	if info.DolbyVision > 0 {
+		j.addNote(fmt.Sprintf("Dolby Vision (profile %d) layer dropped; the HDR base layer is kept", info.DolbyVision))
+	}
+	return nil
+}
+
+// verifyEncode checks a finished encode against its source, so a truncated
+// or broken file never reaches New, where it would look like a big saving.
+func verifyEncode(ctx context.Context, ffprobe string, src *MediaInfo, path string) error {
+	out, err := Probe(ctx, ffprobe, path)
+	if err != nil {
+		return fmt.Errorf("encode check failed: %w", err)
+	}
+	var problems []string
+	if out.Codec != "av1" {
+		problems = append(problems, "video is "+out.Codec+", not AV1")
+	}
+	if src.Duration > 0 {
+		if tol := math.Max(2, src.Duration*0.01); math.Abs(out.Duration-src.Duration) > tol {
+			problems = append(problems, fmt.Sprintf("length is %.1fs but the original is %.1fs", out.Duration, src.Duration))
+		}
+	}
+	if out.Audio != src.Audio {
+		problems = append(problems, fmt.Sprintf("%d audio tracks, original has %d", out.Audio, src.Audio))
+	}
+	if len(out.Subtitles) != len(src.Subtitles) {
+		problems = append(problems, fmt.Sprintf("%d subtitle tracks, original has %d", len(out.Subtitles), len(src.Subtitles)))
+	}
+	if len(problems) > 0 {
+		return errors.New("encode check failed, output discarded: " + strings.Join(problems, "; "))
+	}
 	return nil
 }
 
@@ -559,6 +632,15 @@ func videoArgs(o EncodeOptions, info *MediaInfo, crf, grain int) []string {
 	params := "tune=0"
 	if grain > 0 {
 		params += fmt.Sprintf(":film-grain=%d", grain)
+	} else if grain == FilmGrainKeep {
+		params += ":enable-tf=0"
+	}
+	// HDR10 static metadata, which ffmpeg does not always pass on itself.
+	if info.MasteringDisplay != "" {
+		params += ":mastering-display=" + info.MasteringDisplay
+	}
+	if info.ContentLight != "" {
+		params += ":content-light=" + info.ContentLight
 	}
 	args := []string{"-c:v", "libsvtav1", "-preset", strconv.Itoa(o.Preset), "-crf", strconv.Itoa(crf),
 		"-pix_fmt", "yuv420p10le", "-g", strconv.Itoa(gop), "-svtav1-params", params}
@@ -611,7 +693,6 @@ func extractSamples(ctx context.Context, o EncodeOptions, src string, info *Medi
 
 var (
 	psnrRe = regexp.MustCompile(`PSNR y:([0-9.]+|inf)`)
-	vmafRe = regexp.MustCompile(`VMAF score[:=]\s*([0-9.]+)`)
 )
 
 // grainPSNR compares each sample with a denoised copy of itself and
@@ -653,18 +734,20 @@ func grainLevel(psnr float64) int {
 }
 
 type sampleResult struct {
-	vmaf    float64
+	vmaf    float64 // mean over all sample frames
+	low     float64 // 5th percentile of frame scores
 	percent float64
 }
 
 type searcher struct {
-	o       EncodeOptions
-	info    *MediaInfo
-	samples []sample
-	work    string
-	grain   int
-	emit    func(EncodeEvent)
-	tried   map[int]sampleResult
+	o        EncodeOptions
+	info     *MediaInfo
+	samples  []sample
+	work     string
+	grain    int
+	emit     func(EncodeEvent)
+	tried    map[int]sampleResult
+	vmafRuns int
 }
 
 // search finds the highest CRF in lo..hi (smallest file) whose samples
@@ -679,7 +762,7 @@ func (s *searcher) search(ctx context.Context, lo, hi, start int) (int, sampleRe
 		if err != nil {
 			return 0, r, err
 		}
-		if r.vmaf >= s.o.TargetVMAF {
+		if s.passes(r) {
 			best, lo = mid, mid+1
 		} else {
 			hi = mid - 1
@@ -697,7 +780,7 @@ func (s *searcher) try(ctx context.Context, crf int) (sampleResult, error) {
 	if r, ok := s.tried[crf]; ok {
 		return r, nil
 	}
-	var vmafSum float64
+	var frames []float64
 	var encBytes, srcBytes int64
 	for i, smp := range s.samples {
 		enc := filepath.Join(s.work, fmt.Sprintf("enc%d-crf%d.mkv", i, crf))
@@ -716,49 +799,141 @@ func (s *searcher) try(ctx context.Context, crf int) (sampleResult, error) {
 			return sampleResult{}, err
 		}
 		_ = os.Remove(enc)
-		vmafSum += v
+		frames = append(frames, v...)
 		encBytes += st.Size()
 		srcBytes += smp.size
 	}
-	r := sampleResult{vmaf: vmafSum / float64(len(s.samples))}
+	r := sampleResult{vmaf: mean(frames), low: percentile(frames, 5)}
 	if srcBytes > 0 {
 		r.percent = float64(encBytes) / float64(srcBytes) * 100
 	}
 	s.tried[crf] = r
-	s.emit(EncodeEvent{Kind: EncodeSearchStep, CRF: crf, VMAF: r.vmaf, Percent: r.percent})
+	s.emit(EncodeEvent{Kind: EncodeSearchStep, CRF: crf, VMAF: r.vmaf, LowVMAF: r.low, Percent: r.percent})
 	return r, nil
 }
 
-// vmaf scores the encoded sample against the reference sample.
-func (s *searcher) vmaf(ctx context.Context, encoded, ref string) (float64, error) {
-	opts := fmt.Sprintf("n_threads=%d", runtime.NumCPU())
+// passes reports whether a result meets the target: the mean score, and
+// the worst 5% of frames within LowVMAFMargin of it.
+func (s *searcher) passes(r sampleResult) bool {
+	return r.vmaf >= s.o.TargetVMAF && r.low >= s.o.TargetVMAF-s.o.LowVMAFMargin
+}
+
+func mean(v []float64) float64 {
+	if len(v) == 0 {
+		return 0
+	}
+	var sum float64
+	for _, x := range v {
+		sum += x
+	}
+	return sum / float64(len(v))
+}
+
+// percentile is the p-th percentile (nearest rank) of v.
+func percentile(v []float64, p float64) float64 {
+	if len(v) == 0 {
+		return 0
+	}
+	sorted := append([]float64(nil), v...)
+	sort.Float64s(sorted)
+	rank := int(math.Ceil(p / 100 * float64(len(sorted))))
+	return sorted[min(max(rank, 1), len(sorted))-1]
+}
+
+// vmaf scores the encoded sample against the reference sample frame by
+// frame. Synthetic film grain is left out of the decode (grain that is
+// re-created on playback never matches the original pixel for pixel, so
+// VMAF would count it as damage). Sources wider than 2560 pixels use the
+// 4K model; sources under 1080 lines are upscaled to 1080 for the 1080p
+// model.
+func (s *searcher) vmaf(ctx context.Context, encoded, ref string) ([]float64, error) {
+	// A dropped or extra frame shifts every later comparison and wrecks the
+	// score, so make sure the two line up first.
+	ne, err1 := packetCount(ctx, s.o.FFprobe, encoded)
+	nr, err2 := packetCount(ctx, s.o.FFprobe, ref)
+	if err := errors.Join(err1, err2); err != nil {
+		return nil, fmt.Errorf("counting sample frames: %w", err)
+	}
+	if ne != nr {
+		return nil, fmt.Errorf("sample encode has %d frames but the source sample has %d, so VMAF can't compare them", ne, nr)
+	}
+	s.vmafRuns++
+	logName := fmt.Sprintf("vmaf%d.json", s.vmafRuns)
+	// The log path is relative to the work folder: a Windows drive letter
+	// would break the filter syntax.
+	opts := fmt.Sprintf("n_threads=%d:log_fmt=json:log_path=%s", runtime.NumCPU(), logName)
 	if s.info.Width > 2560 {
 		opts += ":model=version=vmaf_4k_v0.6.1"
 	}
-	filter := "[0:v]setpts=PTS-STARTPTS,format=yuv420p10le[dis];" +
-		"[1:v]setpts=PTS-STARTPTS,format=yuv420p10le[ref];" +
-		"[dis][ref]libvmaf=" + opts
-	var stderr strings.Builder
-	args := []string{"-hide_banner", "-nostdin", "-i", encoded, "-i", ref, "-lavfi", filter, "-f", "null", "-"}
-	if err := runFFmpegCapture(ctx, s.o.FFmpeg, args, nil, &stderr); err != nil {
-		return 0, fmt.Errorf("measuring VMAF: %w", err)
+	// The 1080p model assumes a 1080p picture on a TV. Smaller sources are
+	// watched upscaled, so score them that way: both sides are scaled to
+	// 1080 lines (bicubic, like a typical player) before comparing.
+	prep := "setpts=PTS-STARTPTS,format=yuv420p10le"
+	if s.info.Height > 0 && s.info.Height < 1080 && s.info.Width <= 2560 {
+		prep += ",scale=-2:1080:flags=bicubic"
 	}
-	m := vmafRe.FindStringSubmatch(stderr.String())
-	if m == nil {
-		return 0, errors.New("measuring VMAF: ffmpeg reported no score")
+	filter := "[0:v]" + prep + "[dis];[1:v]" + prep + "[ref];[dis][ref]libvmaf=" + opts
+	args := []string{"-hide_banner", "-nostdin"}
+	if s.grain > 0 {
+		args = append(args, "-export_side_data", "film_grain")
 	}
-	return strconv.ParseFloat(m[1], 64)
+	args = append(args, "-i", encoded, "-i", ref, "-lavfi", filter, "-f", "null", "-")
+	if err := runFFmpegIn(ctx, s.work, s.o.FFmpeg, args, nil, nil); err != nil {
+		return nil, fmt.Errorf("measuring VMAF: %w", err)
+	}
+	logPath := filepath.Join(s.work, logName)
+	defer func() { _ = os.Remove(logPath) }()
+	b, err := os.ReadFile(logPath)
+	if err != nil {
+		return nil, fmt.Errorf("measuring VMAF: no log written: %w", err)
+	}
+	var log struct {
+		Frames []struct {
+			Metrics struct {
+				VMAF *float64 `json:"vmaf"`
+			} `json:"metrics"`
+		} `json:"frames"`
+	}
+	if err := json.Unmarshal(b, &log); err != nil {
+		return nil, fmt.Errorf("measuring VMAF: unreadable log: %w", err)
+	}
+	var scores []float64
+	for _, f := range log.Frames {
+		if f.Metrics.VMAF != nil {
+			scores = append(scores, *f.Metrics.VMAF)
+		}
+	}
+	if len(scores) == 0 {
+		return nil, errors.New("measuring VMAF: no frame scores")
+	}
+	return scores, nil
+}
+
+// packetCount counts the video packets (frames) of a file without
+// decoding it.
+func packetCount(ctx context.Context, ffprobe, path string) (int, error) {
+	out, err := exec.CommandContext(ctx, ffprobe, "-v", "error", "-select_streams", "v:0", "-count_packets",
+		"-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", path).Output()
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(strings.TrimSpace(strings.Split(strings.TrimSpace(string(out)), "\n")[0]))
 }
 
 func runFFmpeg(ctx context.Context, ffmpeg string, args []string, onLine func(string)) error {
 	return runFFmpegCapture(ctx, ffmpeg, args, onLine, nil)
 }
 
-// runFFmpegCapture runs ffmpeg, feeding each stdout line to onLine and
-// copying stderr to capture (if set). On failure the error carries the last
-// line ffmpeg printed. Cancelling ctx stops ffmpeg.
 func runFFmpegCapture(ctx context.Context, ffmpeg string, args []string, onLine func(string), capture io.Writer) error {
+	return runFFmpegIn(ctx, "", ffmpeg, args, onLine, capture)
+}
+
+// runFFmpegIn runs ffmpeg in dir (if set), feeding each stdout line to
+// onLine and copying stderr to capture (if set). On failure the error
+// carries the last line ffmpeg printed. Cancelling ctx stops ffmpeg.
+func runFFmpegIn(ctx context.Context, dir, ffmpeg string, args []string, onLine func(string), capture io.Writer) error {
 	cmd := exec.CommandContext(ctx, ffmpeg, args...)
+	cmd.Dir = dir
 	tail := &tailBuffer{max: 8 << 10}
 	if capture != nil {
 		cmd.Stderr = io.MultiWriter(tail, capture)
