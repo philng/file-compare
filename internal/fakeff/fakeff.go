@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -43,13 +44,13 @@ const (
 	EnvNoSVT         = "FAKEFF_NO_SVT"         // "1": -encoders lists no libsvtav1
 	EnvFail          = "FAKEFF_FAIL"           // "1": full encodes fail
 	EnvSlowMS        = "FAKEFF_SLOW_MS"        // pause between progress reports
-	EnvGrainPSNR     = "FAKEFF_GRAIN_PSNR"     // PSNR vs. denoised copy (48 = clean)
 	EnvVMAFDip       = "FAKEFF_VMAF_DIP"       // worst frame is this far below the mean (2)
 	EnvFrameMismatch = "FAKEFF_FRAME_MISMATCH" // "1": encodes have one frame fewer
 	EnvDovi          = "FAKEFF_DOVI"           // Dolby Vision profile of the source
 	EnvMastering     = "FAKEFF_MASTERING"      // "1": first frame has HDR10 metadata
 	EnvOutDuration   = "FAKEFF_OUT_DURATION"   // duration ffprobe reports for encodes
 	EnvOutAudio      = "FAKEFF_OUT_AUDIO"      // audio tracks ffprobe reports for encodes (1)
+	EnvExtraScale    = "FAKEFF_EXTRA_SCALE"    // encodes of extra (re-check) samples are this times the usual size (1)
 )
 
 // Enabled reports whether this process should act as the fake.
@@ -92,10 +93,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	}
 	inputs := values(args, "-i")
 	out := args[len(args)-1]
-	if lavfi := value(args, "-lavfi"); strings.Contains(lavfi, "psnr") {
-		fmt.Fprintf(stderr, "[Parsed_psnr_3 @ 0x1] PSNR y:%.6f u:50.0 v:50.0 average:48.0 min:40.0 max:60.0\n", envFloat(EnvGrainPSNR, 48))
-		return 0
-	} else if strings.Contains(lavfi, "libvmaf") {
+	if lavfi := value(args, "-lavfi"); strings.Contains(lavfi, "libvmaf") {
 		b, err := os.ReadFile(inputs[0])
 		if err != nil {
 			fmt.Fprintln(stderr, err)
@@ -173,6 +171,9 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		}
 		frac := float64(60-crf) / 50
 		frac = min(max(frac, 0.02), 1.5)
+		if strings.HasPrefix(filepath.Base(inputs[0]), "extra") {
+			frac *= envFloat(EnvExtraScale, 1)
+		}
 		size := int(float64(info.Size()) * frac)
 		src, _ := os.ReadFile(inputs[0])
 		header := fmt.Sprintf("FAKEAV1 crf=%d base=%g\n", crf, baseOf(src))

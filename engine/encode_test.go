@@ -69,7 +69,7 @@ func TestPresets(t *testing.T) {
 		t.Errorf("quality = %+v, %v", q, err)
 	}
 	c, err := EncodeOptionsFor(PresetCompact)
-	if err != nil || c.Preset != 4 || c.TargetVMAF != 94 || c.FilmGrain != FilmGrainAuto {
+	if err != nil || c.Preset != 4 || c.TargetVMAF != 94 || c.FilmGrain != 8 {
 		t.Errorf("compact = %+v, %v", c, err)
 	}
 	if _, err := EncodeOptionsFor("tiny"); err == nil {
@@ -313,7 +313,7 @@ func TestTargetQualitySearch(t *testing.T) {
 	o2, n2 := filepath.Join(base, "o2"), filepath.Join(base, "n2")
 	makeFile(t, filepath.Join(o2, "b.mkv"), 100000)
 	opts.TargetVMAF = 93
-	opts.MaxEncodedPercent = 0
+	opts.AlwaysEncode = true
 	plan, _ = BuildEncodePlan(o2, n2, "", opts)
 	if err := RunEncode(context.Background(), plan, EncodeRunOptions{}); err != nil {
 		t.Fatal(err)
@@ -347,37 +347,11 @@ func TestTargetUnreachableOrNotWorthIt(t *testing.T) {
 	if err := RunEncode(context.Background(), plan, EncodeRunOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if j := plan.Jobs[0]; j.Status != EncodeSkipped || !strings.Contains(j.Note, "not worth") {
+	if j := plan.Jobs[0]; j.Status != EncodeSkipped || !strings.Contains(j.Note, "Not worth encoding") {
 		t.Errorf("%+v", j)
 	}
 	if _, err := os.Stat(filepath.Join(n, "a.mkv")); err == nil {
 		t.Error("file written although skipped")
-	}
-}
-
-func TestAutoFilmGrain(t *testing.T) {
-	for _, tc := range []struct {
-		psnr  string
-		grain int
-	}{{"48", 0}, {"40", 10}, {"35", 15}} {
-		base := t.TempDir()
-		o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
-		makeFile(t, filepath.Join(o, "a.mkv"), 100000)
-		opts := fixedCRF(30) // grain detection works without the search too
-		opts.FilmGrain = FilmGrainAuto
-		opts, cmds := fakeOptions(t, opts)
-		t.Setenv(fakeff.EnvGrainPSNR, tc.psnr)
-		plan, _ := BuildEncodePlan(o, n, "", opts)
-		if err := RunEncode(context.Background(), plan, EncodeRunOptions{}); err != nil {
-			t.Fatal(err)
-		}
-		if j := plan.Jobs[0]; j.FilmGrain != tc.grain {
-			t.Errorf("PSNR %s: grain %d, want %d", tc.psnr, j.FilmGrain, tc.grain)
-		}
-		params := argValue(fullEncodes(cmds())[0], "-svtav1-params")
-		if has := strings.Contains(params, "film-grain"); has != (tc.grain > 0) {
-			t.Errorf("PSNR %s: params %q", tc.psnr, params)
-		}
 	}
 }
 

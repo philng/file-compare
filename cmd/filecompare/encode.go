@@ -51,13 +51,14 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	targetVMAF := fs.Float64("target-vmaf", def.TargetVMAF, "VMAF `score` each file should reach (0 turns the search off)")
 	crf := fs.Int("crf", def.CRF, "fixed CRF for every file; turns the search off (lower = better quality, bigger)")
 	speed := fs.Int("speed", def.Preset, "SVT-AV1 preset `0-13`: lower is slower and smaller")
-	grain := fs.String("film-grain", "", "film-grain synthesis `level` 0-50, auto (only on grainy sources) or keep (no synthesis, keep the real grain; bigger files)")
+	grain := fs.String("film-grain", "", "film-grain synthesis `level` 0-50, or keep (no synthesis, keep the real grain; bigger files)")
 	lowMargin := fs.Float64("low-vmaf-margin", def.LowVMAFMargin, "the worst 5% of frames must score at least -target-vmaf minus this")
 	minCRF := fs.Int("min-crf", def.MinCRF, "lowest CRF the search may choose")
 	maxCRF := fs.Int("max-crf", def.MaxCRF, "highest CRF the search may choose")
 	samples := fs.Int("samples", def.Samples, "number of samples per file for the search")
 	sampleSecs := fs.Float64("sample-seconds", def.SampleSeconds, "length of each sample in `seconds`")
-	maxSize := fs.Float64("max-size", def.MaxEncodedPercent, "skip a file if AV1 is predicted to be over this `percent` of the original (0 = never skip)")
+	threshold := fs.Float64("threshold", def.ThresholdPercent, "the comparison's threshold `percent`: with the search on, files predicted to lose the comparison are not encoded")
+	alwaysEncode := fs.Bool("always-encode", false, "encode every file, even when the search predicts it would lose the comparison")
 	batch := fs.Bool("batch", true, "reuse the CRF found for similar files (same codec, size, frame rate, HDR, bitrate, or a folder holding a "+engine.BatchMarker+" file); -batch=false searches every file")
 	keyframe := fs.Float64("keyframe-seconds", def.KeyframeSeconds, "keyframe interval in `seconds`")
 	ffmpeg := fs.String("ffmpeg", def.FFmpeg, "ffmpeg `program` to run")
@@ -126,9 +127,10 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	if set["sample-seconds"] {
 		opts.SampleSeconds = *sampleSecs
 	}
-	if set["max-size"] {
-		opts.MaxEncodedPercent = *maxSize
+	if set["threshold"] {
+		opts.ThresholdPercent = *threshold
 	}
+	opts.AlwaysEncode = *alwaysEncode
 	if set["batch"] {
 		opts.Batch = *batch
 	}
@@ -173,10 +175,10 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 		switch e.Kind {
 		case engine.EncodeJobStarted:
 			fmt.Fprintf(stdout, "%s %s (%s)\n", prefix, e.Job.Name(), engine.HumanSize(e.Job.Source.Size))
-		case engine.EncodeGrain:
-			fmt.Fprintf(stdout, "        film grain %s (measured %.1f dB)\n", engine.GrainLabel(e.Job.FilmGrain), e.Job.GrainPSNR)
 		case engine.EncodeSearchStep:
 			fmt.Fprintf(stdout, "        CRF %d: VMAF %.2f (worst 5%%: %.2f), about %.0f%% of original size\n", e.CRF, e.VMAF, e.LowVMAF, e.Percent)
+		case engine.EncodeRecheck:
+			fmt.Fprintf(stdout, "        close to the threshold: re-checking CRF %d with %.0f more samples\n", e.CRF, e.Percent)
 		case engine.EncodeProgress:
 			if live {
 				fmt.Fprintf(stdout, "\r        encoding at CRF %d: %5.1f%%  %s   ", e.CRF, e.Percent, e.Speed)

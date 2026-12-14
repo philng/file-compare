@@ -78,7 +78,7 @@ func TestEncodeSettingsKeys(t *testing.T) {
 		t.Fatalf("defaults %+v", m.enc.opts)
 	}
 	m, _ = press(t, m, "p")
-	if m.enc.preset != engine.PresetCompact || m.enc.opts.Preset != 4 || m.enc.opts.TargetVMAF != 94 || m.enc.opts.FilmGrain != engine.FilmGrainAuto {
+	if m.enc.preset != engine.PresetCompact || m.enc.opts.Preset != 4 || m.enc.opts.TargetVMAF != 94 || m.enc.opts.FilmGrain != 8 {
 		t.Errorf("compact %+v", m.enc.opts)
 	}
 	m, _ = press(t, m, "+")
@@ -159,5 +159,29 @@ func TestEncodeCancelAndErrors(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(f.n, "c.mkv")); err == nil {
 		t.Error("cancelled file kept")
+	}
+}
+
+func TestEncodeUsesTheComparisonThreshold(t *testing.T) {
+	f := setup(t)
+	mk(t, filepath.Join(f.o, "c.mkv"), 100000)
+	m0 := f.encodeModel(t)
+	t.Setenv(fakeff.EnvVMAFBase, "103") // predicted margin 13.6%
+	m0.opts.ThresholdPercent = 15
+	m, _ := press(t, m0, "enter", "enter", "enter", "e", "enter", "y")
+	if m.step != stepEncodeDone {
+		t.Fatalf("step %d", m.step)
+	}
+	if r := m.encodeReportText(); !strings.Contains(r, "Not worth encoding") || !strings.Contains(r, "15% threshold") {
+		t.Errorf("report:\n%s", r)
+	}
+	if _, err := os.Stat(filepath.Join(f.n, "c.mkv")); err == nil {
+		t.Error("encoded a file that would lose")
+	}
+
+	m0.opts.ThresholdPercent = 5
+	m, _ = press(t, m0, "enter", "enter", "enter", "e", "enter", "y")
+	if _, err := os.Stat(filepath.Join(f.n, "c.mkv")); err != nil {
+		t.Errorf("not encoded at a 5%% threshold:\n%s", m.encodeReportText())
 	}
 }

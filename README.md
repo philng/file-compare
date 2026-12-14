@@ -110,7 +110,7 @@ filecompare ~/Videos/original ~/Videos/av1 ~/Videos/keep             # then comp
 
 **How the score is kept honest.** VMAF averages hide bad moments, so the worst 5% of frames must also reach the target minus 5 (`--low-vmaf-margin`). 4K sources use the 4K VMAF model, and sources below 1080p are upscaled to 1080p before scoring, the way you'd watch them. Each sample's frame count is checked before scoring, because one dropped frame would wreck the comparison. When film-grain synthesis is on, the encode is scored without its synthetic grain: re-created grain never matches the original pixel for pixel, and VMAF would count it as damage.
 
-**Film grain.** `--film-grain auto` measures each file and adds synthesis (10–15) only to grainy ones. `--film-grain keep` turns synthesis off and keeps the real grain, for films where grain is part of the look and synthesis doesn't copy it well. This gives bigger files. To set it for a folder, put `grain=12`, `grain=0` (e.g. for animation), `grain=auto` or `grain=keep` in its `.filecompare-batch` file.
+**Film grain.** Both presets use film-grain synthesis level 8: grain is removed before encoding and re-created on playback, which saves a lot on grainy sources. `--film-grain N` sets another level, and `--film-grain keep` turns synthesis off and keeps the real grain, for films where grain is part of the look and synthesis doesn't copy it well. This gives bigger files. To set it for a folder, put `grain=12`, `grain=0` (e.g. for animation) or `grain=keep` in its `.filecompare-batch` file.
 
 **Every encode is checked** before it gets its real name in New. It must be AV1, have the same number of audio and subtitle tracks as the original, and be the same length (within 2 seconds or 1%). Otherwise it's discarded and reported as failed, so a truncated file can never win a comparison by looking small. Sources that are already AV1 are skipped. HDR10 colour and mastering metadata are carried over. Dolby Vision profile 5 files are skipped, because they have no HDR10 fallback and would come out with wrong colours. For other Dolby Vision profiles, the Dolby Vision layer is dropped and the HDR10 base is kept, and this is noted.
 
@@ -119,15 +119,15 @@ filecompare ~/Videos/original ~/Videos/av1 ~/Videos/keep             # then comp
 | `--preset` | Speed | VMAF target | Film grain | Use it for |
 | --- | --- | --- | --- | --- |
 | `quality` (default) | 6 | 95 | 8 | faster runs with an extra quality margin |
-| `compact` | 4 (about 2× slower) | 94 | auto: 10–15 on grainy sources, off otherwise | smaller files, e.g. overnight batches |
+| `compact` | 4 (about 2× slower) | 94 | 8 | smaller files, e.g. overnight batches |
 
-Not sure which to use? Try both on two or three files that represent your library, such as a grainy film, a clean show and some animation:
+Not sure which to use? Try both on a few files that represent your library, such as a grainy film, a clean show and some animation:
 
 ```sh
 filecompare compare-presets ~/Videos/original/film.mkv ~/Videos/original/show-s01e01.mkv
 ```
 
-It encodes a 60-second clip from the middle of each file with both presets and prints the CRF chosen, VMAF, size and encode time, with compact's size and time relative to quality. It takes a few minutes per file and writes nothing next to your videos (`--seconds N` changes the clip length).
+It runs each preset's quality search on the same spread-out samples `encode` uses, then times an encode of those samples. It prints the CRF chosen, VMAF (mean and worst 5% of frames), the **estimated size and encode time for the whole file**, and a total per preset for all the files, so you know whether a batch is an overnight job or a weekend one. The size estimate replaces only the video at the samples' compression ratio, because audio and subtitles are copied. Expect estimates within about 10–20%. It takes a few minutes per file and writes nothing next to your videos.
 
 It also saves the darkest and the busiest 10 seconds of each file into `filecompare-clips/` (change with `--clips DIR`), as the original and as each preset encodes them, e.g. `film-dark-original.mkv`, `film-dark-quality.mkv`, `film-dark-compact.mkv`. Those are the scenes where VMAF is least reliable: banding in dark gradients, and grain and fine texture in busy scenes. A minute on your TV tells you more than the score.
 
@@ -139,7 +139,7 @@ Any option overrides the preset, e.g. `--preset compact --speed 5`. Audio, subti
 | `--target-vmaf N` | VMAF score to reach (0 = off) |
 | `--crf N` | fixed CRF for every file, turns the search off |
 | `--speed N` | SVT-AV1 preset 0–13, lower is slower and smaller |
-| `--film-grain N\|auto\|keep` | film-grain synthesis level 0–50, auto, or keep the real grain |
+| `--film-grain N\|keep` | film-grain synthesis level 0–50, or keep the real grain |
 | `--low-vmaf-margin N` | worst 5% of frames must reach target − N (default 5) |
 | `--min-crf`, `--max-crf` | range the search may choose from (10–55) |
 | `--samples N`, `--sample-seconds S` | how much is test-encoded per file (4 × 20 s) |

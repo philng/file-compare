@@ -95,8 +95,7 @@ func TestRealFFmpegTargetQuality(t *testing.T) {
 	opts := realFFmpeg(t, true)
 	opts.Preset = 12
 	opts.TargetVMAF = 90
-	opts.MaxEncodedPercent = 0
-	opts.FilmGrain = FilmGrainAuto
+	opts.AlwaysEncode = true
 	base := t.TempDir()
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	makeVideo(t, filepath.Join(o, "clip.mp4"), "3")
@@ -121,7 +120,7 @@ func TestRealFFmpegTargetQuality(t *testing.T) {
 	if steps < 2 || j.VMAF < 90 || j.CRF < opts.MinCRF || j.CRF > opts.MaxCRF {
 		t.Errorf("steps %d, job %+v", steps, j)
 	}
-	t.Logf("chose CRF %d (VMAF %.2f, grain %d)", j.CRF, j.VMAF, j.FilmGrain)
+	t.Logf("chose CRF %d (VMAF %.2f)", j.CRF, j.VMAF)
 	checkAV1(t, filepath.Join(n, "clip.mkv"))
 }
 
@@ -131,7 +130,7 @@ func TestRealFFmpegComparePresets(t *testing.T) {
 	f := filepath.Join(base, "clip.mp4")
 	makeVideo(t, f, "2")
 	clips := filepath.Join(base, "clips")
-	res, err := ComparePresets(context.Background(), []string{f}, PresetCompareOptions{ClipSeconds: 60, ClipsDir: clips})
+	res, err := ComparePresets(context.Background(), []string{f}, PresetCompareOptions{ClipsDir: clips})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,8 +138,8 @@ func TestRealFFmpegComparePresets(t *testing.T) {
 		t.Fatalf("results: %+v", res)
 	}
 	for _, r := range res {
-		t.Logf("%s: CRF %d grain %d VMAF %.2f %d bytes (%.0f%%) search %s encode %s", r.Preset, r.CRF, r.FilmGrain, r.VMAF, r.Bytes, r.Percent(), r.SearchTime, r.EncodeTime)
-		if r.Note == "" && (r.Bytes == 0 || r.VMAF <= 0 || len(r.Clips) != 2) {
+		t.Logf("%s: CRF %d VMAF %.2f %d bytes (%.0f%%) search %s, est. %d bytes in %s", r.Preset, r.CRF, r.VMAF, r.Bytes, r.Percent(), r.SearchTime, r.EstimatedBytes(), r.EstimatedTime())
+		if r.Note == "" && (r.Bytes == 0 || r.VMAF <= 0 || len(r.Clips) != 2 || r.EstimatedBytes() <= 0 || r.EstimatedTime() <= 0) {
 			t.Errorf("%+v", r)
 		}
 	}

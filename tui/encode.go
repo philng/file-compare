@@ -75,11 +75,13 @@ func (m *Model) applyPreset() {
 		o.TargetVMAF = 0
 	}
 	o.Batch = m.enc.batch
+	o.ThresholdPercent = m.opts.ThresholdPercent
 	m.enc.opts = o
 }
 
 func (m Model) buildEncodePlan() tea.Cmd {
 	dirs, opts := m.dirs, m.enc.opts
+	opts.ThresholdPercent = m.opts.ThresholdPercent // the comparison's rule
 	return func() tea.Msg {
 		p, err := engine.BuildEncodePlan(dirs[0], dirs[1], dirs[2], opts)
 		return encodePlanMsg{p, err}
@@ -119,7 +121,7 @@ func (m Model) updateEncode(msg tea.Msg) (Model, tea.Cmd, bool) {
 		switch e.Kind {
 		case engine.EncodeJobStarted:
 			m.enc.current, m.enc.index, m.enc.steps, m.enc.prog = e.Job, e.Index, nil, engine.EncodeEvent{}
-		case engine.EncodeSearchStep:
+		case engine.EncodeSearchStep, engine.EncodeRecheck:
 			m.enc.steps = append(m.enc.steps, e)
 		case engine.EncodeProgress:
 			m.enc.prog = e
@@ -221,10 +223,7 @@ func (m Model) encodeSettingsLine() string {
 	if o.TargetVMAF == 0 {
 		search = fmt.Sprintf("off, fixed CRF %d", o.CRF)
 	}
-	grain := fmt.Sprint(o.FilmGrain)
-	if o.FilmGrain == engine.FilmGrainAuto {
-		grain = "auto"
-	}
+	grain := engine.GrainLabel(o.FilmGrain)
 	batch := "off"
 	if o.Batch {
 		batch = "on"
@@ -290,10 +289,11 @@ func (m Model) renderEncode(b *strings.Builder) {
 			b.WriteString("Starting…\n\n")
 		} else {
 			fmt.Fprintf(b, "%d/%d  %s  %s\n\n", m.enc.index, m.enc.total, j.Name(), dimStyle.Render(engine.HumanSize(j.Source.Size)))
-			if j.FilmGrain != m.enc.opts.FilmGrain && m.enc.opts.FilmGrain == engine.FilmGrainAuto {
-				b.WriteString(dimStyle.Render(fmt.Sprintf("Film grain %d (measured %.1f dB)", j.FilmGrain, j.GrainPSNR)) + "\n")
-			}
 			for _, s := range m.enc.steps {
+				if s.Kind == engine.EncodeRecheck {
+					b.WriteString(warnStyle.Render(fmt.Sprintf("Close to the %g%% threshold: re-checking CRF %d with %.0f more samples", m.opts.ThresholdPercent, s.CRF, s.Percent)) + "\n")
+					continue
+				}
 				b.WriteString(dimStyle.Render(fmt.Sprintf("Tried CRF %d: VMAF %.2f, about %.0f%% of original", s.CRF, s.VMAF, s.Percent)) + "\n")
 			}
 			if m.enc.prog.Kind == engine.EncodeProgress {

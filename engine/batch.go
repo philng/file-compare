@@ -37,15 +37,19 @@ const (
 )
 
 type cacheEntry struct {
-	Size      int64   `json:"size"`
-	ModTime   int64   `json:"mtime"`
-	Settings  string  `json:"settings"`
-	Group     string  `json:"group"`
-	CRF       int     `json:"crf"` // -1: target not reachable
-	Grain     int     `json:"film_grain"`
-	GrainPSNR float64 `json:"grain_psnr,omitempty"`
-	VMAF      float64 `json:"vmaf"`
-	Percent   float64 `json:"percent"`
+	Size     int64       `json:"size"`
+	ModTime  int64       `json:"mtime"`
+	Settings string      `json:"settings"`
+	Group    string      `json:"group"`
+	CRF      int         `json:"crf"` // -1: target not reachable
+	Grain    int         `json:"film_grain"`
+	VMAF     float64     `json:"vmaf"`
+	Percent  float64     `json:"percent"`
+	LowVMAF  float64     `json:"low_vmaf"`
+	Samples  sampleSizes `json:"samples"`
+	// Extra is how many extra samples re-checked a close call; their
+	// sizes are in Samples.
+	Extra int `json:"extra_samples,omitempty"`
 }
 
 type crfCache struct {
@@ -61,7 +65,7 @@ type batchState struct {
 
 // fingerprint captures every setting that changes the search result.
 func (o EncodeOptions) fingerprint() string {
-	return fmt.Sprintf("v2 vmaf=%g low=%g crf=%d-%d speed=%d grain=%d kf=%g samples=%dx%g",
+	return fmt.Sprintf("v3 vmaf=%g low=%g crf=%d-%d speed=%d grain=%d kf=%g samples=%dx%g",
 		o.TargetVMAF, o.LowVMAFMargin, o.MinCRF, o.MaxCRF, o.Preset, o.FilmGrain, o.KeyframeSeconds, o.Samples, o.SampleSeconds)
 }
 
@@ -93,7 +97,8 @@ func (b *batchState) lookup(j *EncodeJob, fp string) (cacheEntry, bool) {
 func (b *batchState) store(j *EncodeJob, fp, group string, crf int) error {
 	b.cache.Entries[j.Source.Rel] = cacheEntry{
 		Size: j.Source.Size, ModTime: modTime(j.Source.Path), Settings: fp, Group: group,
-		CRF: crf, Grain: j.FilmGrain, GrainPSNR: j.GrainPSNR, VMAF: j.VMAF, Percent: j.PredictedPercent,
+		CRF: crf, Grain: j.FilmGrain, VMAF: j.VMAF, Percent: j.PredictedPercent,
+		LowVMAF: j.LowVMAF, Samples: j.sizes, Extra: j.ExtraSamples,
 	}
 	if crf >= 0 {
 		b.groups[group] = crf
@@ -140,8 +145,10 @@ func GroupKey(originalRoot string, src *FileEntry, info *MediaInfo) string {
 func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *batchState, j *EncodeJob, emit func(EncodeEvent)) (int, error) {
 	fp := o.fingerprint()
 	group := GroupKey(plan.OriginalRoot, j.Source, j.Info)
+	j.Group = group
 	if e, ok := b.lookup(j, fp); ok {
-		j.FilmGrain, j.GrainPSNR, j.VMAF, j.PredictedPercent, j.CRFFrom = e.Grain, e.GrainPSNR, e.VMAF, e.Percent, FromCache
+		j.FilmGrain, j.VMAF, j.PredictedPercent, j.CRFFrom = e.Grain, e.VMAF, e.Percent, FromCache
+		j.LowVMAF, j.sizes, j.ExtraSamples = e.LowVMAF, e.Samples, e.Extra
 		if e.CRF >= 0 {
 			b.groups[group] = e.CRF
 		}
@@ -154,20 +161,9 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 	}
 	defer func() { _ = os.RemoveAll(work) }()
 
-	measureGrain := func(samples []sample) error {
-		if o.FilmGrain != FilmGrainAuto {
-			return nil
-		}
-		psnr, err := grainPSNR(ctx, o.FFmpeg, samples)
-		if err != nil {
-			return err
-		}
-		j.GrainPSNR, j.FilmGrain = psnr, grainLevel(psnr)
-		emit(EncodeEvent{Kind: EncodeGrain})
-		return nil
-	}
 	finish := func(crf int, r sampleResult, from string) (int, error) {
-		j.VMAF, j.PredictedPercent, j.CRFFrom = r.vmaf, r.percent, from
+		j.VMAF, j.LowVMAF, j.PredictedPercent, j.CRFFrom = r.vmaf, r.low, r.percent, from
+		j.sizes = r.sizes
 		if err := b.store(j, fp, group, crf); err != nil {
 			return 0, fmt.Errorf("saving the search cache: %w", err)
 		}
@@ -175,7 +171,6 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 	}
 
 	gcrf, known := b.groups[group]
-	grainDone := false
 	if o.Batch && known {
 		one := o
 		one.Samples = 1
@@ -183,10 +178,6 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 		if err != nil {
 			return 0, err
 		}
-		if err := measureGrain(samples); err != nil {
-			return 0, err
-		}
-		grainDone = true
 		check := &searcher{o: o, info: j.Info, samples: samples, work: work, grain: j.FilmGrain, emit: emit, tried: map[int]sampleResult{}}
 		r, err := check.try(ctx, gcrf)
 		if err != nil {
@@ -200,11 +191,6 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 	samples, err := extractSamples(ctx, o, j.Source.Path, j.Info, work)
 	if err != nil {
 		return 0, err
-	}
-	if !grainDone {
-		if err := measureGrain(samples); err != nil {
-			return 0, err
-		}
 	}
 	s := &searcher{o: o, info: j.Info, samples: samples, work: work, grain: j.FilmGrain, emit: emit, tried: map[int]sampleResult{}}
 	if o.Batch && known {
@@ -248,17 +234,15 @@ func findBatchMarker(originalRoot, rel string) (dir string, settings map[string]
 	}
 }
 
-// ParseFilmGrain reads a film-grain setting: a level 0-50, "auto" or "keep".
+// ParseFilmGrain reads a film-grain setting: a level 0-50 or "keep".
 func ParseFilmGrain(v string) (int, error) {
 	switch v {
-	case "auto":
-		return FilmGrainAuto, nil
 	case "keep":
 		return FilmGrainKeep, nil
 	}
 	g, err := strconv.Atoi(v)
 	if err != nil || g < 0 || g > 50 {
-		return 0, fmt.Errorf("film grain must be 0-50, auto or keep, not %q", v)
+		return 0, fmt.Errorf("film grain must be 0-50 or keep, not %q", v)
 	}
 	return g, nil
 }

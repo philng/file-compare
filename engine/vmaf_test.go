@@ -132,7 +132,7 @@ func TestBatchFileGrainOverride(t *testing.T) {
 				t.Fatal(err)
 			}
 			opts := DefaultEncodeOptions()
-			opts.FilmGrain = FilmGrainAuto // the file wins over this
+			opts.FilmGrain = 20 // the file wins over this
 			opts, cmds := fakeOptions(t, opts)
 			plan := runFake(t, o, n, opts)
 			j := plan.Jobs[0]
@@ -149,27 +149,22 @@ func TestBatchFileGrainOverride(t *testing.T) {
 			if !strings.Contains(params, tc.wantParam) || strings.Contains(params, tc.notParam) {
 				t.Errorf("params %q", params)
 			}
-			for _, c := range cmds() {
-				if strings.Contains(argValue(c, "-lavfi"), "psnr") {
-					t.Error("measured grain although the batch file sets it")
-				}
-			}
 		})
 	}
 }
 
 func TestParseFilmGrain(t *testing.T) {
-	for in, want := range map[string]int{"auto": FilmGrainAuto, "keep": FilmGrainKeep, "0": 0, "50": 50} {
+	for in, want := range map[string]int{"keep": FilmGrainKeep, "0": 0, "50": 50} {
 		if g, err := ParseFilmGrain(in); err != nil || g != want {
 			t.Errorf("%s: %d %v", in, g, err)
 		}
 	}
-	for _, bad := range []string{"51", "-1", "x", ""} {
+	for _, bad := range []string{"51", "-1", "x", "", "auto"} {
 		if _, err := ParseFilmGrain(bad); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
 	}
-	if GrainLabel(FilmGrainKeep) != "keep real grain" || GrainLabel(FilmGrainAuto) != "auto" || GrainLabel(8) != "8" {
+	if GrainLabel(FilmGrainKeep) != "keep real grain" || GrainLabel(8) != "8" {
 		t.Error("labels")
 	}
 }
