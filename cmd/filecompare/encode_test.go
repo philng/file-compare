@@ -284,7 +284,7 @@ func TestEncodeExplainsMissingFFmpeg(t *testing.T) {
 	if code := run([]string{"encode", o, n, "-ffmpeg", missing, "-ffprobe", missing}, &stdout, &stderr); code != 1 {
 		t.Fatalf("exit %d: %s", code, stderr.String())
 	}
-	for _, want := range []string{"ffprobe not found", "Used the ffmpeg you chose.", "Getting ffmpeg"} {
+	for _, want := range []string{"ffprobe not found", "Used the ffmpeg you chose.", "needs an ffmpeg"} {
 		if !strings.Contains(stderr.String(), want) {
 			t.Errorf("missing %q in:\n%s", want, stderr.String())
 		}
@@ -294,7 +294,7 @@ func TestEncodeExplainsMissingFFmpeg(t *testing.T) {
 	if code := run([]string{"compare-presets", "-ffmpeg", missing, "-ffprobe", missing, filepath.Join(o, "a.mp4")}, &stdout, &stderr); code != 1 {
 		t.Fatalf("compare-presets exit %d: %s", code, stderr.String())
 	}
-	if !strings.Contains(stderr.String(), "Getting ffmpeg") {
+	if !strings.Contains(stderr.String(), "needs an ffmpeg") {
 		t.Errorf("compare-presets gives no hint:\n%s", stderr.String())
 	}
 }

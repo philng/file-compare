@@ -6,6 +6,7 @@
 //
 //   - ffprobe ... -show_streams FILE: prints JSON describing FILE.
 //   - ffmpeg -version: prints a version line.
+//   - ffmpeg -f lavfi -i ...: succeeds (fails for libvmaf with FAKEFF_NO_VMAF).
 //   - ffmpeg -encoders / -filters: lists libsvtav1 and libvmaf.
 //   - ffmpeg ... -c:v copy ... OUT: copies the input (sample extraction).
 //   - ffmpeg ... -c:v libsvtav1 -crf N ... OUT: writes a fake AV1 file whose
@@ -93,6 +94,14 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	if has(args, "-filters") {
 		if os.Getenv(EnvNoVMAF) != "1" {
 			fmt.Fprintln(stdout, " ... libvmaf           VV->V      Calculate the VMAF between two video streams.")
+		}
+		return 0
+	}
+	if formats := values(args, "-f"); len(formats) > 0 && formats[0] == "lavfi" {
+		// A generated test input, as in CheckVMAF.
+		if os.Getenv(EnvNoVMAF) == "1" && strings.Contains(value(args, "-lavfi"), "libvmaf") {
+			fmt.Fprintln(stderr, "No such filter: 'libvmaf'")
+			return 1
 		}
 		return 0
 	}

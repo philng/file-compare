@@ -194,3 +194,10 @@ func TestRealFFmpegKeepsHDR10(t *testing.T) {
 		t.Errorf("HDR10 not kept:\nsource %+v\noutput %+v", info, out)
 	}
 }
+
+func TestRealFFmpegHasVMAFModels(t *testing.T) {
+	opts := realFFmpeg(t, true)
+	if err := CheckVMAF(context.Background(), opts.FFmpeg); err != nil {
+		t.Fatal(err)
+	}
+}

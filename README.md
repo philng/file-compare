@@ -4,7 +4,7 @@ Shrink a video library with AV1 without losing anything. `filecompare` encodes y
 
 ![Comparing folders and moving the winners](docs/images/compare.gif)
 
-Runs on Linux, macOS and Windows, including headless servers over SSH. It's a single file with nothing else to install.
+Runs on Linux, macOS and Windows, including headless servers over SSH. It's a single file; for encoding it fetches its own ffmpeg with one command.
 
 ## Install
 
@@ -20,7 +20,13 @@ Put the `export` line in your shell profile so `mise upgrade` keeps working. Pin
 
 **By hand:** download the archive for your system from [Releases](https://github.com/philng/file-compare/releases), unpack it, and put `filecompare` (`filecompare.exe` on Windows) on your `PATH`.
 
-**For encoding** you also need ffmpeg with SVT-AV1 and VMAF. On macOS, `brew install ffmpeg`. On Linux and Windows, see [getting ffmpeg](docs/guide.md#getting-ffmpeg) for a static build that installs through mise without touching the system.
+**For encoding** you also need ffmpeg with SVT-AV1 and VMAF. On Linux and Windows, run this once:
+
+```sh
+filecompare setup-ffmpeg
+```
+
+It downloads a static ffmpeg (about 60 MB), checks it and keeps it in filecompare's own folder. It isn't put on your `PATH`, so any ffmpeg you already have is left alone. On macOS, run `brew install ffmpeg` instead. `filecompare setup-ffmpeg --status` shows which ffmpeg will be used; see [getting ffmpeg](docs/guide.md#getting-ffmpeg) for more.
 
 ## Quick start
 
