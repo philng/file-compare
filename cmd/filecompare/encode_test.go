@@ -1,0 +1,145 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/philng/file-compare/internal/fakeff"
+)
+
+// The test binary doubles as a fake ffmpeg/ffprobe (see internal/fakeff).
+func TestMain(m *testing.M) {
+	if fakeff.Enabled() {
+		os.Exit(fakeff.Main(os.Args[1:], os.Stdout, os.Stderr))
+	}
+	os.Exit(m.Run())
+}
+
+func fakeFF(t *testing.T) (args []string, log func() string) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(t.TempDir(), "ff.log")
+	t.Setenv(fakeff.EnvEnable, "1")
+	t.Setenv(fakeff.EnvLog, logPath)
+	return []string{"-ffmpeg", exe, "-ffprobe", exe}, func() string {
+		b, _ := os.ReadFile(logPath)
+		return strings.ReplaceAll(string(b), "\x1f", " ")
+	}
+}
+
+func TestEncodeCommand(t *testing.T) {
+	base := t.TempDir()
+	o, n, out := filepath.Join(base, "o"), filepath.Join(base, "n"), filepath.Join(base, "out")
+	mk(t, filepath.Join(o, "a.mp4"), 100000)
+	mk(t, filepath.Join(o, "done.mkv"), 1000)
+	mk(t, filepath.Join(out, "done.mkv"), 500)
+	ff, log := fakeFF(t)
+
+	var stdout, stderr bytes.Buffer
+	if code := run(append([]string{"encode", o, n, out, "-n"}, ff...), &stdout, &stderr); code != 0 {
+		t.Fatalf("dry run exit %d: %s", code, stderr.String())
+	}
+	if s := stdout.String(); !strings.Contains(s, "Would encode") || !strings.Contains(s, "Would encode:   1") || !strings.Contains(s, "Already done") {
+		t.Errorf("dry run output: %s", s)
+	}
+	if log() != "" {
+		t.Error("dry run ran ffmpeg")
+	}
+
+	stdout.Reset()
+	if code := run(append([]string{"encode", o, n, out}, ff...), &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s\n%s", code, stderr.String(), stdout.String())
+	}
+	s := stdout.String()
+	for _, want := range []string{"target VMAF 95", "CRF 30: VMAF 95.00", "Encoded: CRF 30, VMAF 95.0", "Encoded:        1", "Skipped:        1"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("missing %q in:\n%s", want, s)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(n, "a.mkv")); err != nil {
+		t.Error("not encoded")
+	}
+}
+
+func TestEncodeToggleAndPresets(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		want []string
+		not  []string
+	}{
+		{"fixed crf turns search off", []string{"-crf", "27"}, []string{"-crf 27", "film-grain=8", "-preset 6"}, []string{"libvmaf"}},
+		{"target 0 uses preset crf", []string{"-target-vmaf", "0"}, []string{"-crf 30"}, []string{"libvmaf"}},
+		{"compact preset", []string{"-preset", "compact", "-crf", "30"}, []string{"-preset 4", "psnr"}, []string{"libvmaf"}},
+		{"override speed and grain", []string{"-preset", "compact", "-speed", "8", "-film-grain", "0", "-crf", "30"}, []string{"-preset 8", "tune=0 "}, []string{"film-grain", "psnr"}},
+		{"search", nil, []string{"libvmaf", "-preset 6"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+			mk(t, filepath.Join(o, "a.mkv"), 100000)
+			ff, log := fakeFF(t)
+			var stdout, stderr bytes.Buffer
+			args := append(append([]string{"encode", "-q"}, tc.args...), append(ff, o, n)...)
+			if code := run(args, &stdout, &stderr); code != 0 {
+				t.Fatalf("exit %d: %s", code, stderr.String())
+			}
+			l := log()
+			for _, w := range tc.want {
+				if !strings.Contains(l, w) {
+					t.Errorf("missing %q", w)
+				}
+			}
+			for _, w := range tc.not {
+				if strings.Contains(l, w) {
+					t.Errorf("unexpected %q", w)
+				}
+			}
+		})
+	}
+}
+
+func TestEncodeBadArgs(t *testing.T) {
+	base := t.TempDir()
+	o := filepath.Join(base, "o")
+	mk(t, filepath.Join(o, "a.mkv"), 10)
+	for _, args := range [][]string{
+		{"encode", o},
+		{"encode", "-crf", "25", "-target-vmaf", "95", o, filepath.Join(base, "n")},
+		{"encode", "-preset", "tiny", o, filepath.Join(base, "n")},
+		{"encode", "-film-grain", "lots", o, filepath.Join(base, "n")},
+		{"encode", o, o},
+	} {
+		var stdout, stderr bytes.Buffer
+		if code := run(args, &stdout, &stderr); code != 2 {
+			t.Errorf("%v: exit %d", args, code)
+		}
+	}
+}
+
+func TestEncodeFailureExitCode(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	mk(t, filepath.Join(o, "a.mkv"), 1000)
+	ff, _ := fakeFF(t)
+	t.Setenv(fakeff.EnvFail, "1")
+	var stdout, stderr bytes.Buffer
+	if code := run(append([]string{"encode", "-crf", "30", o, n}, ff...), &stdout, &stderr); code != 1 {
+		t.Errorf("exit %d", code)
+	}
+	if !strings.Contains(stdout.String(), "Failed: ffmpeg failed") {
+		t.Errorf("output: %s", stdout.String())
+	}
+	t.Setenv(fakeff.EnvFail, "")
+	t.Setenv(fakeff.EnvNoSVT, "1")
+	stdout.Reset()
+	if code := run(append([]string{"encode", "-crf", "30", o, n}, ff...), &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "libsvtav1") {
+		t.Errorf("exit %d: %s", code, stderr.String())
+	}
+}

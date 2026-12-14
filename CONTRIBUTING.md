@@ -13,6 +13,7 @@
 ## Architecture
 
 - `engine/` does all the work: scanning, the 15% rule, moving, the summary and the HTML/CSV reports. It knows nothing about any UI. `engine.Run` reports progress as plain `engine.Event` values (file started, bytes copied, file finished) and stops cleanly when its `context` is cancelled.
+- `engine/encode.go` and `engine/probe.go` run ffmpeg/ffprobe for `filecompare encode`: probe, take samples, bisect the CRF against a VMAF target, then encode to a hidden `.<name>.filecompare-partial` file that is renamed into place. Progress comes out as `engine.EncodeEvent` values, like `engine.Event` for moves. Tests use `internal/fakeff`, a fake ffmpeg built into the test binary, plus a few real-ffmpeg tests that need the ffmpeg from `mise.toml` (CI sets `FILECOMPARE_REQUIRE_FFMPEG=1` so they can't skip there).
 - `tui/` is the Bubble Tea terminal UI. It only calls the engine's public API, so it can be swapped for another front end (e.g. a desktop UI) without touching the engine.
 - `cmd/filecompare/` picks the UI or the command line.
 

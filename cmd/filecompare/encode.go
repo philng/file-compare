@@ -1,0 +1,254 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+
+	"github.com/philng/file-compare/engine"
+)
+
+const encodeUsage = `Usage: filecompare encode [options] ORIGINAL NEW [OUTPUT]
+
+Encodes each video in ORIGINAL to AV1 (SVT-AV1, 10-bit, MKV) with ffmpeg and
+writes it to NEW under the same name and subfolder, ready for comparison.
+Audio, subtitles and chapters are copied unchanged. Files that already have a
+match in NEW, or in OUTPUT if given (moved there by an earlier comparison),
+are skipped, so an interrupted run can simply be started again. Ctrl+C stops
+cleanly and removes the half-written file.
+
+Quality is chosen per file by target-quality search: short samples are
+encoded and scored with VMAF until the highest CRF that still reaches
+-target-vmaf is found. Give -crf N (or -target-vmaf 0) to turn the search off
+and use one fixed CRF for every file.
+
+Presets (-preset):
+  quality   %s
+  compact   %s
+Any option below overrides the preset.
+
+Needs ffmpeg with libsvtav1 (and libvmaf for the search) and ffprobe.
+
+Options:
+`
+
+func runEncode(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("filecompare encode", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		fmt.Fprintf(stderr, encodeUsage, engine.PresetQuality.Describe(), engine.PresetCompact.Describe())
+		fs.PrintDefaults()
+	}
+	def := engine.DefaultEncodeOptions()
+	preset := fs.String("preset", string(engine.PresetQuality), "`name` of the defaults to start from: quality or compact")
+	targetVMAF := fs.Float64("target-vmaf", def.TargetVMAF, "VMAF `score` each file should reach (0 turns the search off)")
+	crf := fs.Int("crf", def.CRF, "fixed CRF for every file; turns the search off (lower = better quality, bigger)")
+	speed := fs.Int("speed", def.Preset, "SVT-AV1 preset `0-13`: lower is slower and smaller")
+	grain := fs.String("film-grain", "", "film-grain synthesis `level` 0-50, or auto to use it only on grainy sources")
+	minCRF := fs.Int("min-crf", def.MinCRF, "lowest CRF the search may choose")
+	maxCRF := fs.Int("max-crf", def.MaxCRF, "highest CRF the search may choose")
+	samples := fs.Int("samples", def.Samples, "number of samples per file for the search")
+	sampleSecs := fs.Float64("sample-seconds", def.SampleSeconds, "length of each sample in `seconds`")
+	maxSize := fs.Float64("max-size", def.MaxEncodedPercent, "skip a file if AV1 is predicted to be over this `percent` of the original (0 = never skip)")
+	keyframe := fs.Float64("keyframe-seconds", def.KeyframeSeconds, "keyframe interval in `seconds`")
+	ffmpeg := fs.String("ffmpeg", def.FFmpeg, "ffmpeg `program` to run")
+	ffprobe := fs.String("ffprobe", def.FFprobe, "ffprobe `program` to run")
+	var exts extList
+	fs.Var(&exts, "ext", "only encode this `extension` (repeatable or comma-separated); default: common video types")
+	allFiles := fs.Bool("all-files", false, "consider every file regardless of extension")
+	dryRun := fs.Bool("dry-run", false, "list what would be encoded without running ffmpeg")
+	fs.BoolVar(dryRun, "n", false, "shorthand for -dry-run")
+	quiet := fs.Bool("quiet", false, "only print the summary")
+	fs.BoolVar(quiet, "q", false, "shorthand for -quiet")
+
+	takesValue := map[string]bool{}
+	fs.VisitAll(func(f *flag.Flag) {
+		if _, isBool := f.Value.(interface{ IsBoolFlag() bool }); !isBool {
+			takesValue[f.Name] = true
+		}
+	})
+	if err := fs.Parse(reorderWith(args, takesValue)); err != nil {
+		return 2
+	}
+	if fs.NArg() < 2 || fs.NArg() > 3 {
+		fs.Usage()
+		return 2
+	}
+	opts, err := engine.EncodeOptionsFor(engine.EncodePreset(*preset))
+	if err != nil {
+		fmt.Fprintln(stderr, "error:", err)
+		return 2
+	}
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	if set["crf"] && set["target-vmaf"] && *targetVMAF > 0 {
+		fmt.Fprintln(stderr, "error: -crf sets a fixed quality, so it can't be combined with -target-vmaf")
+		return 2
+	}
+	if set["crf"] {
+		opts.CRF, opts.TargetVMAF = *crf, 0
+	}
+	if set["target-vmaf"] {
+		opts.TargetVMAF = *targetVMAF
+	}
+	if set["speed"] {
+		opts.Preset = *speed
+	}
+	if *grain != "" {
+		if *grain == "auto" {
+			opts.FilmGrain = engine.FilmGrainAuto
+		} else if g, err := strconv.Atoi(*grain); err == nil {
+			opts.FilmGrain = g
+		} else {
+			fmt.Fprintln(stderr, "error: -film-grain must be a number or auto")
+			return 2
+		}
+	}
+	if set["min-crf"] {
+		opts.MinCRF = *minCRF
+	}
+	if set["max-crf"] {
+		opts.MaxCRF = *maxCRF
+	}
+	if set["samples"] {
+		opts.Samples = *samples
+	}
+	if set["sample-seconds"] {
+		opts.SampleSeconds = *sampleSecs
+	}
+	if set["max-size"] {
+		opts.MaxEncodedPercent = *maxSize
+	}
+	if set["keyframe-seconds"] {
+		opts.KeyframeSeconds = *keyframe
+	}
+	opts.FFmpeg, opts.FFprobe = *ffmpeg, *ffprobe
+	opts.Extensions, opts.AllFiles = exts, *allFiles
+
+	output := ""
+	if fs.NArg() == 3 {
+		output = fs.Arg(2)
+	}
+	plan, err := engine.BuildEncodePlan(fs.Arg(0), fs.Arg(1), output, opts)
+	if err != nil {
+		fmt.Fprintln(stderr, "error:", err)
+		return 2
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+
+	if !*quiet {
+		if *dryRun {
+			fmt.Fprintln(stdout, "DRY RUN: nothing will be encoded.")
+		}
+		fmt.Fprintf(stdout, "Encoding with %s.\n", opts.Mode())
+		for _, j := range plan.Jobs {
+			if j.Status == engine.EncodeSkipped {
+				fmt.Fprintf(stdout, "%-12s %s  %s\n", "Skipped", j.Name(), j.Note)
+			} else if *dryRun {
+				fmt.Fprintf(stdout, "%-12s %s -> %s\n", "Would encode", j.Name(), j.Dest)
+			}
+		}
+	}
+	live := interactive() && !*quiet
+	runErr := engine.RunEncode(ctx, plan, engine.EncodeRunOptions{DryRun: *dryRun, OnEvent: func(e engine.EncodeEvent) {
+		if *quiet {
+			return
+		}
+		prefix := fmt.Sprintf("[%d/%d]", e.Index, e.Total)
+		switch e.Kind {
+		case engine.EncodeJobStarted:
+			fmt.Fprintf(stdout, "%s %s (%s)\n", prefix, e.Job.Name(), engine.HumanSize(e.Job.Source.Size))
+		case engine.EncodeGrain:
+			fmt.Fprintf(stdout, "        film grain %d (measured %.1f dB)\n", e.Job.FilmGrain, e.Job.GrainPSNR)
+		case engine.EncodeSearchStep:
+			fmt.Fprintf(stdout, "        CRF %d: VMAF %.2f, about %.0f%% of original size\n", e.CRF, e.VMAF, e.Percent)
+		case engine.EncodeProgress:
+			if live {
+				fmt.Fprintf(stdout, "\r        encoding at CRF %d: %5.1f%%  %s   ", e.CRF, e.Percent, e.Speed)
+			}
+		case engine.EncodeJobFinished:
+			if live {
+				fmt.Fprint(stdout, "\r\033[K")
+			}
+			fmt.Fprintf(stdout, "        %s\n", jobResult(e.Job))
+		}
+	}})
+
+	s := engine.SummarizeEncode(plan)
+	fmt.Fprintln(stdout)
+	if *dryRun {
+		fmt.Fprintf(stdout, "Would encode:   %d\n", s.Queued)
+	} else {
+		fmt.Fprintf(stdout, "Encoded:        %d", s.Encoded)
+		if s.SourceBytes > 0 {
+			fmt.Fprintf(stdout, "  (%s -> %s, %.1f%% smaller)", engine.HumanSize(s.SourceBytes), engine.HumanSize(s.OutputBytes),
+				100-float64(s.OutputBytes)/float64(s.SourceBytes)*100)
+		}
+		fmt.Fprintln(stdout)
+	}
+	fmt.Fprintf(stdout, "Skipped:        %d\n", s.Skipped)
+	fmt.Fprintf(stdout, "Failed:         %d\n", s.Failed)
+	if s.Cancelled > 0 {
+		fmt.Fprintf(stdout, "Cancelled:      %d  (run the same command again to continue)\n", s.Cancelled)
+	}
+	switch {
+	case runErr != nil && ctx.Err() != nil:
+		return 130
+	case runErr != nil:
+		fmt.Fprintln(stderr, "error:", runErr)
+		return 1
+	case s.Failed > 0:
+		return 1
+	}
+	return 0
+}
+
+func jobResult(j *engine.EncodeJob) string {
+	switch j.Status {
+	case engine.EncodeDone:
+		var parts []string
+		parts = append(parts, "CRF "+strconv.Itoa(j.CRF))
+		if j.VMAF > 0 {
+			parts = append(parts, fmt.Sprintf("VMAF %.1f", j.VMAF))
+		}
+		saved := 100 - float64(j.OutputSize)/float64(max(j.Source.Size, 1))*100
+		parts = append(parts, fmt.Sprintf("%s -> %s (%.1f%% smaller)", engine.HumanSize(j.Source.Size), engine.HumanSize(j.OutputSize), saved))
+		return "Encoded: " + strings.Join(parts, ", ")
+	case engine.EncodeSkipped:
+		return "Skipped: " + j.Note
+	case engine.EncodeCancelled:
+		return "Cancelled: " + j.Note
+	default:
+		return "Failed: " + j.Note
+	}
+}
+
+// reorderWith moves flags ahead of positional arguments, like reorder, for
+// a flag set whose value-taking flags are listed in takesValue.
+func reorderWith(args []string, takesValue map[string]bool) []string {
+	var flags, pos []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			pos = append(pos, args[i+1:]...)
+			break
+		}
+		if strings.HasPrefix(a, "-") && a != "-" {
+			flags = append(flags, a)
+			if name := strings.TrimLeft(a, "-"); takesValue[name] && i+1 < len(args) {
+				i++
+				flags = append(flags, args[i])
+			}
+			continue
+		}
+		pos = append(pos, a)
+	}
+	return append(append(flags, "--"), pos...)
+}
