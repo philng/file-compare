@@ -79,6 +79,10 @@ type PresetCompareOptions struct {
 	// preset encodes it. Dark scenes show banding, busy ones grain and
 	// detail loss, which VMAF tends to underrate.
 	ClipsDir string
+	// OriginalRoot, if set, is the Original folder the files are in: the
+	// .filecompare-batch settings (grain=) of their folders apply, as in
+	// encode.
+	OriginalRoot string
 }
 
 // viewSeconds is the length of the clips saved for watching.
@@ -161,6 +165,13 @@ func comparePresetsOne(ctx context.Context, file string, presets []EncodePreset,
 	}
 	var out []PresetResult
 	for i, o := range all {
+		if po.OriginalRoot != "" {
+			if rel := relTo(po.OriginalRoot, file); rel != "" {
+				if o, err = applyBatchSettings(o, po.OriginalRoot, rel); err != nil {
+					return out, err
+				}
+			}
+		}
 		r := PresetResult{File: file, Preset: presets[i], CRF: o.CRF, FilmGrain: o.FilmGrain, FileBytes: st.Size(), Duration: info.Duration}
 		// The same spread-out samples the encode's search uses.
 		samples, err := extractSamples(ctx, o, file, info, work)

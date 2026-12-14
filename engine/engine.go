@@ -247,6 +247,9 @@ func ScanFolder(root, label string, exts map[string]bool) (*ScanResult, error) {
 			return nil
 		}
 		name := de.Name()
+		if path != walkRoot && de.IsDir() && name == ClipsFolder {
+			return filepath.SkipDir // clips saved by compare-presets
+		}
 		if path != walkRoot && strings.HasPrefix(name, ".") {
 			if de.IsDir() {
 				return filepath.SkipDir
@@ -599,9 +602,9 @@ func Summarize(p *Plan) Summary {
 	return s
 }
 
-// IsReportFile reports whether name is one of the HTML or CSV reports
+// IsReportFile reports whether name is one of the reports or run logs
 // filecompare writes (compare, dry run and encode), which scans ignore.
 func IsReportFile(name string) bool {
 	ext := strings.ToLower(filepath.Ext(name))
-	return strings.HasPrefix(name, "filecompare-") && (ext == ".html" || ext == ".csv")
+	return strings.HasPrefix(name, "filecompare-") && (ext == ".html" || ext == ".csv" || ext == ".jsonl")
 }

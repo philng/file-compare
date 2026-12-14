@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/philng/file-compare/engine"
+	"github.com/philng/file-compare/internal/safety"
 )
 
 const encodeUsage = `Usage: filecompare encode [options] ORIGINAL NEW [OUTPUT]
@@ -171,7 +172,19 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	live := interactive() && !*quiet
 	queued := len(plan.Queued())
 	started := time.Now()
-	runErr := engine.RunEncode(ctx, plan, engine.EncodeRunOptions{DryRun: *dryRun, OnEvent: func(e engine.EncodeEvent) {
+	reportTo := *reportDir
+	if reportTo == "" {
+		reportTo = plan.NewRoot
+	}
+	var runLog *safety.RunLog
+	var logErr error
+	if !*dryRun && queued > 0 {
+		runLog, logErr = engine.OpenEncodeLog(plan, reportTo, started, currentVersion())
+		if logErr != nil {
+			fmt.Fprintln(stderr, "warning: could not start the run log:", logErr)
+		}
+	}
+	runErr := engine.RunEncode(ctx, plan, engine.EncodeRunOptions{DryRun: *dryRun, Log: runLog, OnEvent: func(e engine.EncodeEvent) {
 		if *quiet {
 			return
 		}
@@ -218,13 +231,14 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	}
 	var reportErr error
 	if !*dryRun && queued > 0 {
-		dir := *reportDir
-		if dir == "" {
-			dir = plan.NewRoot
-		}
 		var htmlPath, csvPath string
-		if htmlPath, csvPath, reportErr = engine.WriteEncodeReports(plan, dir, started); reportErr == nil {
+		if htmlPath, csvPath, reportErr = engine.WriteEncodeReports(plan, reportTo, started); reportErr == nil {
 			fmt.Fprintf(stdout, "Report:         %s\n                %s\n", htmlPath, csvPath)
+		}
+		if err := engine.CloseEncodeLog(runLog, plan, runErr); err != nil {
+			fmt.Fprintln(stderr, "warning: could not finish the run log:", err)
+		} else if p := runLog.Path(); p != "" {
+			fmt.Fprintf(stdout, "Log:            %s\n", p)
 		}
 	}
 	switch {

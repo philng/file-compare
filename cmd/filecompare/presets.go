@@ -7,13 +7,13 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"text/tabwriter"
-	"time"
+	"strings"
 
 	"github.com/philng/file-compare/engine"
 )
 
 const presetsUsage = `Usage: filecompare compare-presets [options] FILE...
+       filecompare compare-presets [options] ORIGINAL_FOLDER
 
 Runs each preset's quality search on each FILE, on the same samples spread
 across the file that "filecompare encode" uses, and prints the CRF chosen,
@@ -22,6 +22,11 @@ total for all files. Pick two or three files that represent
 your library (a grainy film, a clean show, animation) to see whether the
 compact preset's smaller files are worth its longer encodes. Nothing is
 written next to your files.
+
+Given a folder instead (your Original folder), it sorts its videos into the
+same batch groups encode uses (codec, resolution, frame rate, HDR, bitrate,
+or a .filecompare-batch folder), tests a typical file of each group, and
+also estimates the size and time of encoding the whole folder.
 
 VMAF misjudges some things, such as grain and banding in dark scenes, so it
 also saves the darkest and the busiest 10 seconds of each file, as the
@@ -44,31 +49,79 @@ func runComparePresets(args []string, stdout, stderr io.Writer) int {
 	clipsDir := fs.String("clips", "filecompare-clips", "`folder` for the dark- and busy-scene clips to watch (empty: don't save any)")
 	ffmpeg := fs.String("ffmpeg", "ffmpeg", "ffmpeg `program` to run")
 	ffprobe := fs.String("ffprobe", "ffprobe", "ffprobe `program` to run")
-	if err := fs.Parse(reorderWith(args, map[string]bool{"ffmpeg": true, "ffprobe": true, "clips": true})); err != nil {
+	perGroup := fs.Int("per-group", 1, "with a folder: how many typical files of each batch group to test")
+	var exts extList
+	fs.Var(&exts, "ext", "with a folder: only consider this `extension` (repeatable or comma-separated)")
+	allFiles := fs.Bool("all-files", false, "with a folder: consider every file regardless of extension")
+	if err := fs.Parse(reorderWith(args, map[string]bool{"ffmpeg": true, "ffprobe": true, "clips": true, "per-group": true, "ext": true})); err != nil {
 		return 2
 	}
-	if fs.NArg() == 0 {
+	if fs.NArg() == 0 || *perGroup < 1 {
 		fs.Usage()
 		return 2
 	}
-	for _, f := range fs.Args() {
-		if st, err := os.Stat(f); err != nil || st.IsDir() {
-			fmt.Fprintf(stderr, "error: not a file: %s\n", f)
-			return 2
-		}
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	fmt.Fprintf(stdout, "Running each preset on samples of %d file(s). This takes a few minutes per file.\n", fs.NArg())
-	results, err := engine.ComparePresets(ctx, fs.Args(), engine.PresetCompareOptions{
-		FFmpeg: *ffmpeg, FFprobe: *ffprobe, ClipsDir: *clipsDir,
+	files := fs.Args()
+	var groups []*engine.PresetGroup
+	original := ""
+	if st, err := os.Stat(files[0]); err == nil && st.IsDir() {
+		if fs.NArg() > 1 {
+			fmt.Fprintln(stderr, "error: give either one folder or one or more files")
+			return 2
+		}
+		original = files[0]
+		o := engine.DefaultEncodeOptions()
+		o.FFprobe, o.Extensions, o.AllFiles = *ffprobe, exts, *allFiles
+		fmt.Fprintf(stdout, "Reading the videos in %s to group them…\n", original)
+		var warnings []engine.Warning
+		groups, warnings, err = engine.GroupOriginals(ctx, original, o, nil)
+		if err != nil {
+			if ctx.Err() != nil {
+				return 130
+			}
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		for _, w := range warnings {
+			fmt.Fprintf(stdout, "Warning: %s  %s\n", w.Path, w.Message)
+		}
+		if len(groups) == 0 {
+			fmt.Fprintln(stderr, "error: no videos to encode in", original)
+			return 1
+		}
+		fmt.Fprintf(stdout, "%d batch group(s):\n", len(groups))
+		for _, g := range groups {
+			g.PickTypical(*perGroup)
+			var picks []string
+			for _, i := range g.Picks {
+				picks = append(picks, g.Files[i].Rel)
+			}
+			fmt.Fprintf(stdout, "  %s · %d files, %s · testing %s\n", g.Key, len(g.Files), engine.HumanSize(g.Bytes()), strings.Join(picks, ", "))
+		}
+		files = engine.PickedFiles(groups)
+	} else {
+		for _, f := range files {
+			if st, err := os.Stat(f); err != nil || st.IsDir() {
+				fmt.Fprintf(stderr, "error: not a file: %s\n", f)
+				return 2
+			}
+		}
+	}
+	fmt.Fprintf(stdout, "Running each preset on samples of %d file(s). This takes a few minutes per file.\n", len(files))
+	results, err := engine.ComparePresets(ctx, files, engine.PresetCompareOptions{
+		FFmpeg: *ffmpeg, FFprobe: *ffprobe, ClipsDir: *clipsDir, OriginalRoot: original,
 		OnResult: func(r engine.PresetResult) {
 			fmt.Fprintf(stdout, "  done: %s, %s\n", r.File, r.Preset)
 		},
 	})
 	if len(results) > 0 {
 		fmt.Fprintln(stdout)
-		printPresetTable(stdout, results)
+		engine.WritePresetTable(stdout, results, original)
+		if groups != nil {
+			fmt.Fprintln(stdout)
+			engine.WriteFolderEstimate(stdout, original, engine.EstimateFolder(groups, results))
+		}
 		if *clipsDir != "" {
 			fmt.Fprintf(stdout, "\nClips to watch (darkest and busiest 10 s of each file, original and each preset): %s\n", *clipsDir)
 		}
@@ -81,72 +134,4 @@ func runComparePresets(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
-}
-
-func printPresetTable(w io.Writer, results []engine.PresetResult) {
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "File\tPreset\tCRF\tVMAF\tworst 5%\tEst. size\tof original\tEst. time\t")
-	type total struct {
-		src, est int64
-		time     time.Duration
-		files    int
-	}
-	totals := map[engine.EncodePreset]*total{}
-	var order []engine.EncodePreset
-	var prev string
-	var quality *engine.PresetResult
-	for i := range results {
-		r := results[i]
-		name := r.File
-		if name == prev {
-			name = ""
-		} else {
-			quality = nil
-		}
-		prev = r.File
-		if r.Note != "" {
-			fmt.Fprintf(tw, "%s\t%s\t\t\t\t\t\t\t%s\n", name, r.Preset, r.Note)
-			continue
-		}
-		vs := ""
-		if quality != nil && quality.EstimatedBytes() > 0 {
-			vs = fmt.Sprintf("  (%+.0f%% size, %.1f× time vs quality)", (float64(r.EstimatedBytes())/float64(quality.EstimatedBytes())-1)*100,
-				r.EstimatedTime().Seconds()/max(quality.EstimatedTime().Seconds(), 0.001))
-		}
-		if r.Preset == engine.PresetQuality {
-			quality = &results[i]
-		}
-		est := r.EstimatedBytes()
-		fmt.Fprintf(tw, "%s\t%s\t%d\t%.2f\t%.2f\t%s\t%.0f%%\t%s\t%s\n", name, r.Preset, r.CRF, r.VMAF, r.LowVMAF,
-			engine.HumanSize(est), float64(est)/float64(max(r.FileBytes, 1))*100, roundDuration(r.EstimatedTime()), vs)
-		t := totals[r.Preset]
-		if t == nil {
-			t = &total{}
-			totals[r.Preset] = t
-			order = append(order, r.Preset)
-		}
-		t.src += r.FileBytes
-		t.est += est
-		t.time += r.EstimatedTime()
-		t.files++
-	}
-	for _, p := range order {
-		t := totals[p]
-		fmt.Fprintf(tw, "Total (%d files)\t%s\t\t\t\t%s\t%.0f%%\t%s\t(from %s)\n", t.files, p,
-			engine.HumanSize(t.est), float64(t.est)/float64(max(t.src, 1))*100, roundDuration(t.time), engine.HumanSize(t.src))
-	}
-	_ = tw.Flush()
-	fmt.Fprintln(w, "Estimates scale the samples to the whole file; expect them within about 10-20%, and longer times if the machine is busy.")
-}
-
-// roundDuration shows a duration to the minute once it's long.
-func roundDuration(d time.Duration) string {
-	switch {
-	case d >= time.Hour:
-		return d.Round(time.Minute).String()
-	case d >= time.Minute:
-		return d.Round(time.Second).String()
-	default:
-		return d.Round(100 * time.Millisecond).String()
-	}
 }

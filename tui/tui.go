@@ -47,6 +47,9 @@ const (
 	stepEncodeSetup
 	stepEncoding
 	stepEncodeDone
+	stepPresetsSetup
+	stepPresetsRunning
+	stepPresetsDone
 )
 
 var stepTitles = [...]string{
@@ -118,6 +121,7 @@ type Model struct {
 	quitting bool
 
 	enc encodeState
+	pre presetsState
 }
 
 // New builds the model. If all three folders are known it still starts at
@@ -251,6 +255,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if next, cmd, ok := m.updateEncode(msg); ok {
 		return next, cmd
 	}
+	if pm, ok := msg.(presetsMsg); ok {
+		return m.updatePresets(pm)
+	}
 	return m.forward(msg)
 }
 
@@ -261,7 +268,7 @@ func (m Model) forward(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.picker, cmd, _ = m.picker.update(msg)
 	case stepPreview:
 		m.table, cmd = m.table.Update(msg)
-	case stepDone, stepEncodeDone:
+	case stepDone, stepEncodeDone, stepPresetsDone:
 		m.report, cmd = m.report.Update(msg)
 	}
 	return m, cmd
@@ -282,8 +289,20 @@ func (m Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+		if m.step == stepPresetsRunning {
+			if m.pre.cancel != nil {
+				m.pre.cancel()
+			}
+			return m, nil
+		}
 		m.quitting = true
 		return m, tea.Quit
+	}
+	if m.step >= stepPresetsSetup {
+		if m.step == stepPresetsDone && (key == "up" || key == "down" || key == "pgup" || key == "pgdown") {
+			return m.forward(k)
+		}
+		return m.handlePresetsKey(key)
 	}
 	if m.step >= stepEncodeSetup {
 		if m.step == stepEncodeDone && key != "enter" && key != "esc" && key != "q" {
@@ -630,6 +649,8 @@ func (m Model) render() string {
 		b.WriteString(help("↑↓", "scroll", "enter", "back to preview", "q", "quit"))
 	case stepEncodeSetup, stepEncoding, stepEncodeDone:
 		m.renderEncode(&b)
+	case stepPresetsSetup, stepPresetsRunning, stepPresetsDone:
+		m.renderPresets(&b)
 	}
 	return b.String()
 }

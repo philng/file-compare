@@ -74,7 +74,7 @@ Run `filecompare` with no arguments.
 
 4. **Read the results.** You see a summary, where the report was saved, and anything that needs a look. `enter` returns to the preview.
 
-5. **Encode from the app.** On the preview, `e` opens the encode screen. It lists what will be encoded and skipped. `p` switches between the quality and compact presets, `s` turns the quality search on or off, `+`/`-` adjusts the VMAF target (or the CRF when the search is off), and `b` toggles batching. `enter` starts. While it runs you see each CRF the search tried, then a progress bar for the encode. `esc` stops safely. It skips files predicted to lose the comparison at the threshold you set on the setup screen. When it's done, the encode report is written into New and `enter` takes you to the comparison. Your choices are remembered.
+5. **Encode from the app.** On the preview, `e` opens the encode screen. It lists what will be encoded and skipped. `p` switches between the quality and compact presets, `s` turns the quality search on or off, `+`/`-` adjusts the VMAF target (or the CRF when the search is off), and `b` toggles batching, and `t` compares the presets (below). `enter` starts. While it runs you see each CRF the search tried, then a progress bar for the encode. `esc` stops safely. It skips files predicted to lose the comparison at the threshold you set on the setup screen. When it's done, the encode report is written into New and `enter` takes you to the comparison. Your choices are remembered.
 
 ### The command line
 
@@ -127,7 +127,10 @@ Not sure which to use? Try both on a few files that represent your library, such
 
 ```sh
 filecompare compare-presets ~/Videos/original/film.mkv ~/Videos/original/show-s01e01.mkv
+filecompare compare-presets ~/Videos/original      # or let it pick from each batch group
 ```
+
+Given your Original folder, it sorts the videos into the same batch groups encode uses and tests a typical file of each group (the median size; `--per-group N` tests more). Then it also estimates the size and encode time of the whole folder for each preset, scaling each group from its tested files. In the app, press `t` on the encode screen: it shows the groups with their picks, and you can leave groups out (`space`) or try another file of a group (`←`/`→`). When it's done, `1` or `2` takes you back to the encode screen with quality or compact chosen. The app saves the clips in `New/filecompare-clips/`, which comparing and encoding ignore.
 
 It runs each preset's quality search on the same spread-out samples `encode` uses, then times an encode of those samples. It prints the CRF chosen, VMAF (mean and worst 5% of frames), the **estimated size and encode time for the whole file**, and a total per preset for all the files, so you know whether a batch is an overnight job or a weekend one. The size estimate replaces only the video at the samples' compression ratio, because audio and subtitles are copied. Expect estimates within about 10–20%. It takes a few minutes per file and writes nothing next to your videos.
 

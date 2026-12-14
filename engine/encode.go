@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/philng/file-compare/internal/safety"
 )
 
 // This file re-encodes the files in the Original folder to AV1 (SVT-AV1 via
@@ -409,6 +411,9 @@ type EncodeEvent struct {
 type EncodeRunOptions struct {
 	DryRun  bool
 	OnEvent func(EncodeEvent)
+	// Log, if set, records scores, decisions, errors and each encode (see
+	// OpenEncodeLog).
+	Log *safety.RunLog
 }
 
 // CheckTools verifies that ffmpeg and ffprobe run and that ffmpeg has the
@@ -443,7 +448,9 @@ func CheckTools(ctx context.Context, opts EncodeOptions) error {
 // jobs are marked cancelled, and ctx.Err() is returned. Re-running the same
 // plan later picks up where it stopped.
 func RunEncode(ctx context.Context, plan *EncodePlan, opts EncodeRunOptions) error {
+	log := opts.Log
 	emit := func(e EncodeEvent) {
+		logEncodeEvent(log, e)
 		if opts.OnEvent != nil {
 			opts.OnEvent(e)
 		}
@@ -452,12 +459,32 @@ func RunEncode(ctx context.Context, plan *EncodePlan, opts EncodeRunOptions) err
 	if opts.DryRun || len(todo) == 0 {
 		return nil
 	}
+	stop := func(reason string, err error) error {
+		for _, j := range todo {
+			if j.Status == EncodeQueued {
+				j.Status = EncodeCancelled
+				j.addNote("Run stopped before this file: " + reason)
+			}
+		}
+		log.Event("error", "", "Run stopped: "+reason, nil)
+		return err
+	}
 	if err := CheckTools(ctx, plan.Options); err != nil {
 		if ctx.Err() != nil {
 			cancelRest(todo)
 			return ctx.Err()
 		}
-		return err
+		return stop(err.Error(), err)
+	}
+	// A compare run moving files out of these folders, or a second encode,
+	// must not run at the same time.
+	unlock, skipped, err := safety.Lock("filecompare encode", plan.OriginalRoot, plan.NewRoot)
+	if err != nil {
+		return stop(err.Error(), err)
+	}
+	defer unlock()
+	for _, s := range skipped {
+		log.Event("warning", "", "Could not lock "+s+" (read-only?); continuing without its lock", nil)
 	}
 	batch := loadBatchState(plan)
 	for i, j := range todo {
@@ -468,7 +495,7 @@ func RunEncode(ctx context.Context, plan *EncodePlan, opts EncodeRunOptions) err
 		}
 		ev.Kind = EncodeJobStarted
 		emit(ev)
-		err := encodeOne(ctx, plan, batch, j, func(e EncodeEvent) {
+		err := encodeOne(ctx, plan, batch, j, log, func(e EncodeEvent) {
 			e.Index, e.Total, e.Job = ev.Index, ev.Total, j
 			emit(e)
 		})
@@ -487,6 +514,9 @@ func RunEncode(ctx context.Context, plan *EncodePlan, opts EncodeRunOptions) err
 			cancelRest(todo[i+1:])
 			return ctx.Err()
 		}
+		if errors.Is(err, ErrNotEnoughSpace) {
+			return stop(err.Error(), err)
+		}
 	}
 	return nil
 }
@@ -498,7 +528,7 @@ func cancelRest(jobs []*EncodeJob) {
 	}
 }
 
-func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *EncodeJob, emit func(EncodeEvent)) error {
+func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *EncodeJob, log *safety.RunLog, emit func(EncodeEvent)) error {
 	start := time.Now()
 	defer func() { j.EncodeTime = time.Since(start) }()
 	o, err := applyBatchSettings(plan.Options, plan.OriginalRoot, j.Source.Rel)
@@ -569,7 +599,21 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 	if err := os.MkdirAll(filepath.Dir(j.Dest), 0o755); err != nil {
 		return err
 	}
+	if err := checkEncodeSpace(j); err != nil {
+		return err
+	}
 	tmp := partialPath(j.Dest)
+	step := safety.Record{Op: "encode", Src: j.Source.Path, Dest: j.Dest, Size: j.Source.Size, State: safety.Started}
+	if err := log.Step(step); err != nil {
+		return fmt.Errorf("writing the run log: %w", err)
+	}
+	defer func() {
+		step.State = safety.Done
+		if j.Status != EncodeDone {
+			step.State = safety.Abandoned
+		}
+		_ = log.Step(step)
+	}()
 	_ = os.Remove(tmp) // a partial left by an interrupted earlier run
 	args := []string{"-hide_banner", "-nostdin", "-y", "-i", j.Source.Path,
 		"-map", fmt.Sprintf("0:v:%d", info.VideoIndex), "-map", "0:a?", "-map", "0:s?", "-map", "0:t?",
@@ -624,6 +668,26 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 		j.addNote(fmt.Sprintf("Dolby Vision (profile %d) layer dropped; the HDR base layer is kept", info.DolbyVision))
 	}
 	return nil
+}
+
+// encodeSpaceMargin is kept free on New's drive on top of each encode.
+const encodeSpaceMargin = 256 << 20
+
+// checkEncodeSpace makes sure New's drive can hold the file about to be
+// encoded: its predicted size with 20% to spare, or the original's size
+// when there is no prediction. An unknown free space doesn't stop it.
+func checkEncodeSpace(j *EncodeJob) error {
+	need := j.Source.Size
+	if j.PredictedBytes > 0 {
+		need = j.PredictedBytes + j.PredictedBytes/5
+	}
+	need += encodeSpaceMargin
+	free, err := freeSpace(filepath.Dir(j.Dest))
+	if err != nil || free >= need {
+		return nil
+	}
+	return fmt.Errorf("%w on New's drive: encoding %s needs about %s but %s is free",
+		ErrNotEnoughSpace, j.Name(), HumanSize(need), HumanSize(free))
 }
 
 // closeCallPoints is how near the threshold (in percentage points of the

@@ -96,7 +96,7 @@ func press(t *testing.T, m tea.Model, keys ...string) (Model, bool) {
 				quit = true
 			case tea.BatchMsg:
 				queue = append(queue, msg...)
-			case planMsg, eventMsg, doneMsg, encodePlanMsg, encodeEventMsg, encodeDoneMsg:
+			case planMsg, eventMsg, doneMsg, encodePlanMsg, encodeEventMsg, encodeDoneMsg, presetsMsg:
 				var next tea.Cmd
 				m, next = m.Update(msg)
 				queue = append(queue, next)

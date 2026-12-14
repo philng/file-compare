@@ -40,7 +40,7 @@ mise run build                  # binary for this machine in dist/
 mise run snapshot               # release archives for every platform in dist/ (not published)
 ```
 
-Everything is pure Go with `CGO_ENABLED=0`: no C compiler or system libraries are needed. CI installs the same versions from `mise.toml` and runs `mise run check` plus the race detector (see CI below).
+Everything is pure Go with `CGO_ENABLED=0`: no C compiler or system libraries are needed. CI installs the same versions from `mise.toml` and runs `mise run check`, with the race detector as a parallel job (see CI below).
 
 ## Releasing
 
@@ -53,4 +53,4 @@ The `release` workflow first runs the full checks on **Linux and Windows** in pa
 
 ## CI
 
-To save GitHub Actions minutes, pull requests and pushes to `main` run the checks on **Linux only**, plus a snapshot release build. Windows also runs before every release. macOS and Windows both run on demand via **Actions → tests → Run workflow**. Go's module and build caches and the mise tools (Go, golangci-lint, ffmpeg) are cached between runs. The race detector runs on Linux only. Pull requests are merged once Linux CI is green.
+To save GitHub Actions minutes, pull requests and pushes to `main` run the checks on **Linux only**, plus a snapshot release build. Windows also runs before every release. macOS and Windows both run on demand via **Actions → tests → Run workflow**. Go's module and build caches and the mise tools (Go, golangci-lint, ffmpeg) are cached between runs. The race detector runs on Linux only, as a separate job in parallel with the tests. Pull requests are merged once Linux CI is green.
