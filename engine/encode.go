@@ -476,6 +476,22 @@ func CheckTools(ctx context.Context, opts EncodeOptions) error {
 	return nil
 }
 
+// CheckVMAF scores a tiny generated clip against itself with each VMAF
+// model encode uses, so an ffmpeg without them built in is caught at
+// install time instead of partway through a batch.
+func CheckVMAF(ctx context.Context, ffmpeg string) error {
+	for _, model := range []string{"vmaf_v0.6.1", "vmaf_4k_v0.6.1"} {
+		src := "testsrc2=s=64x64:d=0.2"
+		cmd := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
+			"-f", "lavfi", "-i", src, "-f", "lavfi", "-i", src,
+			"-lavfi", "[0:v][1:v]libvmaf=model=version="+model, "-f", "null", "-")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return &toolsError{fmt.Sprintf("%s could not run VMAF with the %s model: %v %s", where(ffmpeg), model, err, strings.TrimSpace(string(out)))}
+		}
+	}
+	return nil
+}
+
 // RunEncode encodes every queued job. Each file is written to a hidden
 // temporary name in New and renamed into place only when ffmpeg finishes,
 // so New never holds a half-encoded file under its real name. When ctx is

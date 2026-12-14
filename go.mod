@@ -8,6 +8,7 @@ require (
 	charm.land/lipgloss/v2 v2.1.1
 	github.com/charmbracelet/x/exp/teatest/v2 v2.0.0-20261213002756-ca85e2449521
 	github.com/charmbracelet/x/term v0.2.2
+	github.com/ulikunitz/xz v0.5.18
 	golang.org/x/sys v0.47.0
 )
 

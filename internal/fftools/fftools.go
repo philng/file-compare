@@ -145,5 +145,8 @@ func (t Tools) Describe() string {
 // FixHint is printed under an error from engine.CheckTools: how to get an
 // ffmpeg that works.
 func FixHint() string {
-	return "filecompare needs an ffmpeg with SVT-AV1 and VMAF. See \"Getting ffmpeg\" in docs/guide.md, or pass one with --ffmpeg and --ffprobe."
+	if _, ok := CurrentPin(); ok {
+		return "filecompare needs an ffmpeg with SVT-AV1 and VMAF. Run \"filecompare setup-ffmpeg\" to install one just for filecompare, or pass one with --ffmpeg and --ffprobe."
+	}
+	return "filecompare needs an ffmpeg with SVT-AV1 and VMAF. " + UnsupportedHint(runtime.GOOS)
 }

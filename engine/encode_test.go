@@ -534,3 +534,14 @@ func TestEncodeLogRecordsFFmpeg(t *testing.T) {
 		t.Errorf("log does not record the ffmpeg used:\n%s", b)
 	}
 }
+
+func TestCheckVMAF(t *testing.T) {
+	opts, _ := fakeOptions(t, DefaultEncodeOptions())
+	if err := CheckVMAF(context.Background(), opts.FFmpeg); err != nil {
+		t.Errorf("fake with VMAF: %v", err)
+	}
+	t.Setenv(fakeff.EnvNoVMAF, "1")
+	if err := CheckVMAF(context.Background(), opts.FFmpeg); !errors.Is(err, ErrTools) || !strings.Contains(err.Error(), "vmaf_v0.6.1") {
+		t.Errorf("fake without VMAF: %v", err)
+	}
+}
