@@ -101,21 +101,31 @@ func WriteCSV(p *Plan, path string) error {
 	return f.Close()
 }
 
-const reportCSS = `
-body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:2rem;color:#1f2328;background:#fff}
-h1{margin-bottom:.2rem}.meta{color:#59636e;margin-bottom:1.5rem}
-.banner{background:#fff8c5;border:1px solid #d4a72c;padding:.6rem 1rem;border-radius:6px;margin-bottom:1rem}
+// ReportCSS is the dark theme shared by every HTML report (compare and
+// encode). Use HTMLHead to start a page with it.
+const ReportCSS = `
+:root{color-scheme:dark}
+body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:2rem;color:#e6edf3;background:#0d1117}
+a{color:#4493f8}
+h1{margin-bottom:.2rem}h2{border-bottom:1px solid #30363d;padding-bottom:.3rem}
+.meta{color:#9198a1;margin-bottom:1.5rem}
+.banner{background:#3b2e00;border:1px solid #9e6a03;color:#f0d68a;padding:.6rem 1rem;border-radius:6px;margin-bottom:1rem}
 .cards{display:flex;flex-wrap:wrap;gap:.75rem;margin-bottom:1.5rem}
-.card{border:1px solid #d1d9e0;border-radius:8px;padding:.75rem 1rem;min-width:9rem}
-.card .v{font-size:1.5rem;font-weight:600}.card .l{color:#59636e;font-size:.85rem}
+.card{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:.75rem 1rem;min-width:9rem}
+.card .v{font-size:1.5rem;font-weight:600}.card .l{color:#9198a1;font-size:.85rem}
 table{border-collapse:collapse;width:100%;font-size:.9rem;margin-bottom:2rem}
-th,td{border-bottom:1px solid #d1d9e0;padding:.4rem .6rem;text-align:left;vertical-align:top}
-th{background:#f6f8fa}td.n{text-align:right;font-variant-numeric:tabular-nums}
-.s-kept_new{color:#1a7f37}.s-kept_original{color:#0969da}.s-error{color:#cf222e}
-.s-missing_new,.s-missing_original{color:#9a6700}.s-already_in_output{color:#59636e}
-@media (prefers-color-scheme:dark){body{background:#0d1117;color:#e6edf3}th{background:#161b22}
-.card,th,td{border-color:#30363d}.meta,.card .l{color:#9198a1}.banner{background:#3b2e00;border-color:#9e6a03}}
+th,td{border-bottom:1px solid #30363d;padding:.4rem .6rem;text-align:left;vertical-align:top}
+th{background:#161b22;color:#c9d1d9}tr:hover td{background:#161b22}
+td.n{text-align:right;font-variant-numeric:tabular-nums}
+.ok,.s-kept_new{color:#3fb950}.info,.s-kept_original{color:#4493f8}.bad,.s-error{color:#f85149}
+.warn,.s-missing_new,.s-missing_original{color:#d29922}.dim,.s-already_in_output{color:#9198a1}
 `
+
+// HTMLHead starts a self-contained report page with the shared dark theme.
+func HTMLHead(title string) string {
+	return "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>" + html.EscapeString(title) + "</title>" +
+		"<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>" + ReportCSS + "</style></head><body>\n"
+}
 
 func section(b *strings.Builder, title string, rows []*Decision, empty string) {
 	esc := html.EscapeString
@@ -163,8 +173,7 @@ func RenderHTML(p *Plan, when time.Time) string {
 	s := Summarize(p)
 	esc := html.EscapeString
 	var b strings.Builder
-	b.WriteString("<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>filecompare report</title>" +
-		"<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>" + reportCSS + "</style></head><body>\n")
+	b.WriteString(HTMLHead("filecompare report"))
 	b.WriteString("<h1>filecompare report</h1>\n")
 	fmt.Fprintf(&b, "<div class=\"meta\">%s · Original: %s · New: %s · Output: %s · Rule: keep original if within %g%% of the new file</div>\n",
 		when.Format("2006-01-02 15:04:05"), esc(p.OriginalRoot), esc(p.NewRoot), esc(p.OutputRoot), p.ThresholdPercent)
