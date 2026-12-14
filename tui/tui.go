@@ -505,11 +505,43 @@ func (m Model) foldersLine() string {
 		dimStyle.Render("Output:   ") + m.dirs[2]
 }
 
-func summaryLine(s engine.Summary) string {
-	return fmt.Sprintf("Pairs: %d · AV1 compression: %.1f%% · AV1 kept: %s · original kept: %d · missing AV1: %d · missing original: %d · errors: %s · skipped: %s · saves %s of %s (%.1f%%)",
-		s.Pairs, s.CompressionPercent(), okStyle.Render(itoa(s.KeptNew)), s.KeptOriginal, s.MissingNew, s.MissingOriginal,
-		errCount(s.Errors+s.Failed+s.Cancelled), warnCount(s.Warnings),
-		engine.HumanSize(s.SavedBytes()), engine.HumanSize(s.OriginalBytes), s.SavedPercent())
+// summaryLine lists the totals, wrapped between items to fit width
+// (0 means no limit).
+func summaryLine(s engine.Summary, width int) string {
+	parts := []string{
+		fmt.Sprintf("Pairs: %d", s.Pairs),
+		fmt.Sprintf("AV1 compression: %.1f%%", s.CompressionPercent()),
+		"AV1 kept: " + okStyle.Render(itoa(s.KeptNew)),
+		fmt.Sprintf("original kept: %d", s.KeptOriginal),
+		fmt.Sprintf("missing AV1: %d", s.MissingNew),
+		fmt.Sprintf("missing original: %d", s.MissingOriginal),
+		"errors: " + errCount(s.Errors+s.Failed+s.Cancelled),
+		"skipped: " + warnCount(s.Warnings),
+		fmt.Sprintf("saves %s of %s (%.1f%%)", engine.HumanSize(s.SavedBytes()), engine.HumanSize(s.OriginalBytes), s.SavedPercent()),
+	}
+	return joinWrapped(parts, " · ", width)
+}
+
+// joinWrapped joins parts with sep, starting a new line before a part that
+// would run past width.
+func joinWrapped(parts []string, sep string, width int) string {
+	var b strings.Builder
+	line := 0
+	for i, p := range parts {
+		w := lipgloss.Width(p)
+		switch {
+		case i == 0:
+		case width > 0 && line+lipgloss.Width(sep)+w > width:
+			b.WriteString("\n")
+			line = 0
+		default:
+			b.WriteString(sep)
+			line += lipgloss.Width(sep)
+		}
+		b.WriteString(p)
+		line += w
+	}
+	return b.String()
 }
 
 func warnCount(n int) string {
@@ -576,7 +608,8 @@ func (m Model) render() string {
 			return b.String()
 		}
 		s := engine.Summarize(m.plan)
-		b.WriteString(summaryLine(s) + "\n")
+		sum := summaryLine(s, m.width)
+		b.WriteString(sum + "\n")
 		if n := len(m.plan.Warnings); n > 0 {
 			b.WriteString(warnStyle.Render(fmt.Sprintf("⚠ %d item(s) were skipped while scanning and will not be compared. Press w to %s them.",
 				n, map[bool]string{false: "see", true: "hide"}[m.showWarnings])) + "\n")
@@ -584,7 +617,10 @@ func (m Model) render() string {
 		if m.showWarnings {
 			b.WriteString(m.warningsView(max(3, m.height-12)) + "\n")
 		} else {
-			b.WriteString(m.table.View() + "\n")
+			// The summary may wrap; give the table what is left.
+			t := m.table
+			t.SetHeight(max(3, m.height-12-strings.Count(sum, "\n")))
+			b.WriteString(t.View() + "\n")
 		}
 		if m.confirm {
 			b.WriteString(warnStyle.Render(fmt.Sprintf("Move %d files (%s) into %s? The other copy of each stays where it is. Nothing is overwritten. y/n",
@@ -636,7 +672,7 @@ func (m Model) render() string {
 			verb, n = "Would move", s.Planned
 		}
 		fmt.Fprintf(&b, "%s %d files · skipped %d already in Output\n", verb, n, s.SkippedExists)
-		b.WriteString(summaryLine(s) + "\n")
+		b.WriteString(summaryLine(s, m.width) + "\n")
 		if r.reportErr != nil {
 			b.WriteString(errStyle.Render("Could not write report: "+r.reportErr.Error()) + "\n")
 		} else {

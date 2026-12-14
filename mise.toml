@@ -67,3 +67,14 @@ run = [
   "goreleaser check",
   "goreleaser release --snapshot --clean",
 ]
+
+[tasks.demo]
+description = "Re-record the README screenshots and GIFs in docs/images (needs ttyd and Chrome/Chromium)"
+# vhs runs through Go, so only ttyd and a browser come from outside the project.
+run = [
+  "go build -o .cache/demo/filecompare ./cmd/filecompare",
+  "sh docs/demo/setup.sh /tmp/filecompare-demo",
+  "PATH=\"$PWD/.cache/demo:$PATH\" go run github.com/charmbracelet/vhs@v0.12.2 docs/demo/compare.tape",
+  "sh docs/demo/setup.sh /tmp/filecompare-demo",
+  "PATH=\"$PWD/.cache/demo:$PATH\" go run github.com/charmbracelet/vhs@v0.12.2 docs/demo/encode.tape",
+]

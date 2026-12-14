@@ -9,6 +9,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/exp/teatest/v2"
 
 	"github.com/philng/file-compare/engine"
@@ -356,5 +357,26 @@ func TestWarningsShownAndToggled(t *testing.T) {
 	m, _ = press(t, m, "d")
 	if !strings.Contains(m.reportText(), "Skipped while scanning, not compared (1)") {
 		t.Errorf("results view:\n%s", m.reportText())
+	}
+}
+
+func TestSummaryWrapsToWidth(t *testing.T) {
+	if got := joinWrapped([]string{"aaa", "bb", "cccc"}, " · ", 9); got != "aaa · bb\ncccc" {
+		t.Errorf("%q", got)
+	}
+	if got := joinWrapped([]string{"aaa", "bb"}, " · ", 0); got != "aaa · bb" {
+		t.Errorf("no limit: %q", got)
+	}
+	f := setup(t)
+	m, _ := press(t, f.model(), "enter", "enter", "enter")
+	mm, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
+	s := mm.(Model).render()
+	if !strings.Contains(s, "Pairs: 2") || !strings.Contains(s, "saves ") {
+		t.Errorf("summary cut short at 80 columns:\n%s", s)
+	}
+	for _, line := range strings.Split(summaryLine(engine.Summarize(m.Plan()), 80), "\n") {
+		if w := lipgloss.Width(line); w > 80 {
+			t.Errorf("summary line %d wide: %q", w, line)
+		}
 	}
 }

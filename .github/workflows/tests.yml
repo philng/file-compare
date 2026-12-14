@@ -2,10 +2,21 @@ name: tests
 # Pull requests and main run on Linux only, to save Actions minutes.
 # Windows also runs before every release (see release.yml). Both macOS and
 # Windows run on demand: Actions > tests > Run workflow.
+# Changes that only touch docs (Markdown, docs/, the README images and
+# their recording scripts) skip the tests. No status check is required on
+# main, so a docs-only pull request is never left waiting for one.
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "LICENSE"
   pull_request:
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "LICENSE"
   workflow_dispatch:
     inputs:
       all_platforms:
