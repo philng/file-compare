@@ -588,7 +588,7 @@ func copyFile(ctx context.Context, src, dest string, progress func(int64)) (err 
 	if err != nil {
 		return err
 	}
-	tmp := filepath.Join(filepath.Dir(dest), "."+filepath.Base(dest)+".av1compare-partial")
+	tmp := filepath.Join(filepath.Dir(dest), "."+filepath.Base(dest)+".filecompare-partial")
 	out, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return err

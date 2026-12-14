@@ -22,18 +22,24 @@ type Settings struct {
 // Store reads and writes Settings at Path. A zero Path disables saving.
 type Store struct {
 	Path string
+	// LegacyPath is read when Path does not exist yet (settings saved by
+	// the tool's earlier name, av1compare). Saving always writes Path.
+	LegacyPath string
 }
 
-// DefaultStore uses <user config dir>/av1compare/settings.json, or
-// $AV1COMPARE_CONFIG_DIR/settings.json when that is set.
+// DefaultStore uses <user config dir>/filecompare/settings.json, or
+// $FILECOMPARE_CONFIG_DIR/settings.json when that is set.
 func DefaultStore() *Store {
-	dir := os.Getenv("AV1COMPARE_CONFIG_DIR")
+	dir := os.Getenv("FILECOMPARE_CONFIG_DIR")
 	if dir == "" {
 		base, err := os.UserConfigDir()
 		if err != nil {
 			return &Store{}
 		}
-		dir = filepath.Join(base, "av1compare")
+		return &Store{
+			Path:       filepath.Join(base, "filecompare", "settings.json"),
+			LegacyPath: filepath.Join(base, "av1compare", "settings.json"),
+		}
 	}
 	return &Store{Path: filepath.Join(dir, "settings.json")}
 }
@@ -45,6 +51,9 @@ func (s *Store) Load() (Settings, error) {
 		return v, nil
 	}
 	b, err := os.ReadFile(s.Path)
+	if errors.Is(err, fs.ErrNotExist) && s.LegacyPath != "" {
+		b, err = os.ReadFile(s.LegacyPath)
+	}
 	if errors.Is(err, fs.ErrNotExist) {
 		return v, nil
 	}

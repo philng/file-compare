@@ -44,7 +44,7 @@ func TestDryRunThenRealRun(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(out, "a.mkv")); err == nil {
 		t.Fatal("dry run copied a file")
 	}
-	if !hasPrefix(out, "av1compare-dryrun", ".html") || !hasPrefix(out, "av1compare-dryrun", ".csv") {
+	if !hasPrefix(out, "filecompare-dryrun", ".html") || !hasPrefix(out, "filecompare-dryrun", ".csv") {
 		t.Error("dry-run report missing")
 	}
 
@@ -56,7 +56,7 @@ func TestDryRunThenRealRun(t *testing.T) {
 	if err != nil || info.Size() != 100 {
 		t.Fatal("file not copied")
 	}
-	if !hasPrefix(out, "av1compare-report", ".html") {
+	if !hasPrefix(out, "filecompare-report", ".html") {
 		t.Error("report missing")
 	}
 }

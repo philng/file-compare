@@ -32,7 +32,7 @@ depends = ["lint", "test"]
 
 [tasks.run]
 description = "Open the terminal UI"
-run = "go run ./cmd/av1compare"
+run = "go run ./cmd/filecompare"
 
 [tasks.fmt]
 description = "Format the code"
@@ -40,7 +40,7 @@ run = "golangci-lint fmt ./..."
 
 [tasks.build]
 description = "Build a binary for this machine into dist/"
-run = "go build -trimpath -ldflags '-s -w' -o dist/ ./cmd/av1compare"
+run = "go build -trimpath -ldflags '-s -w' -o dist/ ./cmd/filecompare"
 
 [tasks.dist]
 description = "Cross-compile binaries for every platform into dist/"
@@ -48,6 +48,6 @@ run = '''
 for target in linux/amd64 linux/arm64 windows/amd64 darwin/amd64 darwin/arm64; do
   os=${target%/*}; arch=${target#*/}; ext=""; [ "$os" = windows ] && ext=.exe
   GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=${VERSION:-dev}" \
-    -o dist/av1compare-$os-$arch$ext ./cmd/av1compare
+    -o dist/filecompare-$os-$arch$ext ./cmd/filecompare
 done
 '''

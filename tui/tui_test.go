@@ -149,7 +149,7 @@ func TestFullRunCopiesWinners(t *testing.T) {
 		t.Error("missing-AV1 file copied without copy-missing")
 	}
 	s = screen(m)
-	if !strings.Contains(s, "Done.") || !strings.Contains(s, "Copied 2 files") || !strings.Contains(s, "av1compare-report-") {
+	if !strings.Contains(s, "Done.") || !strings.Contains(s, "Copied 2 files") || !strings.Contains(s, "filecompare-report-") {
 		t.Errorf("done screen:\n%s", s)
 	}
 	if !strings.Contains(m.reportText(), "c.mkv") {
@@ -180,7 +180,7 @@ func TestDryRunCopiesNothing(t *testing.T) {
 	}
 	entries, _ := os.ReadDir(f.out)
 	for _, e := range entries {
-		if !strings.HasPrefix(e.Name(), "av1compare-dryrun-") {
+		if !strings.HasPrefix(e.Name(), "filecompare-dryrun-") {
 			t.Errorf("dry run wrote %s", e.Name())
 		}
 	}
