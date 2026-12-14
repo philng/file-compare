@@ -21,7 +21,7 @@ func TestMain(m *testing.M) {
 
 // fakeDefaults are the default options with VMAF target 95, which the
 // fake encoder's VMAF curve and these tests' expected CRFs are built
-// around; the shipped default target is lower.
+// around (the shipped default target is lower).
 func fakeDefaults() EncodeOptions {
 	o := DefaultEncodeOptions()
 	o.TargetVMAF = 95
@@ -37,6 +37,7 @@ func fakeOptions(t *testing.T, o EncodeOptions) (EncodeOptions, func() [][]strin
 	t.Setenv(fakeff.EnvEnable, "1")
 	t.Setenv(fakeff.EnvLog, log)
 	o.FFmpeg, o.FFprobe = exe, exe
+	o.MinSizeBytes, o.LeanBitsPerPixel = 0, 0 // the test files are tiny
 	return o, func() [][]string {
 		b, _ := os.ReadFile(log)
 		var out [][]string
@@ -83,8 +84,27 @@ func TestPresets(t *testing.T) {
 	if err != nil || c.Preset != 4 || c.TargetVMAF != q.TargetVMAF || c.FilmGrain != 8 {
 		t.Errorf("small = %+v, %v", c, err)
 	}
+	st, err := EncodeOptionsFor(PresetStrict)
+	if err != nil || st.Preset != 4 || st.TargetVMAF != 94 || st.floorVMAF() != 93 || st.MaxEncodeRatio != 6 || st.CloseEnoughVMAF <= 0 {
+		t.Errorf("strict = %+v, %v", st, err)
+	}
 	if _, err := EncodeOptionsFor("tiny"); err == nil {
 		t.Error("unknown preset accepted")
+	}
+	for in, want := range map[string]string{"fast": "fast", " strict , fast,strict": "strict fast", "all": "fast small strict"} {
+		ps, err := ParsePresets(in)
+		var got []string
+		for _, p := range ps {
+			got = append(got, string(p))
+		}
+		if err != nil || strings.Join(got, " ") != want {
+			t.Errorf("ParsePresets(%q) = %v, %v", in, got, err)
+		}
+	}
+	for _, bad := range []string{"", ",", "fast,tiny"} {
+		if _, err := ParsePresets(bad); err == nil {
+			t.Errorf("ParsePresets(%q) accepted", bad)
+		}
 	}
 	if d := DefaultEncodeOptions(); d.Preset != q.Preset || d.TargetVMAF != q.TargetVMAF || d.FilmGrain != q.FilmGrain {
 		t.Error("default is not the fast preset")

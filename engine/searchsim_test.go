@@ -11,7 +11,7 @@ import (
 func simSearch(t *testing.T, o EncodeOptions, start int, mean, low func(c float64) float64) (crf int, tries []int) {
 	t.Helper()
 	s := &searcher{o: o, tried: map[int]sampleResult{}, emit: func(EncodeEvent) {},
-		measure: func(c int) sampleResult {
+		measure: func(_ EncodeOptions, c int) sampleResult {
 			tries = append(tries, c)
 			return sampleResult{vmaf: mean(float64(c)), low: low(float64(c))}
 		}}
@@ -45,9 +45,10 @@ func piecewise(pts map[int]float64) func(c float64) float64 {
 // more than 5 (bisection of 10–55 takes 5 or 6 every time; v0.3.0 took
 // 4.84 on average, up to 7).
 func TestSearchOnCurvedScores(t *testing.T) {
-	// The curves below are built around VMAF 95.
+	// The curves below are built around VMAF 95. This tests the search
+	// for the highest passing CRF, so it doesn't stop at close enough.
 	o := DefaultEncodeOptions()
-	o.TargetVMAF = 95
+	o.TargetVMAF, o.CloseEnoughVMAF = 95, 0
 	type curve struct {
 		name      string
 		mean, low func(c float64) float64

@@ -26,7 +26,8 @@ func TestSearchFindsHighestPassingCRFQuickly(t *testing.T) {
 			makeVideoFile(t, f, vbase, 60000)
 			before := len(cmds())
 			res, err := ComparePresets(context.Background(), []string{f}, PresetCompareOptions{
-				FFmpeg: opts.FFmpeg, FFprobe: opts.FFprobe, Presets: []EncodePreset{PresetFast}})
+				FFmpeg: opts.FFmpeg, FFprobe: opts.FFprobe, Presets: []EncodePreset{PresetFast},
+				Adjust: func(o *EncodeOptions) { o.MaxVMAFDrop = 0 }}) // the target search alone
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -46,7 +47,10 @@ func TestSearchFindsHighestPassingCRFQuickly(t *testing.T) {
 				if !strings.Contains(r.Note, "not reached") {
 					t.Errorf("slope %g base %g: want unreachable, got %+v", slope, vbase, r)
 				}
-			} else if r.CRF != want || r.Note != "" {
+			} else if got := vbase - slope*float64(r.CRF) - DefaultEncodeOptions().TargetVMAF; r.Note != "" ||
+				(r.CRF != want && (got < -1e-9 || got >= DefaultEncodeOptions().CloseEnoughVMAF)) {
+				// The highest passing CRF, or one that passes by less
+				// than the close-enough margin.
 				t.Errorf("slope %g base %g: CRF %d, want %d (%s)", slope, vbase, r.CRF, want, r.Note)
 			}
 			t.Logf("slope %g base %g: want %d, %d tries", slope, vbase, want, tries)
@@ -73,7 +77,7 @@ func TestComparePresetsReusesSearchEncodes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	encodes, vmafs := 0, countVMAF(cmds())
+	encodes, vmafs := 0, countSearchVMAF(cmds())
 	var firstSmall string
 	for _, c := range cmds() {
 		if argValue(c, "-c:v") != "libsvtav1" {
@@ -89,6 +93,10 @@ func TestComparePresetsReusesSearchEncodes(t *testing.T) {
 	}
 	if encodes != vmafs {
 		t.Errorf("%d encodes for %d VMAF scores: some encodes were not part of the search", encodes, vmafs)
+	}
+	// Each preset's pick is scored again on every frame: 4 samples each.
+	if full := countVMAF(cmds()) - vmafs; full != 2*4 {
+		t.Errorf("%d full-frame VMAF scores, want 8", full)
 	}
 	if firstSmall != strconv.Itoa(res[0].CRF) {
 		t.Errorf("small started at CRF %s, fast chose %d", firstSmall, res[0].CRF)
@@ -119,8 +127,8 @@ func TestShortFileClipsNotEncodedAgain(t *testing.T) {
 			encodes++
 		}
 	}
-	if vm := countVMAF(cmds()); encodes != vm {
-		t.Errorf("%d encodes, %d VMAF scores", encodes, vm)
+	if vm := countSearchVMAF(cmds()); encodes != vm || countVMAF(cmds())-vm != 2 {
+		t.Errorf("%d encodes, %d search VMAF scores, %d in all", encodes, vm, countVMAF(cmds()))
 	}
 	for _, r := range res {
 		if !r.WholeFile || len(r.Clips) != 2 {

@@ -81,7 +81,7 @@ func TestSetupFFmpeg(t *testing.T) {
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	mk(t, filepath.Join(o, "a.mp4"), 100000)
 	stdout.Reset()
-	if code := run([]string{"encode", o, n}, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "Encoded:        1") {
+	if code := run(append([]string{"encode", o, n}, tiny...), &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "Encoded:        1") {
 		t.Errorf("encode exit %d: %s\n%s", code, stderr.String(), stdout.String())
 	}
 

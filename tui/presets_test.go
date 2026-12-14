@@ -44,8 +44,16 @@ func TestComparePresetsScreen(t *testing.T) {
 	if !strings.Contains(screen(m), "not tested") {
 		t.Errorf("untested groups not shown:\n%s", screen(m))
 	}
+	// Presets: fast and small by default; add strict, then take small out.
+	if !strings.Contains(screen(m), "[x] fast") || !strings.Contains(screen(m), "[ ] strict") {
+		t.Errorf("presets:\n%s", screen(m))
+	}
+	m, _ = press(t, m, "3", "2")
+	if got := m.pre.presets; len(got) != 2 || got[0] != engine.PresetFast || got[1] != engine.PresetStrict {
+		t.Errorf("presets %v", got)
+	}
 	m, _ = press(t, m, "enter")
-	if !strings.Contains(screen(m), "y/n") {
+	if !strings.Contains(screen(m), "Test 2 presets") {
 		t.Fatal("no confirmation")
 	}
 	m, _ = press(t, m, "y")
@@ -58,7 +66,7 @@ func TestComparePresetsScreen(t *testing.T) {
 			t.Errorf("done screen missing %q:\n%s", want, screen(m))
 		}
 	}
-	for _, want := range []string{"show/e3.mkv", "fast", "small", "Whole folder", "not included", m.clipsDir()} {
+	for _, want := range []string{"show/e3.mkv", "fast", "strict", "Whole folder", "not included", m.clipsDir()} {
 		if !strings.Contains(r, want) {
 			t.Errorf("results missing %q:\n%s", want, r)
 		}
@@ -66,10 +74,13 @@ func TestComparePresetsScreen(t *testing.T) {
 	if clips, _ := filepath.Glob(filepath.Join(f.n, engine.ClipsFolder, "e3-*.mkv")); len(clips) == 0 {
 		t.Error("no clips saved")
 	}
-	// 2 picks small and returns to the encode setup, whose scan ignores
+	if strings.Contains(r, "small") {
+		t.Errorf("small was taken out:\n%s", r)
+	}
+	// 3 picks strict and returns to the encode setup, whose scan ignores
 	// the clips in New.
-	m, _ = press(t, m, "2")
-	if m.step != stepEncodeSetup || m.enc.preset != engine.PresetSmall || m.enc.plan == nil {
+	m, _ = press(t, m, "3")
+	if m.step != stepEncodeSetup || m.enc.preset != engine.PresetStrict || m.enc.plan == nil {
 		t.Fatalf("step %d, preset %s", m.step, m.enc.preset)
 	}
 	for _, j := range m.enc.plan.Jobs {

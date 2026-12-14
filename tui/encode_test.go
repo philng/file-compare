@@ -24,7 +24,8 @@ func (f fixture) encodeModel(t *testing.T) Model {
 	t.Setenv(fakeff.EnvEnable, "1")
 	t.Setenv(fakeff.EnvLog, filepath.Join(t.TempDir(), "ff.log"))
 	return New(Config{Original: f.o, New: f.n, Output: f.out, Store: f.store, Options: engine.DefaultOptions(),
-		Encode: engine.EncodeOptions{FFmpeg: exe, FFprobe: exe}})
+		// The test files are tiny: don't skip them as small or lean.
+		Encode: engine.EncodeOptions{FFmpeg: exe, FFprobe: exe, MinSizeBytes: -1, LeanBitsPerPixel: -1}})
 }
 
 func TestEncodeScreenEncodesMissingFiles(t *testing.T) {
@@ -95,6 +96,10 @@ func TestEncodeSettingsKeys(t *testing.T) {
 		t.Errorf("crf %d", m.enc.opts.CRF)
 	}
 	m, _ = press(t, m, "p") // switching preset keeps the search off
+	if m.enc.preset != engine.PresetStrict || m.enc.opts.TargetVMAF != 0 || m.enc.opts.Preset != 4 || m.enc.opts.MaxVMAFDrop != 1 {
+		t.Errorf("strict %+v", m.enc.opts)
+	}
+	m, _ = press(t, m, "p") // and round to fast
 	if m.enc.preset != engine.PresetFast || m.enc.opts.TargetVMAF != 0 {
 		t.Errorf("after preset switch %+v", m.enc.opts)
 	}

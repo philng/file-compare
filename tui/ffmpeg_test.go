@@ -21,7 +21,7 @@ func (f fixture) noFFmpegModel(t *testing.T, setupFF SetupFFmpegFunc) Model {
 	t.Setenv(fakeff.EnvLog, filepath.Join(t.TempDir(), "ff.log"))
 	missing := filepath.Join(t.TempDir(), "no-ffmpeg")
 	return New(Config{Original: f.o, New: f.n, Output: f.out, Store: f.store, Options: engine.DefaultOptions(),
-		Encode: engine.EncodeOptions{FFmpeg: missing, FFprobe: missing}, SetupFFmpeg: setupFF})
+		Encode: engine.EncodeOptions{FFmpeg: missing, FFprobe: missing, MinSizeBytes: -1, LeanBitsPerPixel: -1}, SetupFFmpeg: setupFF})
 }
 
 func TestEncodeScreenDownloadsFFmpeg(t *testing.T) {

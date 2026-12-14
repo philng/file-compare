@@ -19,6 +19,11 @@ type PresetResult struct {
 	CRF    int
 	// FilmGrain is the film-grain level used.
 	FilmGrain int
+	// Speed is the SVT-AV1 speed used: the preset's, or faster when the
+	// encode would take too long (EncodeOptions.MaxEncodeRatio).
+	Speed int
+	// Settled explains a result that isn't the plain target CRF.
+	Settled string
 	// VMAF is the mean score of the encoded samples, LowVMAF the 5th
 	// percentile of their frame scores.
 	VMAF, LowVMAF float64
@@ -84,14 +89,19 @@ func (r PresetResult) Summary() string {
 	if t := r.EstimatedTime(); t > 0 {
 		s += ", about " + RoundDuration(t) + " to encode"
 	}
+	if r.Settled != "" {
+		s += " (" + r.Settled + ")"
+	}
 	return s
 }
 
 // PresetCompareOptions control ComparePresets.
 type PresetCompareOptions struct {
 	FFmpeg, FFprobe string
-	// Presets to try; nil means all of EncodePresets.
+	// Presets to try; nil means DefaultComparePresets.
 	Presets []EncodePreset
+	// Adjust, if set, changes each preset's options before it runs.
+	Adjust func(*EncodeOptions)
 	// OnResult, if set, is called as each preset finishes on a file.
 	OnResult func(PresetResult)
 	// OnProgress, if set, reports each step as it runs.
@@ -168,7 +178,7 @@ func ComparePresets(ctx context.Context, files []string, po PresetCompareOptions
 	}
 	presets := po.Presets
 	if len(presets) == 0 {
-		presets = EncodePresets
+		presets = DefaultComparePresets
 	}
 	var all []EncodeOptions
 	for _, p := range presets {
@@ -177,6 +187,9 @@ func ComparePresets(ctx context.Context, files []string, po PresetCompareOptions
 			return nil, err
 		}
 		o.FFmpeg, o.FFprobe = po.FFmpeg, po.FFprobe
+		if po.Adjust != nil {
+			po.Adjust(&o)
+		}
 		all = append(all, o)
 	}
 	if err := CheckTools(ctx, all[0]); err != nil {
@@ -263,7 +276,7 @@ func comparePresetsOne(ctx context.Context, file string, presets []EncodePreset,
 			r.SampleBytes += smp.size
 		}
 		start := time.Now()
-		s := &searcher{o: o, info: info, samples: samples, work: work, grain: r.FilmGrain, tried: map[int]sampleResult{}, keep: true,
+		s := &searcher{o: o, info: info, samples: samples, work: work, grain: r.FilmGrain, tried: map[int]sampleResult{}, keep: true, subsample: searchSubsample,
 			emit: func(e EncodeEvent) {
 				p := PresetProgress{CRF: e.CRF, Done: done(searchShare * e.Done)}
 				switch e.Kind {
@@ -280,7 +293,7 @@ func comparePresetsOne(ctx context.Context, file string, presets []EncodePreset,
 		if startCRF >= 0 {
 			from = startCRF
 		}
-		crf, res, err := s.search(ctx, o.MinCRF, o.MaxCRF, from)
+		crf, res, note, err := s.quality(ctx, o.MinCRF, o.MaxCRF, from)
 		if err != nil {
 			s.drop(-1)
 			return out, err
@@ -294,8 +307,9 @@ func comparePresetsOne(ctx context.Context, file string, presets []EncodePreset,
 			continue
 		}
 		s.drop(crf)
-		startCRF = crf
-		r.CRF, r.VMAF, r.LowVMAF = crf, res.vmaf, res.low
+		startCRF = s.targetCRF
+		r.CRF, r.VMAF, r.LowVMAF, r.Speed, r.Settled = crf, res.vmaf, res.low, s.o.Preset, note
+		o.Preset = s.o.Preset // the clips use the speed chosen
 		// The search already encoded the samples at this CRF: its size and
 		// encode time are those of a clean encode.
 		r.Bytes, r.SampleEncodeTime = res.sizes.Enc, res.encodeTime

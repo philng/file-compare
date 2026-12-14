@@ -32,6 +32,18 @@ func countVMAF(cmds [][]string) int {
 	return n
 }
 
+// countSearchVMAF counts the VMAF runs that score every 3rd frame (the
+// search's), as opposed to the full re-score of its final pick.
+func countSearchVMAF(cmds [][]string) int {
+	n := 0
+	for _, c := range cmds {
+		if strings.Contains(argValue(c, "-lavfi"), "n_subsample=3") {
+			n++
+		}
+	}
+	return n
+}
+
 func runFake(t *testing.T, o, n string, opts EncodeOptions) *EncodePlan {
 	t.Helper()
 	plan, err := BuildEncodePlan(o, n, "", opts)
@@ -211,5 +223,48 @@ func TestGroupKey(t *testing.T) {
 	}
 	if k := GroupKey(base, &FileEntry{Rel: "other.mkv", Size: 1}, info); strings.HasPrefix(k, "folder:") {
 		t.Errorf("marker leaked: %s", k)
+	}
+}
+
+// After a settings change, the search starts from the scores the last
+// search of the unchanged file measured: it lands in fewer tries, and
+// still encodes the CRF it chooses.
+func TestSearchStartsFromEarlierScores(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000) // VMAF 110 - 0.5 × CRF
+	opts, cmds := fakeOptions(t, fakeDefaults())
+	opts.MaxVMAFDrop, opts.CloseEnoughVMAF = 0, 0 // the target search alone
+	runFake(t, o, n, opts)
+	first := countSearchVMAF(cmds())
+	_ = os.Remove(filepath.Join(n, "a.mkv"))
+
+	opts.TargetVMAF = 96 // CRF 28: below the scores already measured
+	before := len(cmds())
+	plan := runFake(t, o, n, opts)
+	again := countSearchVMAF(cmds()[before:])
+	if j := plan.Jobs[0]; j.CRFFrom != FromSearch || j.CRF != 28 || j.Status != EncodeDone {
+		t.Fatalf("%s CRF %d %s", j.CRFFrom, j.CRF, j.Note)
+	}
+	if again >= first || again == 0 {
+		t.Errorf("search VMAF runs: %d at first, %d with the earlier scores", first, again)
+	}
+	// The chosen CRF was encoded and scored, not taken from the cache.
+	var encoded bool
+	for _, c := range cmds()[before:] {
+		if argValue(c, "-crf") == "28" && strings.Contains(c[len(c)-1], "enc") {
+			encoded = true
+		}
+	}
+	if !encoded {
+		t.Error("CRF 28 not encoded again")
+	}
+	// Scores at another speed aren't used.
+	_ = os.Remove(filepath.Join(n, "a.mkv"))
+	opts.Preset, opts.TargetVMAF = 4, 94
+	before = len(cmds())
+	runFake(t, o, n, opts)
+	if got := countSearchVMAF(cmds()[before:]); got < first-1 {
+		t.Errorf("speed 4 used speed 6 scores: %d runs", got)
 	}
 }

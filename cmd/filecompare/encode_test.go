@@ -30,6 +30,10 @@ func fakeFF(t *testing.T) (args []string, log func() string) {
 	}
 }
 
+// tiny turns off the skips for small and lean files, as the test files
+// are tiny.
+var tiny = []string{"-min-size-mb", "0", "-lean-bpp", "0"}
+
 func TestEncodeCommand(t *testing.T) {
 	base := t.TempDir()
 	o, n, out := filepath.Join(base, "o"), filepath.Join(base, "n"), filepath.Join(base, "out")
@@ -40,7 +44,7 @@ func TestEncodeCommand(t *testing.T) {
 	t.Setenv(fakeff.EnvVMAFBase, "108") // VMAF 93 at CRF 30
 
 	var stdout, stderr bytes.Buffer
-	if code := run(append([]string{"encode", o, n, out, "-n"}, ff...), &stdout, &stderr); code != 0 {
+	if code := run(append(append([]string{"encode", o, n, out, "-n"}, tiny...), ff...), &stdout, &stderr); code != 0 {
 		t.Fatalf("dry run exit %d: %s", code, stderr.String())
 	}
 	if s := stdout.String(); !strings.Contains(s, "Would encode") || !strings.Contains(s, "Would encode:   1") || !strings.Contains(s, "Already done") {
@@ -54,7 +58,7 @@ func TestEncodeCommand(t *testing.T) {
 	}
 
 	stdout.Reset()
-	if code := run(append([]string{"encode", o, n, out}, ff...), &stdout, &stderr); code != 0 {
+	if code := run(append(append([]string{"encode", o, n, out}, tiny...), ff...), &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d: %s\n%s", code, stderr.String(), stdout.String())
 	}
 	s := stdout.String()
@@ -94,7 +98,7 @@ func TestEncodeToggleAndPresets(t *testing.T) {
 			mk(t, filepath.Join(o, "a.mkv"), 100000)
 			ff, log := fakeFF(t)
 			var stdout, stderr bytes.Buffer
-			args := append(append([]string{"encode", "-q"}, tc.args...), append(ff, o, n)...)
+			args := append(append(append([]string{"encode", "-q"}, tiny...), tc.args...), append(ff, o, n)...)
 			if code := run(args, &stdout, &stderr); code != 0 {
 				t.Fatalf("exit %d: %s", code, stderr.String())
 			}
@@ -138,7 +142,7 @@ func TestEncodeFailureExitCode(t *testing.T) {
 	ff, _ := fakeFF(t)
 	t.Setenv(fakeff.EnvFail, "1")
 	var stdout, stderr bytes.Buffer
-	if code := run(append([]string{"encode", "-crf", "30", o, n}, ff...), &stdout, &stderr); code != 1 {
+	if code := run(append(append([]string{"encode", "-crf", "30", o, n}, tiny...), ff...), &stdout, &stderr); code != 1 {
 		t.Errorf("exit %d", code)
 	}
 	if !strings.Contains(stdout.String(), "Failed: ffmpeg failed") {
@@ -147,7 +151,7 @@ func TestEncodeFailureExitCode(t *testing.T) {
 	t.Setenv(fakeff.EnvFail, "")
 	t.Setenv(fakeff.EnvNoSVT, "1")
 	stdout.Reset()
-	if code := run(append([]string{"encode", "-crf", "30", o, n}, ff...), &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "libsvtav1") {
+	if code := run(append(append([]string{"encode", "-crf", "30", o, n}, tiny...), ff...), &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "libsvtav1") {
 		t.Errorf("exit %d: %s", code, stderr.String())
 	}
 }
@@ -167,7 +171,16 @@ func TestComparePresetsCommand(t *testing.T) {
 			t.Errorf("missing %q in:\n%s", want, s)
 		}
 	}
-	for _, args := range [][]string{{"compare-presets"}, {"compare-presets", base, f}, {"compare-presets", filepath.Join(base, "nope.mkv")}} {
+	// -presets chooses which to compare.
+	stdout.Reset()
+	if code := run(append([]string{"compare-presets", f, "-presets", "small,strict", "-clips", ""}, ff...), &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	if s := stdout.String(); !strings.Contains(s, "vs small") || !strings.Contains(s, "strict") || strings.Contains(s, "fast") {
+		t.Errorf("-presets small,strict:\n%s", s)
+	}
+	for _, args := range [][]string{{"compare-presets"}, {"compare-presets", base, f}, {"compare-presets", filepath.Join(base, "nope.mkv")},
+		{"compare-presets", "-presets", "fast,tiny", f}} {
 		if code := run(args, &stdout, &stderr); code != 2 {
 			t.Errorf("%v: exit %d", args, code)
 		}
@@ -182,7 +195,7 @@ func TestEncodeSkipsFilesThatWouldLose(t *testing.T) {
 	t.Setenv(fakeff.EnvVMAFBase, "101") // VMAF 93 at CRF 16: 88% of the original, a 13.6% margin
 
 	var stdout, stderr bytes.Buffer
-	if code := run(append([]string{"encode", o, n}, ff...), &stdout, &stderr); code != 0 {
+	if code := run(append(append([]string{"encode", o, n}, tiny...), ff...), &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr.String())
 	}
 	s := stdout.String()
@@ -196,7 +209,7 @@ func TestEncodeSkipsFilesThatWouldLose(t *testing.T) {
 	for _, extra := range [][]string{{"-threshold", "10"}, {"-always-encode"}} {
 		_ = os.RemoveAll(n)
 		stdout.Reset()
-		if code := run(append(append([]string{"encode", o, n}, extra...), ff...), &stdout, &stderr); code != 0 {
+		if code := run(append(append(append([]string{"encode", o, n}, tiny...), extra...), ff...), &stdout, &stderr); code != 0 {
 			t.Fatalf("%v: exit %d: %s", extra, code, stderr.String())
 		}
 		if s := stdout.String(); !strings.Contains(s, "Encoded:        1") || strings.Contains(s, "re-checking") {
@@ -268,7 +281,7 @@ func TestEncodeUsesInstalledFFmpeg(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"encode", o, n}, &stdout, &stderr); code != 0 {
+	if code := run(append([]string{"encode", o, n}, tiny...), &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d: %s\n%s", code, stderr.String(), stdout.String())
 	}
 	if !strings.Contains(stdout.String(), "Encoded:        1") || log() == "" {

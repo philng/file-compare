@@ -24,7 +24,7 @@ across the file that "filecompare encode" uses, and prints the CRF chosen,
 VMAF score, and the estimated size and encode time of the whole file, with a
 total for all files. Pick two or three files that represent
 your library (a grainy film, a clean show, animation) to see whether the
-small preset's smaller files are worth its longer encodes. Nothing is
+slower presets' smaller files are worth their longer encodes. Nothing is
 written next to your files.
 
 Given a folder instead (your Original folder), it sorts its videos into the
@@ -39,6 +39,7 @@ original and as each preset encodes them, into -clips to watch on your TV.
 Presets:
   fast      %s
   small     %s
+  strict    %s
 
 Options:
 `
@@ -47,21 +48,27 @@ func runComparePresets(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("filecompare compare-presets", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		fmt.Fprintf(stderr, presetsUsage, engine.PresetFast.Describe(), engine.PresetSmall.Describe())
+		fmt.Fprintf(stderr, presetsUsage, engine.PresetFast.Describe(), engine.PresetSmall.Describe(), engine.PresetStrict.Describe())
 		fs.PrintDefaults()
 	}
 	clipsDir := fs.String("clips", "filecompare-clips", "`folder` for the dark- and busy-scene clips to watch (empty: don't save any)")
 	ffmpeg := fs.String("ffmpeg", "", "ffmpeg `program` to run (default: the copy from setup-ffmpeg, else ffmpeg on PATH)")
 	ffprobe := fs.String("ffprobe", "", "ffprobe `program` to run (default: from the same place as ffmpeg)")
+	presetList := fs.String("presets", joinPresets(engine.DefaultComparePresets), "comma-separated `presets` to compare, e.g. fast,strict, or all")
 	perGroup := fs.Int("per-group", 1, "with a folder: how many typical files of each batch group to test")
 	var exts extList
 	fs.Var(&exts, "ext", "with a folder: only consider this `extension` (repeatable or comma-separated)")
 	allFiles := fs.Bool("all-files", false, "with a folder: consider every file regardless of extension")
-	if err := fs.Parse(reorderWith(args, map[string]bool{"ffmpeg": true, "ffprobe": true, "clips": true, "per-group": true, "ext": true})); err != nil {
+	if err := fs.Parse(reorderWith(args, map[string]bool{"ffmpeg": true, "ffprobe": true, "clips": true, "per-group": true, "ext": true, "presets": true})); err != nil {
 		return 2
 	}
 	if fs.NArg() == 0 || *perGroup < 1 {
 		fs.Usage()
+		return 2
+	}
+	presets, err := engine.ParsePresets(*presetList)
+	if err != nil {
+		fmt.Fprintln(stderr, "error:", err)
 		return 2
 	}
 	tools := fftools.Resolve(*ffmpeg, *ffprobe)
@@ -117,7 +124,7 @@ func runComparePresets(args []string, stdout, stderr io.Writer) int {
 	started, fileIndex, lastFile := time.Now(), -1, ""
 	fmt.Fprintf(stdout, "Running each preset on samples of %d file(s). This takes a few minutes per file.\n", len(files))
 	results, err := engine.ComparePresets(ctx, files, engine.PresetCompareOptions{
-		FFmpeg: tools.FFmpeg, FFprobe: tools.FFprobe, ClipsDir: *clipsDir, OriginalRoot: original,
+		FFmpeg: tools.FFmpeg, FFprobe: tools.FFprobe, ClipsDir: *clipsDir, OriginalRoot: original, Presets: presets,
 		OnResult: func(r engine.PresetResult) {
 			if live {
 				fmt.Fprint(stdout, "\r\033[K")
@@ -173,4 +180,12 @@ func runComparePresets(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+func joinPresets(ps []engine.EncodePreset) string {
+	names := make([]string, len(ps))
+	for i, p := range ps {
+		names[i] = string(p)
+	}
+	return strings.Join(names, ",")
 }
