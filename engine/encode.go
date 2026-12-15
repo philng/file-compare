@@ -108,6 +108,12 @@ type EncodeOptions struct {
 	// for the search and for grain detection.
 	Samples       int
 	SampleSeconds float64
+	// MaxSampleShare caps a file's samples at this share of its running
+	// time (0: no cap), so a short file isn't searched on a large part
+	// of itself: each sample is shortened, down to MinSampleSeconds, and
+	// then fewer are taken, at least 2 (see samplePlan). A file too short
+	// to sample (see wholeFileSample) is still searched whole.
+	MaxSampleShare float64
 	// ThresholdPercent is the comparison rule (see Decide): the original is
 	// kept unless it is more than this much larger than the AV1 file. In
 	// target mode, a file whose predicted AV1 size would lose that
@@ -156,7 +162,7 @@ func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 		CloseEnoughVMAF: 0.5, MaxEncodeRatio: 4, EncodeRatioPerGB: 2,
 		MinSizeBytes: 50 << 20, LeanBitsPerPixel: 0.05,
 		FilmGrain: 8, KeyframeSeconds: 10,
-		Samples: 4, SampleSeconds: 20, ThresholdPercent: DefaultThresholdPercent, Batch: true,
+		Samples: 4, SampleSeconds: 20, MaxSampleShare: DefaultMaxSampleShare, ThresholdPercent: DefaultThresholdPercent, Batch: true,
 		CheckEvery: DefaultCheckEvery,
 	}
 	switch p {
@@ -187,6 +193,8 @@ func (o EncodeOptions) validate() error {
 		return errors.New("keyframe interval must be positive")
 	case o.needsSamples() && (o.Samples < 1 || o.SampleSeconds <= 0):
 		return errors.New("at least one sample of positive length is needed")
+	case o.MaxSampleShare < 0 || o.MaxSampleShare > 1:
+		return errors.New("the samples' share of the running time must be between 0 (no cap) and 1")
 	case o.LowVMAFMargin < 0:
 		return errors.New("the low-VMAF margin must be zero or positive")
 	case o.ThresholdPercent < 0:
@@ -201,6 +209,32 @@ func (o EncodeOptions) validate() error {
 		return errors.New("the quality check's frame step must be zero (off) or positive")
 	}
 	return nil
+}
+
+// DefaultMaxSampleShare is the default MaxSampleShare: the 4 × 20 s
+// samples are used whole from about 11 minutes up.
+const DefaultMaxSampleShare = 0.12
+
+// MinSampleSeconds is the shortest sample MaxSampleShare shortens to.
+const MinSampleSeconds = 10.0
+
+// samplePlan is how many samples of what length a file of this running
+// time is searched on: Samples × SampleSeconds, capped at MaxSampleShare
+// of it. A file sampled whole keeps the settings.
+func (o EncodeOptions) samplePlan(info *MediaInfo) (n int, secs float64) {
+	n, secs = o.Samples, o.SampleSeconds
+	if o.MaxSampleShare <= 0 || info == nil || wholeFileSample(o, info) {
+		return n, secs
+	}
+	budget := o.MaxSampleShare * info.Duration
+	if budget >= float64(n)*secs {
+		return n, secs
+	}
+	if s := budget / float64(n); s >= MinSampleSeconds {
+		return n, s
+	}
+	n = min(n, max(2, int(budget/MinSampleSeconds)))
+	return n, max(MinSampleSeconds, budget/float64(n))
 }
 
 // DefaultCheckEvery is the default CheckEvery: every 5th frame scores the
@@ -330,6 +364,9 @@ type EncodeJob struct {
 	StartPassed bool
 
 	sizes sampleSizes
+	// firstGap and firstLowGap are how much the samples overrated the
+	// first encode in the quality check, on the mean and the worst 5%.
+	firstGap, firstLowGap float64
 	// reuse is the search's encode of the whole video at the chosen CRF,
 	// for a file short enough to be sampled whole: the full encode only
 	// adds the audio and subtitles to it.
@@ -815,7 +852,8 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 	// against the full encode's.
 	searchShare, searched := 0.0, false
 	if o.TargetVMAF > 0 {
-		secs, full := float64(o.Samples)*o.SampleSeconds, info.Duration
+		n, each := o.samplePlan(info)
+		secs, full := float64(n)*each, info.Duration
 		if wholeFileSample(o, info) {
 			secs, full = info.Duration, 0
 		}
@@ -862,11 +900,20 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 		}
 		defer func() { _ = os.RemoveAll(work) }()
 		fp := o.fingerprint()
-		if limit, why := batch.safeCRF(j, plan.OriginalRoot); limit > 0 && limit < o.MaxCRF {
-			o.MaxCRF, o.MinCRF = limit, min(o.MinCRF, limit)
+		// The search may have to beat the target by a margin; the
+		// quality check and the rest still judge the target itself.
+		so := o
+		if gap, lowGap, why := batch.safeMargin(j, plan.OriginalRoot); gap > 0 {
+			so.TargetVMAF = o.TargetVMAF + gap
+			so.LowVMAFMargin = max(0, o.LowVMAFMargin+gap-lowGap) // the floor rises by lowGap
 			emit(EncodeEvent{Kind: EncodeSearchNote, Stage: why})
 		}
-		crf, err := chooseQuality(ctx, o, plan, batch, j, work, emit, 0)
+		crf, err := chooseQuality(ctx, so, plan, batch, j, work, emit, 0)
+		if err == nil && crf < 0 && so.TargetVMAF != o.TargetVMAF {
+			// Out of reach with the margin: settle for the target.
+			emit(EncodeEvent{Kind: EncodeSearchNote, Stage: "the margin is out of reach: searching for the target itself"})
+			crf, err = chooseQuality(ctx, o, plan, batch, j, work, emit, 0)
+		}
 		if err != nil {
 			return err
 		}
@@ -936,6 +983,9 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 	for {
 		if out, err = encodeAndCheck(ctx, o, j, tmp, emit); err != nil {
 			return err
+		}
+		if j.Redos == 0 && j.CheckedEvery > 0 { // how far the samples were off, for the group
+			j.firstGap, j.firstLowGap = max(0, j.VMAF-j.CheckVMAF), max(0, j.LowVMAF-j.CheckLowVMAF)
 		}
 		if !j.CheckShort || j.Redos == maxRedos || j.CRF <= o.MinCRF {
 			break
@@ -1211,7 +1261,8 @@ func worthEncoding(ctx context.Context, o EncodeOptions, j *EncodeJob, emit func
 		return false, err
 	}
 	defer func() { _ = os.RemoveAll(work) }()
-	spots := extraSampleSpots(max(o.Samples, 1))
+	planned, _ := o.samplePlan(j.Info)
+	spots := extraSampleSpots(max(planned, 1))
 	emit(EncodeEvent{Kind: EncodeRecheck, CRF: j.CRF, Percent: float64(len(spots))})
 	extra, err := extractSamplesAt(ctx, o, j.Source.Path, j.Info, work, "extra", spots)
 	if err != nil {
@@ -1322,9 +1373,10 @@ func extractSamples(ctx context.Context, o EncodeOptions, src string, info *Medi
 	if wholeFileSample(o, info) {
 		return extractSamplesAt(ctx, o, src, info, work, "sample", nil)
 	}
-	at := make([]float64, o.Samples)
+	n, _ := o.samplePlan(info)
+	at := make([]float64, n)
 	for i := range at {
-		at[i] = float64(i+1) / float64(o.Samples+1)
+		at[i] = float64(i+1) / float64(n+1)
 	}
 	return extractSamplesAt(ctx, o, src, info, work, "sample", at)
 }
@@ -1351,7 +1403,8 @@ func extraSampleSpots(n int) []float64 {
 // extractSamplesAt takes a sample centred at each fraction of the file, or
 // the whole video stream when at is nil.
 func extractSamplesAt(ctx context.Context, o EncodeOptions, src string, info *MediaInfo, work, prefix string, at []float64) ([]sample, error) {
-	n, secs := len(at), o.SampleSeconds
+	_, secs := o.samplePlan(info)
+	n := len(at)
 	whole := at == nil
 	if whole {
 		n = 1

@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -316,7 +317,8 @@ func TestTargetQualitySearch(t *testing.T) {
 	for _, c := range cmds() {
 		if argValue(c, "-c:v") == "copy" {
 			samples++
-			if argValue(c, "-t") != "20.000" {
+			// The fake runs 10 minutes: 12% of it is 72 s, so 4 × 18 s.
+			if argValue(c, "-t") != "18.000" {
 				t.Errorf("sample length: %v", c)
 			}
 		}
@@ -563,5 +565,38 @@ func TestCheckVMAF(t *testing.T) {
 	t.Setenv(fakeff.EnvNoVMAF, "1")
 	if err := CheckVMAF(context.Background(), opts.FFmpeg); !errors.Is(err, ErrTools) || !strings.Contains(err.Error(), "vmaf_v0.6.1") {
 		t.Errorf("fake without VMAF: %v", err)
+	}
+}
+
+// Samples are capped at MaxSampleShare of the running time: shorter
+// first, down to MinSampleSeconds, then fewer, never under 2.
+func TestSamplePlan(t *testing.T) {
+	o := DefaultEncodeOptions() // 4 × 20 s, 12%, whole below 160 s
+	for _, tc := range []struct {
+		dur  float64
+		n    int
+		secs float64
+	}{
+		{3600, 4, 20},  // a long file keeps the settings
+		{667, 4, 20},   // 12% is just over 80 s
+		{600, 4, 18},   // 72 s
+		{400, 4, 12},   // 48 s
+		{300, 3, 12},   // 36 s: 4 × 9 s would be under 10 s
+		{200, 2, 12},   // 24 s
+		{170, 2, 10.2}, // 20.4 s
+		{150, 4, 20},   // sampled whole, as before
+	} {
+		n, secs := o.samplePlan(&MediaInfo{Duration: tc.dur})
+		if n != tc.n || math.Abs(secs-tc.secs) > 1e-9 {
+			t.Errorf("%g s: %d × %g s, want %d × %g s", tc.dur, n, secs, tc.n, tc.secs)
+		}
+	}
+	o.MaxSampleShare = 0
+	if n, secs := o.samplePlan(&MediaInfo{Duration: 300}); n != 4 || secs != 20 {
+		t.Errorf("no cap: %d × %g", n, secs)
+	}
+	o.MaxSampleShare = 1.5
+	if o.validate() == nil {
+		t.Error("a share over 1 is accepted")
 	}
 }

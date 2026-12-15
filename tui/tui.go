@@ -569,8 +569,21 @@ func errCount(n int) string {
 func (m Model) View() tea.View {
 	v := tea.NewView(fitHeight(fitWidth(m.render(), m.width), m.height))
 	v.AltScreen = true
-	v.WindowTitle = "filecompare"
+	v.WindowTitle = m.appName()
 	return v
+}
+
+// appName is "filecompare" and the release, e.g. "filecompare v0.4.6"
+// ("filecompare dev" for a build that isn't a release).
+func (m Model) appName() string {
+	v := strings.TrimSpace(m.cfg.Version)
+	switch {
+	case v == "":
+		return "filecompare"
+	case v[0] >= '0' && v[0] <= '9':
+		v = "v" + v
+	}
+	return "filecompare " + v
 }
 
 // fitWidth wraps every line wider than the terminal, at spaces where it
@@ -620,7 +633,7 @@ func (m Model) render() string {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString(titleStyle.Render("filecompare") + dimStyle.Render("  keep the smaller of each original / AV1 pair") + "\n\n")
+	b.WriteString(titleStyle.Render(m.appName()) + dimStyle.Render("  keep the smaller of each original / AV1 pair") + "\n\n")
 	switch m.step {
 	case stepOriginal, stepNew, stepOutput:
 		b.WriteString(titleStyle.Render(stepTitles[m.step]) + "\n")

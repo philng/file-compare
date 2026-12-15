@@ -66,6 +66,7 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	maxCRF := fs.Int("max-crf", def.MaxCRF, "highest CRF the search may choose")
 	samples := fs.Int("samples", def.Samples, "number of samples per file for the search")
 	sampleSecs := fs.Float64("sample-seconds", def.SampleSeconds, "length of each sample in `seconds`")
+	sampleShare := fs.Float64("max-sample-share", def.MaxSampleShare, "cap each file's samples at this `share` of its running time (shorter samples, down to 10 s, then fewer; 0 = no cap)")
 	threshold := fs.Float64("threshold", def.ThresholdPercent, "the comparison's threshold `percent`: with the search on, files predicted to lose the comparison are not encoded")
 	alwaysEncode := fs.Bool("always-encode", false, "encode every file, even small, lean or predicted to lose the comparison")
 	minSizeMB := fs.Float64("min-size-mb", float64(def.MinSizeBytes)/(1<<20), "skip files smaller than this many `MB` (0 encodes all sizes)")
@@ -167,6 +168,9 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	}
 	if set["sample-seconds"] {
 		opts.SampleSeconds = *sampleSecs
+	}
+	if set["max-sample-share"] {
+		opts.MaxSampleShare = *sampleShare
 	}
 	if set["threshold"] {
 		opts.ThresholdPercent = *threshold

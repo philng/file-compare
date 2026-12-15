@@ -488,3 +488,21 @@ func TestListsPutInfoBeforeNames(t *testing.T) {
 		}
 	}
 }
+
+// The header and the window title name the release.
+func TestHeaderShowsVersion(t *testing.T) {
+	f := setup(t)
+	for _, tc := range []struct{ version, want string }{
+		{"0.4.6", "filecompare v0.4.6"},
+		{"dev", "filecompare dev"},
+		{"", "filecompare"},
+	} {
+		m := New(Config{Store: f.store, Version: tc.version})
+		if first := strings.SplitN(screen(m), "\n", 2)[0]; !strings.HasPrefix(first, tc.want+"  keep the smaller") {
+			t.Errorf("%q: header %q", tc.version, first)
+		}
+		if got := m.View().WindowTitle; got != tc.want {
+			t.Errorf("%q: window title %q", tc.version, got)
+		}
+	}
+}
