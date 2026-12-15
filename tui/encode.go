@@ -12,6 +12,7 @@ import (
 
 	"github.com/philng/file-compare/engine"
 	"github.com/philng/file-compare/internal/fftools"
+	"github.com/philng/file-compare/internal/tablestyle"
 )
 
 // The encode screens: from the preview, `e` encodes the originals that
@@ -396,16 +397,14 @@ func (m Model) renderEncode(b *strings.Builder) {
 		} else {
 			fmt.Fprintf(b, "%d/%d  %s  %s\n\n", m.enc.index, m.enc.total, j.Name(), dimStyle.Render(engine.HumanSize(j.Source.Size)))
 			if len(m.enc.steps) > 0 {
-				b.WriteString(keyStyle.Render(engine.SearchTableHeader()) + "\n")
+				b.WriteString(engine.StyledSearchHeader(tableStyle) + "\n")
 			}
 			for _, s := range m.enc.steps {
 				switch s.Kind {
 				case engine.EncodeRecheck:
 					b.WriteString(warnStyle.Render(fmt.Sprintf("Close to the %g%% threshold: re-checking CRF %d with %.0f more samples", m.opts.ThresholdPercent, s.CRF, s.Percent)) + "\n")
-				case engine.EncodeSearchDone:
-					b.WriteString(okStyle.Render(engine.SearchRow(s)) + "\n")
 				default:
-					b.WriteString(infoStyle.Render(engine.SearchRow(s)) + "\n")
+					b.WriteString(engine.StyledSearchRow(s, tableStyle) + "\n")
 				}
 			}
 			if m.enc.prog.Kind == engine.EncodeProgress {
@@ -537,8 +536,17 @@ func (m Model) folderEstimate() string {
 		b.WriteString(dimStyle.Render(fmt.Sprintf(" · %d skipped (%s)", e.SkipFiles, engine.HumanSize(e.SkipBytes))))
 	}
 	b.WriteString(dimStyle.Render(fmt.Sprintf("  from %d tested files", len(e.Tested))))
+	if len(e.Tested) > 0 {
+		b.WriteString("\n\n" + engine.EstimateTableHeader(tableStyle))
+		for _, j := range e.Tested {
+			b.WriteString("\n" + engine.EstimateRow(j, tableStyle))
+		}
+	}
 	if len(e.Clips) > 0 {
 		b.WriteString("\n" + dimStyle.Render("Clips to watch: ") + filepath.Dir(e.Clips[0]))
 	}
 	return b.String()
 }
+
+// tableStyle colours the search and estimate tables.
+var tableStyle = tablestyle.Styler()

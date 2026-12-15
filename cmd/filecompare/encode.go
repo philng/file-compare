@@ -15,6 +15,7 @@ import (
 	"github.com/philng/file-compare/engine"
 	"github.com/philng/file-compare/internal/fftools"
 	"github.com/philng/file-compare/internal/safety"
+	"github.com/philng/file-compare/internal/tablestyle"
 )
 
 const encodeUsage = `Usage: filecompare encode [options] ORIGINAL NEW [OUTPUT]
@@ -215,6 +216,10 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "warning: could not start the run log:", logErr)
 		}
 	}
+	var st engine.Styler // colours, on a terminal that allows them
+	if live && enableColor() && os.Getenv("NO_COLOR") == "" {
+		st = tablestyle.Styler()
+	}
 	var tableFor *engine.EncodeJob // the file whose search table is printing
 	onEvent := func(e engine.EncodeEvent) {
 		if *quiet {
@@ -227,7 +232,11 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 		}
 		switch e.Kind {
 		case engine.EncodeJobStarted:
-			fmt.Fprintf(stdout, "%s %s (%s)\n", prefix, e.Job.Name(), engine.HumanSize(e.Job.Source.Size))
+			name := e.Job.Name()
+			if st != nil {
+				name = st(engine.ColFile, name, false, false)
+			}
+			fmt.Fprintf(stdout, "%s %s (%s)\n", prefix, name, engine.HumanSize(e.Job.Source.Size))
 		case engine.EncodeStage:
 			if live {
 				fmt.Fprintf(stdout, "\r\033[K        trying CRF %d: %s %3.0f%%%s", e.CRF, e.Stage, e.Percent, eta)
@@ -238,9 +247,9 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 			}
 			if tableFor != e.Job {
 				tableFor = e.Job
-				fmt.Fprintf(stdout, "      %s\n", engine.SearchTableHeader())
+				fmt.Fprintf(stdout, "      %s\n", engine.StyledSearchHeader(st))
 			}
-			fmt.Fprintf(stdout, "      %s\n", engine.SearchRow(e))
+			fmt.Fprintf(stdout, "      %s\n", engine.StyledSearchRow(e, st))
 		case engine.EncodeRecheck:
 			if live {
 				fmt.Fprint(stdout, "\r\033[K")
@@ -267,7 +276,7 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 			runErr = err
 		} else {
 			fmt.Fprintln(stdout)
-			engine.WriteEstimate(stdout, est)
+			engine.WriteEstimate(stdout, est, st)
 		}
 	}
 
@@ -341,7 +350,10 @@ func jobResult(j *engine.EncodeJob) string {
 		}
 		return "Encoded: " + strings.Join(parts, ", ")
 	case engine.EncodeQueued:
-		return "Would encode: " + engine.EstimateLine(j)
+		if j.Settled != "" {
+			return "Would encode; " + j.Settled
+		}
+		return "Would encode"
 	case engine.EncodeSkipped:
 		return "Skipped: " + j.Note
 	case engine.EncodeCancelled:

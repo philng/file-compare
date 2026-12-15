@@ -243,7 +243,8 @@ func TestEncodeEstimateKeys(t *testing.T) {
 	}
 	s := screen(m)
 	if m.step != stepEncodeSetup || m.enc.estimateErr != nil || !strings.Contains(s, "Estimated for the whole folder") ||
-		!strings.Contains(s, "from 1 tested files") || !strings.Contains(s, "Clips to watch: ") {
+		!strings.Contains(s, "from 1 tested files") || !strings.Contains(s, "Clips to watch: ") ||
+		!strings.Contains(s, "time/run  file") || !strings.Contains(s, "  c.mkv") && !strings.Contains(s, "  d.mkv") {
 		t.Fatalf("estimate: step %d, err %v\n%s", m.step, m.enc.estimateErr, s)
 	}
 	if m.enc.plan == nil || len(m.enc.plan.Queued()) != 2 {

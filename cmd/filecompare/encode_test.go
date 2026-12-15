@@ -221,8 +221,8 @@ func TestEncodeEstimate(t *testing.T) {
 	}
 	s := stdout.String()
 	for _, want := range []string{"DRY RUN", "[1/2] film.mkv", "[2/2] show/e2.mkv", "CRF speed   VMAF worst 5%", "→   30     6  93.00",
-		"Would encode: CRF 30, speed 6, VMAF 93.0, size about", "to encode (",
-		"Estimate for the whole folder, from 2 tested file(s)", "Encode 4 files: 1.15 MB -> about", "of encoding", "tested show/e2.mkv: CRF 30"} {
+		"Would encode",
+		"Estimate for the whole folder, from 2 tested file(s)", "Encode  4 files  1.15 MB -> about", "of encoding", "time/run  file", "  show/e2.mkv"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in:\n%s", want, s)
 		}
@@ -309,5 +309,32 @@ func TestEncodeExplainsMissingFFmpeg(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "needs an ffmpeg") {
 		t.Errorf("estimate gives no hint:\n%s", stderr.String())
+	}
+}
+
+// On a terminal the search table and the estimate are coloured, unless
+// NO_COLOR is set; piped output stays plain.
+func TestEstimateColours(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	mk(t, filepath.Join(o, "a.mkv"), 100000)
+	ff, _ := fakeFF(t)
+	orig := interactive
+	defer func() { interactive = orig }()
+	for _, tc := range []struct {
+		terminal bool
+		noColor  string
+		want     bool
+	}{{false, "", false}, {true, "", true}, {true, "1", false}} {
+		interactive = func() bool { return tc.terminal }
+		t.Setenv("NO_COLOR", tc.noColor)
+		_ = os.RemoveAll(n)
+		var stdout, stderr bytes.Buffer
+		if code := run(append(append([]string{"encode", o, n, "-estimate"}, tiny...), ff...), &stdout, &stderr); code != 0 {
+			t.Fatalf("exit %d: %s", code, stderr.String())
+		}
+		if got := strings.Contains(stdout.String(), "\x1b["+"1m"); got != tc.want {
+			t.Errorf("terminal %v, NO_COLOR %q: coloured %v", tc.terminal, tc.noColor, got)
+		}
 	}
 }

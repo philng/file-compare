@@ -141,7 +141,7 @@ func TestRealFFmpegEstimate(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out strings.Builder
-	WriteEstimate(&out, est)
+	WriteEstimate(&out, est, nil)
 	t.Log(out.String())
 	// A 2 s clip is one scene, both dark and busy: one clip, as the
 	// original and as the encode.
