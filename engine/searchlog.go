@@ -89,6 +89,9 @@ func SearchResultLine(j *EncodeJob) string {
 	case EncodeDone:
 		line := fmt.Sprintf("Encoded: CRF %d (%s), speed %d, VMAF %.2f, %s -> %s (%.1f%% smaller)", j.CRF, j.CRFFrom, j.Speed, j.VMAF,
 			HumanSize(j.Source.Size), HumanSize(j.OutputSize), 100-float64(j.OutputSize)/float64(max(j.Source.Size, 1))*100)
+		if c := CheckText(j); c != "" {
+			line += "; " + c
+		}
 		return line + settledSuffix(j)
 	case EncodeQueued:
 		if j.PredictedBytes > 0 {
@@ -103,6 +106,19 @@ func SearchResultLine(j *EncodeJob) string {
 	default:
 		return "Failed: " + j.Note
 	}
+}
+
+// CheckText describes a finished file's quality check, e.g. "checked on
+// every 5th frame: VMAF 93.41, worst 5% 89.20", or "" if it wasn't checked.
+func CheckText(j *EncodeJob) string {
+	if j.CheckedEvery <= 0 {
+		return ""
+	}
+	t := fmt.Sprintf("checked on %s: VMAF %.2f, worst 5%% %.2f", checkStage(j.CheckedEvery), j.CheckVMAF, j.CheckLowVMAF)
+	if j.CheckShort {
+		t += ", SHORT OF THE TARGET"
+	}
+	return t
 }
 
 func settledSuffix(j *EncodeJob) string {

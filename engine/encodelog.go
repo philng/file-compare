@@ -20,7 +20,7 @@ func OpenEncodeLog(plan *EncodePlan, dir string, when time.Time, version string)
 	return safety.OpenRunLog(dir, EncodeLogName, when, map[string]any{
 		"version": version, "original": plan.OriginalRoot, "new": plan.NewRoot, "output": plan.OutputRoot,
 		"mode": o.Mode(), "target_vmaf": o.TargetVMAF, "crf": o.CRF, "speed": o.Preset, "film_grain": o.FilmGrain,
-		"threshold_percent": o.ThresholdPercent, "always_encode": o.AlwaysEncode, "batch": o.Batch,
+		"threshold_percent": o.ThresholdPercent, "check_every": o.CheckEvery, "always_encode": o.AlwaysEncode, "batch": o.Batch,
 	})
 }
 
@@ -53,6 +53,8 @@ func logEncodeEvent(log *safety.RunLog, e EncodeEvent) {
 		log.Event("search", j.Name(), fmt.Sprintf("Picked CRF %d at speed %d (%s): %s", e.CRF, e.SVTSpeed, result, e.Stage),
 			map[string]any{"crf": e.CRF, "speed": e.SVTSpeed, "vmaf": e.VMAF, "vmaf_worst_5_percent": e.LowVMAF,
 				"predicted_bytes": e.Bytes, "encode_ratio": e.Ratio, "reason": e.Stage})
+	case EncodeCheck:
+		// progress only; the result is on the encode event
 	case EncodeRecheck:
 		log.Event("recheck", j.Name(), fmt.Sprintf("Close to the threshold: re-checking CRF %d with %.0f more samples", e.CRF, e.Percent), nil)
 	case EncodeJobFinished:
@@ -62,7 +64,15 @@ func logEncodeEvent(log *safety.RunLog, e EncodeEvent) {
 		switch j.Status {
 		case EncodeDone:
 			data["av1_bytes"] = j.OutputSize
-			log.Event("encode", j.Name(), fmt.Sprintf("Encoded at CRF %d (%s): %s -> %s", j.CRF, j.CRFFrom, HumanSize(j.Source.Size), HumanSize(j.OutputSize)), data)
+			if j.CheckedEvery > 0 {
+				data["check_vmaf"], data["check_vmaf_worst_5_percent"] = j.CheckVMAF, j.CheckLowVMAF
+				data["check_every"], data["check_short"] = j.CheckedEvery, j.CheckShort
+			}
+			msg := fmt.Sprintf("Encoded at CRF %d (%s): %s -> %s", j.CRF, j.CRFFrom, HumanSize(j.Source.Size), HumanSize(j.OutputSize))
+			if c := CheckText(j); c != "" {
+				msg += "; " + c
+			}
+			log.Event("encode", j.Name(), msg, data)
 		case EncodeSkipped:
 			log.Event("skip", j.Name(), j.Note, data)
 		case EncodeFailed:

@@ -25,7 +25,18 @@ func makeVideoFile(t *testing.T, path string, base float64, size int) {
 func countVMAF(cmds [][]string) int {
 	n := 0
 	for _, c := range cmds {
-		if strings.Contains(argValue(c, "-lavfi"), "libvmaf") {
+		if f := argValue(c, "-lavfi"); strings.Contains(f, "libvmaf") && !strings.Contains(f, "log_path=check.json") {
+			n++
+		}
+	}
+	return n
+}
+
+// countCheckVMAF counts the quality checks of finished encodes.
+func countCheckVMAF(cmds [][]string) int {
+	n := 0
+	for _, c := range cmds {
+		if strings.Contains(argValue(c, "-lavfi"), "log_path=check.json") {
 			n++
 		}
 	}
@@ -118,6 +129,10 @@ func TestBatchReusesGroupCRF(t *testing.T) {
 	}
 	if countVMAF(cmds()[before:]) != 0 {
 		t.Error("rerun measured VMAF again")
+	}
+	// Only the quality check of each finished file ran.
+	if c := countCheckVMAF(cmds()[before:]); c != len(plan.Jobs) {
+		t.Errorf("rerun checked %d files, want %d", c, len(plan.Jobs))
 	}
 }
 

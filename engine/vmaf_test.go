@@ -61,7 +61,7 @@ func TestMisalignedSampleFramesFailClearly(t *testing.T) {
 	opts, cmds := fakeOptions(t, fakeDefaults())
 	t.Setenv(fakeff.EnvFrameMismatch, "1")
 	plan := runFake(t, o, n, opts)
-	if j := plan.Jobs[0]; j.Status != EncodeFailed || !strings.Contains(j.Note, "99 frames but the source sample has 100") {
+	if j := plan.Jobs[0]; j.Status != EncodeFailed || !strings.Contains(j.Note, "99 frames but the original has 100") {
 		t.Errorf("%s %s", j.Status, j.Note)
 	}
 	if len(vmafCmds(cmds())) != 0 {

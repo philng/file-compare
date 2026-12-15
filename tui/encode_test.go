@@ -61,6 +61,9 @@ func TestEncodeScreenEncodesMissingFiles(t *testing.T) {
 	if !strings.Contains(s, "Search log: ") {
 		t.Errorf("no search log on the done screen:\n%s", s)
 	}
+	if !strings.Contains(m.encodeReportText(), "checked on every 5th frame") {
+		t.Errorf("no quality check on the done screen:\n%s", m.encodeReportText())
+	}
 	if !strings.Contains(s, "Encoding finished.") || !strings.Contains(m.encodeReportText(), "d.mkv") || !strings.Contains(m.encodeReportText(), "VMAF") {
 		t.Errorf("done screen:\n%s\n%s", s, m.encodeReportText())
 	}

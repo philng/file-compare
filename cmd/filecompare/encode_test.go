@@ -64,7 +64,7 @@ func TestEncodeCommand(t *testing.T) {
 		t.Fatalf("exit %d: %s\n%s", code, stderr.String(), stdout.String())
 	}
 	s := stdout.String()
-	for _, want := range []string{"target VMAF 93", "CRF speed   VMAF worst 5%", "  30     6  93.00    91.00", "→   30     4  93.00", "Encoded: CRF 30 (search), VMAF 93.0", "Encoded:        1", "Skipped:        1"} {
+	for _, want := range []string{"target VMAF 93", "CRF speed   VMAF worst 5%", "  30     6  93.00    91.00", "→   30     4  93.00", "Encoded: CRF 30 (search), VMAF 93.0", "checked on every 5th frame: VMAF 93.00, worst 5% 91.00", "Encoded:        1", "Skipped:        1"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in:\n%s", want, s)
 		}
@@ -378,5 +378,41 @@ func TestSearchLog(t *testing.T) {
 	// Comparisons ignore the search logs.
 	if !engine.IsReportFile("filecompare-search-20261215-010203.log") {
 		t.Error("search log not ignored")
+	}
+}
+
+// The quality check of finished encodes: flagged in the summary when a
+// file falls short, and turned off with -check-every 0.
+func TestEncodeQualityCheck(t *testing.T) {
+	for _, tc := range []struct {
+		args       []string
+		drop       string
+		want, lack []string
+	}{
+		{nil, "2", []string{"checked on every 5th frame: VMAF 91.00", "SHORT OF THE TARGET", "Short in check: 1"}, nil},
+		{[]string{"-check-every", "0"}, "2", nil, []string{"checked on", "Short in check"}},
+		{[]string{"-check-every", "1"}, "0", []string{"checked on every frame: VMAF 93.00"}, []string{"Short in check"}},
+	} {
+		base := t.TempDir()
+		o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+		mk(t, filepath.Join(o, "a.mkv"), 100000)
+		ff, _ := fakeFF(t)
+		t.Setenv(fakeff.EnvVMAFBase, "108") // VMAF 93 at CRF 30
+		t.Setenv(fakeff.EnvFullVMAFDrop, tc.drop)
+		var stdout, stderr bytes.Buffer
+		if code := run(append(append(append([]string{"encode", o, n}, tc.args...), tiny...), ff...), &stdout, &stderr); code != 0 {
+			t.Fatalf("%v: exit %d: %s", tc.args, code, stderr.String())
+		}
+		s := stdout.String()
+		for _, w := range tc.want {
+			if !strings.Contains(s, w) {
+				t.Errorf("%v: missing %q in:\n%s", tc.args, w, s)
+			}
+		}
+		for _, w := range tc.lack {
+			if strings.Contains(s, w) {
+				t.Errorf("%v: unexpected %q in:\n%s", tc.args, w, s)
+			}
+		}
 	}
 }

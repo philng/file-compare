@@ -70,6 +70,7 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	maxRatio := fs.Float64("max-encode-ratio", def.MaxEncodeRatio, "encode 2 speed steps faster (up to 8) when a file would take more than this `multiple` of the video's running time (0 turns it off)")
 	ratioPerGB := fs.Float64("encode-ratio-per-gb", def.EncodeRatioPerGB, "scale -max-encode-ratio with the original's size: this `multiple` per GiB, at least 2.5× (0 uses -max-encode-ratio for every file)")
 	batch := fs.Bool("batch", true, "reuse the CRF found for similar files (same codec, size, frame rate, HDR, bitrate, or a folder holding a "+engine.BatchMarker+" file); -batch=false searches every file")
+	checkEvery := fs.Int("check-every", def.CheckEvery, "after each encode, score the whole file's VMAF on every `N`th frame and flag it if it falls short of the target (1: every frame, 0: no check)")
 	keyframe := fs.Float64("keyframe-seconds", def.KeyframeSeconds, "keyframe interval in `seconds`")
 	ffmpeg := fs.String("ffmpeg", "", "ffmpeg `program` to run (default: the copy from setup-ffmpeg, else ffmpeg on PATH)")
 	ffprobe := fs.String("ffprobe", "", "ffprobe `program` to run (default: from the same place as ffmpeg)")
@@ -130,6 +131,9 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		opts.FilmGrain = g
+	}
+	if set["check-every"] {
+		opts.CheckEvery = *checkEvery
 	}
 	if set["low-vmaf-margin"] {
 		opts.LowVMAFMargin = *lowMargin
@@ -255,6 +259,10 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprint(stdout, "\r\033[K")
 			}
 			fmt.Fprintf(stdout, "        close to the threshold: re-checking CRF %d with %.0f more samples\n", e.CRF, e.Percent)
+		case engine.EncodeCheck:
+			if live {
+				fmt.Fprintf(stdout, "\r\033[K        checking quality on %s: %3.0f%%%s", e.Stage, e.Percent, eta)
+			}
 		case engine.EncodeProgress:
 			if live {
 				fmt.Fprintf(stdout, "\r\033[K        encoding at CRF %d: %5.1f%%  %s%s", e.CRF, e.Percent, e.Speed, eta)
@@ -313,6 +321,9 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintln(stdout)
 	fmt.Fprintf(stdout, "Failed:         %d\n", s.Failed)
+	if s.CheckShort > 0 {
+		fmt.Fprintf(stdout, "Short in check: %d  (encoded, but the whole file scored under the target; see the report)\n", s.CheckShort)
+	}
 	if s.Cancelled > 0 {
 		fmt.Fprintf(stdout, "Cancelled:      %d  (run the same command again to continue)\n", s.Cancelled)
 	}
@@ -369,6 +380,9 @@ func jobResult(j *engine.EncodeJob) string {
 		parts = append(parts, fmt.Sprintf("%s -> %s (%.1f%% smaller)", engine.HumanSize(j.Source.Size), engine.HumanSize(j.OutputSize), saved))
 		if j.Settled != "" {
 			parts = append(parts, j.Settled)
+		}
+		if c := engine.CheckText(j); c != "" {
+			parts = append(parts, c)
 		}
 		return "Encoded: " + strings.Join(parts, ", ")
 	case engine.EncodeQueued:

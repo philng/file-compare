@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -122,6 +123,12 @@ func TestRealFFmpegTargetQuality(t *testing.T) {
 		t.Errorf("steps %d, job %+v", steps, j)
 	}
 	t.Logf("chose CRF %d (VMAF %.2f)", j.CRF, j.VMAF)
+	// The whole-file check ran with real libvmaf and agrees with the
+	// search (the clip is short enough to be sampled whole).
+	if j.CheckedEvery != DefaultCheckEvery || j.CheckVMAF <= 0 || math.Abs(j.CheckVMAF-j.VMAF) > 2 {
+		t.Errorf("check: every %d, VMAF %.2f / %.2f (search %.2f), note %q", j.CheckedEvery, j.CheckVMAF, j.CheckLowVMAF, j.VMAF, j.Note)
+	}
+	t.Logf("checked: VMAF %.2f, worst 5%% %.2f", j.CheckVMAF, j.CheckLowVMAF)
 	checkAV1(t, filepath.Join(n, "clip.mkv"))
 }
 

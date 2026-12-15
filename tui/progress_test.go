@@ -62,4 +62,25 @@ func TestEncodeRunningShowsSearchStage(t *testing.T) {
 	if s := screen(m); !strings.Contains(s, "Encoding at CRF 30") || strings.Contains(s, "Choosing quality") {
 		t.Errorf("full encode:\n%s", s)
 	}
+	send(engine.EncodeEvent{Kind: engine.EncodeCheck, Index: 1, Total: 1, Job: job, CRF: 30, Stage: "every 5th frame", Percent: 40, Done: 0.9})
+	if s := screen(m); !strings.Contains(s, "Checking quality on every 5th frame") || strings.Contains(s, "Encoding at CRF") {
+		t.Errorf("quality check:\n%s", s)
+	}
+}
+
+// A file short of the target in the quality check is called out on the
+// done screen.
+func TestEncodeDoneFlagsShortCheck(t *testing.T) {
+	f := setup(t)
+	m := f.encodeModel(t)
+	job := &engine.EncodeJob{Source: &engine.FileEntry{Rel: "film.mkv", Size: 1000}, Status: engine.EncodeDone, CRF: 30, OutputSize: 400,
+		CheckVMAF: 91.2, CheckLowVMAF: 86, CheckedEvery: 5, CheckShort: true}
+	m.enc.plan = &engine.EncodePlan{Jobs: []*engine.EncodeJob{job}}
+	m.step = stepEncodeDone
+	s := screen(m)
+	for _, want := range []string{"1 encoded but short of the target in the quality check", "checked on every 5th frame: VMAF 91.20, worst 5% 86.00, SHORT OF THE TARGET"} {
+		if !strings.Contains(s, want) && !strings.Contains(m.encodeReportText(), want) {
+			t.Errorf("missing %q:\n%s", want, s)
+		}
+	}
 }

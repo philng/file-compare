@@ -139,7 +139,7 @@ func (m *Model) startEncode() tea.Cmd {
 		runLog, _ := engine.OpenEncodeLog(plan, plan.NewRoot, started, version)
 		searchLog := openSearchLog(plan, "Encode", started)
 		err := engine.RunEncode(ctx, plan, engine.EncodeRunOptions{Log: runLog, SearchLog: searchLog, OnEvent: func(e engine.EncodeEvent) {
-			if (e.Kind == engine.EncodeProgress || e.Kind == engine.EncodeStage) && time.Since(lastSent) < 200*time.Millisecond {
+			if (e.Kind == engine.EncodeProgress || e.Kind == engine.EncodeStage || e.Kind == engine.EncodeCheck) && time.Since(lastSent) < 200*time.Millisecond {
 				return
 			}
 			lastSent = time.Now()
@@ -167,7 +167,7 @@ func (m *Model) startEstimate() tea.Cmd {
 		var lastSent time.Time
 		searchLog := openSearchLog(plan, "Estimate", started)
 		est, err := engine.EstimateEncode(ctx, plan, engine.EstimateOptions{Clips: clips, SearchLog: searchLog, OnEvent: func(e engine.EncodeEvent) {
-			if (e.Kind == engine.EncodeProgress || e.Kind == engine.EncodeStage) && time.Since(lastSent) < 200*time.Millisecond {
+			if (e.Kind == engine.EncodeProgress || e.Kind == engine.EncodeStage || e.Kind == engine.EncodeCheck) && time.Since(lastSent) < 200*time.Millisecond {
 				return
 			}
 			lastSent = time.Now()
@@ -200,10 +200,10 @@ func (m Model) updateEncode(msg tea.Msg) (Model, tea.Cmd, bool) {
 			m.enc.stage = engine.EncodeEvent{}
 		case engine.EncodeStage:
 			m.enc.stage = e
-		case engine.EncodeProgress:
+		case engine.EncodeProgress, engine.EncodeCheck:
 			m.enc.prog, m.enc.stage = e, engine.EncodeEvent{}
 		}
-		if e.Kind == engine.EncodeStage || e.Kind == engine.EncodeSearchStep || e.Kind == engine.EncodeProgress {
+		if e.Kind == engine.EncodeStage || e.Kind == engine.EncodeSearchStep || e.Kind == engine.EncodeProgress || e.Kind == engine.EncodeCheck {
 			m.enc.done = max(m.enc.done, e.Done)
 		}
 		return m, waitFor(m.enc.events), true
@@ -414,7 +414,10 @@ func (m Model) renderEncode(b *strings.Builder) {
 					b.WriteString(engine.StyledSearchRow(s, tableStyle) + "\n")
 				}
 			}
-			if m.enc.prog.Kind == engine.EncodeProgress {
+			if m.enc.prog.Kind == engine.EncodeCheck {
+				fmt.Fprintf(b, "\nChecking quality on %s\n", m.enc.prog.Stage)
+				b.WriteString(m.fileBar.ViewAs(m.enc.prog.Percent/100) + "\n")
+			} else if m.enc.prog.Kind == engine.EncodeProgress {
 				fmt.Fprintf(b, "\nEncoding at CRF %d  %s\n", m.enc.prog.CRF, dimStyle.Render(m.enc.prog.Speed))
 				b.WriteString(m.fileBar.ViewAs(m.enc.prog.Percent/100) + "\n")
 			} else if m.enc.stage.Kind == engine.EncodeStage {
@@ -459,6 +462,9 @@ func (m Model) renderEncode(b *strings.Builder) {
 		if s.NotWorth > 0 {
 			fmt.Fprintf(b, "\n%s", dimStyle.Render(fmt.Sprintf("%d not worth encoding: predicted to lose the comparison at the %g%% threshold", s.NotWorth, m.enc.plan.Options.ThresholdPercent)))
 		}
+		if s.CheckShort > 0 {
+			fmt.Fprintf(b, "\n%s", warnStyle.Render(fmt.Sprintf("%d encoded but short of the target in the quality check: see the report", s.CheckShort)))
+		}
 		b.WriteString("\n\n" + m.report.View() + "\n")
 		switch {
 		case m.enc.reportErr != nil:
@@ -487,6 +493,13 @@ func (m Model) encodeReportText() string {
 			}
 			fmt.Fprintf(&b, "%s %s  %s\n", okStyle.Render("encoded"), j.Name(),
 				dimStyle.Render(fmt.Sprintf("%s, %s → %s", detail, engine.HumanSize(j.Source.Size), engine.HumanSize(j.OutputSize))))
+			if c := engine.CheckText(j); c != "" {
+				style := dimStyle
+				if j.CheckShort {
+					style = warnStyle
+				}
+				fmt.Fprintf(&b, "        %s\n", style.Render(c))
+			}
 		case engine.EncodeFailed:
 			fmt.Fprintf(&b, "%s %s  %s\n", errStyle.Render("failed "), j.Name(), dimStyle.Render(j.Note))
 		case engine.EncodeCancelled:
