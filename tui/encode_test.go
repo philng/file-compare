@@ -233,7 +233,20 @@ func TestEncodeCancelAndErrors(t *testing.T) {
 		model, cmd = m.Update(next)
 		m = model.(Model)
 	}
+	// One stray key doesn't stop it: esc asks, anything but y carries on.
 	m, _ = press(t, m, "esc")
+	if m.enc.stopKey != "esc" || !strings.Contains(screen(m), "Stop encoding (esc pressed)?") {
+		t.Fatalf("no question:\n%s", screen(m))
+	}
+	m, _ = press(t, m, "n")
+	if m.enc.stopKey != "" || m.enc.stopped != "" {
+		t.Fatalf("n stopped it: %q", m.enc.stopped)
+	}
+	m, _ = press(t, m, "ctrl+c", "x")
+	if m.enc.stopKey != "" || m.enc.stopped != "" {
+		t.Fatalf("ctrl+c, x stopped it: %q", m.enc.stopped)
+	}
+	m, _ = press(t, m, "esc", "y")
 	for m.step == stepEncoding {
 		var next = runCmd(cmd, time.Minute)
 		if next == nil {
@@ -242,11 +255,16 @@ func TestEncodeCancelAndErrors(t *testing.T) {
 		model, cmd = m.Update(next)
 		m = model.(Model)
 	}
-	if !strings.Contains(screen(m), "Stopped.") {
+	if !strings.Contains(screen(m), "Stopped (esc, then y, at ") {
 		t.Errorf("screen:\n%s", screen(m))
 	}
 	if _, err := os.Stat(filepath.Join(f.n, "c.mkv")); err == nil {
 		t.Error("cancelled file kept")
+	}
+	for _, j := range m.enc.plan.Jobs {
+		if j.Status == engine.EncodeCancelled && strings.HasPrefix(j.Note, "Encode cancelled") && !strings.Contains(j.Note, "(stopped in the app: esc, then y, at ") {
+			t.Errorf("note %q doesn't say why", j.Note)
+		}
 	}
 }
 
