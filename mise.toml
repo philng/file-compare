@@ -48,6 +48,9 @@ run = [
 
 [tasks.lint-windows]
 description = "go vet and golangci-lint for the Windows build, from any OS"
+# After lint, not beside it: two golangci-lint runs at once fail with
+# "parallel golangci-lint is running".
+depends = ["lint"]
 # Files with a windows build tag are skipped by the plain lint on Linux and
 # macOS. Linting them here means CI only has to run tests on Windows.
 env = { GOOS = "windows" }
