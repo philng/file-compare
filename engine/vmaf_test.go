@@ -78,7 +78,8 @@ func TestVMAFModelAndGrainHandling(t *testing.T) {
 		{"1080p with synthetic grain", "1920", 8, []string{"-export_side_data film_grain"}, []string{"vmaf_4k"}},
 		{"no grain", "1920", 0, nil, []string{"-export_side_data", "vmaf_4k"}},
 		{"4K", "3840", 0, []string{"model=version=vmaf_4k_v0.6.1", "log_path=vmaf"}, []string{"scale="}},
-		{"SD is upscaled to 1080p", "720", 0, []string{"scale=-2:1080:flags=bicubic[dis]", "scale=-2:1080:flags=bicubic[ref]"}, []string{"vmaf_4k"}},
+		{"SD is upscaled to 1080p", "720", 0, []string{"scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic[dis]", "scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic[ref]"}, []string{"vmaf_4k"}},
+		{"letterboxed 1080p isn't upscaled", "1920", 0, nil, []string{"scale="}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base := t.TempDir()
@@ -88,8 +89,11 @@ func TestVMAFModelAndGrainHandling(t *testing.T) {
 			opts.FilmGrain = tc.grain
 			opts, cmds := fakeOptions(t, opts)
 			t.Setenv(fakeff.EnvWidth, tc.width)
-			if tc.width == "720" {
+			switch tc.width {
+			case "720":
 				t.Setenv(fakeff.EnvHeight, "480")
+			case "1920":
+				t.Setenv(fakeff.EnvHeight, "800")
 			}
 			plan := runFake(t, o, n, opts)
 			if plan.Jobs[0].Status != EncodeDone {

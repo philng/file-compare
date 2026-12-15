@@ -61,7 +61,7 @@ type encodeState struct {
 func (m *Model) initEncode(presetName string, searchOff bool, vmaf float64, crf int) {
 	p := engine.EncodePreset(presetName)
 	if _, err := engine.EncodeOptionsFor(p); err != nil || p == "" {
-		p = engine.PresetFast
+		p = engine.PresetSmall
 	}
 	m.enc.preset, m.enc.search, m.enc.batch = p, !searchOff, true
 	m.applyPreset()
@@ -263,8 +263,9 @@ func (m Model) encodeSettingsLine() string {
 	if o.Batch {
 		batch = "on"
 	}
-	return fmt.Sprintf("Preset: %s · quality search: %s · speed %d · film grain %s · batch similar files: %s",
-		keyStyle.Render(string(m.enc.preset)), keyStyle.Render(search), o.Preset, grain, batch)
+	return fmt.Sprintf("Preset: %s · quality search: %s · speed %s · film grain %s · batch similar files: %s",
+		settingStyle.Render(string(m.enc.preset)), settingStyle.Render(search), settingStyle.Render(itoa(o.Preset)),
+		settingStyle.Render(grain), settingStyle.Render(batch))
 }
 
 func (m Model) renderEncode(b *strings.Builder) {
@@ -273,6 +274,9 @@ func (m Model) renderEncode(b *strings.Builder) {
 		b.WriteString(titleStyle.Render("Encode originals to AV1") + dimStyle.Render("  writes AV1 copies into the New folder, then you compare as usual") + "\n")
 		b.WriteString(m.foldersLine() + "\n\n")
 		b.WriteString(m.encodeSettingsLine() + "\n")
+		if e := m.folderEstimate(); e != "" {
+			b.WriteString(e + "\n")
+		}
 		b.WriteString(dimStyle.Render(m.enc.preset.Describe()) + "\n\n")
 		if m.renderFFmpeg(b) {
 			return
@@ -294,12 +298,15 @@ func (m Model) renderEncode(b *strings.Builder) {
 		}
 		fmt.Fprintf(b, "To encode: %s (%s) · already done or skipped: %d\n\n", okStyle.Render(itoa(len(queued))), engine.HumanSize(size), s.Skipped)
 		rows := max(3, m.height-16)
+		// Two columns: what happens and the size, then the file (and why
+		// it's skipped).
 		var lines []string
 		for _, j := range m.enc.plan.Jobs {
+			size := fmt.Sprintf("%10s", engine.HumanSize(j.Source.Size))
 			if j.Status == engine.EncodeQueued {
-				lines = append(lines, "  "+j.Name()+dimStyle.Render("  "+engine.HumanSize(j.Source.Size)))
+				lines = append(lines, "  "+okStyle.Render("encode")+"  "+infoStyle.Render(size)+"  "+j.Name())
 			} else {
-				lines = append(lines, dimStyle.Render("  "+j.Name()+"  skip: "+j.Note))
+				lines = append(lines, "  "+warnStyle.Render("skip  ")+"  "+dimStyle.Render(size+"  "+j.Name()+"  "+j.Note))
 			}
 		}
 		if len(lines) > rows {
@@ -430,4 +437,21 @@ func nextPreset(p engine.EncodePreset) engine.EncodePreset {
 		}
 	}
 	return engine.EncodePresets[0]
+}
+
+// folderEstimate is the last preset comparison's estimate for the whole
+// Original folder with the chosen preset, or "" if it wasn't compared.
+func (m Model) folderEstimate() string {
+	if len(m.pre.results) == 0 {
+		return ""
+	}
+	for _, e := range engine.EstimateFolder(m.pre.groups, m.pre.results) {
+		if e.Preset != m.enc.preset || e.Files == 0 {
+			continue
+		}
+		return okStyle.Render(fmt.Sprintf("Estimated for the whole folder: about %s of encoding, %d files %s -> about %s (%.0f%%)",
+			engine.RoundDuration(e.Time), e.Files, engine.HumanSize(e.SourceBytes), engine.HumanSize(e.Bytes),
+			float64(e.Bytes)/float64(max(e.SourceBytes, 1))*100)) + dimStyle.Render("  from compare presets")
+	}
+	return dimStyle.Render("No estimate for " + string(m.enc.preset) + ": compare presets (t) to get one")
 }

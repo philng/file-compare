@@ -184,6 +184,47 @@ func TestCacheIgnoredWhenSettingsOrFileChange(t *testing.T) {
 	}
 }
 
+// When a group's first file can't reach the target, the rest of the
+// group check one sample at the lowest CRF before searching: a file that
+// falls short there too is skipped, one that passes is searched in full.
+func TestUnreachableGroupChecksOneSample(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeVideoFile(t, filepath.Join(o, "a.mkv"), 80, 100000)
+	opts, cmds := fakeOptions(t, fakeDefaults())
+	runFake(t, o, n, opts)
+	vmafRuns := func(cs [][]string) []string {
+		var runs []string
+		for _, c := range cs {
+			if l := argValue(c, "-lavfi"); strings.Contains(l, "libvmaf") {
+				for _, a := range c {
+					if strings.HasSuffix(a, ".mkv") && strings.Contains(a, "crf") {
+						runs = append(runs, filepath.Base(a))
+					}
+				}
+			}
+		}
+		return runs
+	}
+	// b, in a's group (a is cached): one VMAF run, at CRF 10, then skipped.
+	makeVideoFile(t, filepath.Join(o, "b.mkv"), 80, 100000)
+	before := len(cmds())
+	plan := runFake(t, o, n, opts)
+	b := plan.Jobs[1]
+	if b.Group != plan.Jobs[0].Group || b.Status != EncodeSkipped || b.CRFFrom != FromBatch || !strings.Contains(b.Note, "not reached") {
+		t.Errorf("b: %s %s %s %s", b.Group, b.Status, b.CRFFrom, b.Note)
+	}
+	if runs := vmafRuns(cmds()[before:]); len(runs) != 1 || !strings.Contains(runs[0], "crf10") {
+		t.Errorf("VMAF runs for b: %v", runs)
+	}
+	// c passes at CRF 10: searched in full.
+	makeVideoFile(t, filepath.Join(o, "c.mkv"), 110, 100000)
+	plan = runFake(t, o, n, opts)
+	if c := plan.Jobs[2]; c.Group != b.Group || c.Status != EncodeDone || c.CRFFrom != FromSearch {
+		t.Errorf("c: %s %s %s", c.Status, c.CRFFrom, c.Note)
+	}
+}
+
 func TestUnreachableIsCachedToo(t *testing.T) {
 	base := t.TempDir()
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
@@ -206,23 +247,93 @@ func TestGroupKey(t *testing.T) {
 	a := &FileEntry{Rel: "show/s1/e1.mkv", Size: 1_000_000_000}
 	b := &FileEntry{Rel: "show/s1/e2.mkv", Size: 1_050_000_000}
 	c := &FileEntry{Rel: "show/s1/e3.mkv", Size: 3_000_000_000}
-	if GroupKey(base, a, info) != GroupKey(base, b, info) {
+	g := NewGrouper(base)
+	ka := g.Key(a, info)
+	if g.Key(b, info) != ka {
 		t.Error("similar bitrates split")
 	}
-	if GroupKey(base, a, info) == GroupKey(base, c, info) {
+	if g.Key(c, info) == ka {
 		t.Error("3× the bitrate grouped together")
 	}
 	hdr := *info
 	hdr.ColorTransfer = "smpte2084"
-	if GroupKey(base, a, info) == GroupKey(base, a, &hdr) {
+	if g.Key(a, &hdr) == ka {
 		t.Error("HDR grouped with SDR")
 	}
 	makeFile(t, filepath.Join(base, "show", BatchMarker), 0)
-	if k := GroupKey(base, c, &hdr); k != "folder:show" || GroupKey(base, a, info) != k {
+	g = NewGrouper(base)
+	if k := g.Key(c, &hdr); k != "folder:show" || g.Key(a, info) != k {
 		t.Errorf("marker ignored: %s", k)
 	}
-	if k := GroupKey(base, &FileEntry{Rel: "other.mkv", Size: 1}, info); strings.HasPrefix(k, "folder:") {
+	if k := g.Key(&FileEntry{Rel: "other.mkv", Size: 1}, info); strings.HasPrefix(k, "folder:") {
 		t.Errorf("marker leaked: %s", k)
+	}
+}
+
+// Portrait and landscape, crops, letterboxing and 24–30 fps share a
+// group when their bits per pixel are close; bitrates either side of a
+// fixed edge join the nearest group instead of splitting.
+func TestGroupsMergeSimilarVideos(t *testing.T) {
+	g := NewGrouper(t.TempDir())
+	vid := func(w, h int, fps float64) *MediaInfo {
+		return &MediaInfo{Codec: "h264", Width: w, Height: h, FrameRate: fps, Duration: 1000}
+	}
+	// size for a bits-per-pixel value over 1000 s.
+	size := func(info *MediaInfo, bpp float64) *FileEntry {
+		return &FileEntry{Rel: "x.mkv", Size: int64(bpp * float64(info.Width*info.Height) * info.FrameRate * 1000 / 8)}
+	}
+	hd := vid(1920, 1080, 23.976)
+	k := g.Key(size(hd, 0.1), hd)
+	for _, tc := range []struct {
+		info *MediaInfo
+		bpp  float64
+	}{
+		{vid(1080, 1920, 23.976), 0.1}, // portrait
+		{vid(1920, 800, 24), 0.1},      // letterboxed
+		{vid(1916, 1076, 25), 0.12},    // cropped, PAL
+		{vid(1440, 1080, 29.97), 0.09}, // anamorphic HDV
+		{hd, 0.128},                    // 28% higher
+		{hd, 0.078},                    // 22% lower
+	} {
+		if got := g.Key(size(tc.info, tc.bpp), tc.info); got != k {
+			t.Errorf("%dx%d %gfps %g bpp: %s, want %s", tc.info.Width, tc.info.Height, tc.info.FrameRate, tc.bpp, got, k)
+		}
+	}
+	for _, tc := range []struct {
+		info *MediaInfo
+		bpp  float64
+	}{
+		{hd, 0.14},                    // 40% higher
+		{vid(1280, 720, 23.976), 0.1}, // 720p
+		{vid(3840, 2160, 23.976), 0.1},
+		{vid(1920, 1080, 59.94), 0.1},
+	} {
+		if got := g.Key(size(tc.info, tc.bpp), tc.info); got == k {
+			t.Errorf("%dx%d %gfps %g bpp grouped with 1080p 0.1", tc.info.Width, tc.info.Height, tc.info.FrameRate, tc.bpp)
+		}
+	}
+	// A file between two groups joins the nearer one.
+	g = NewGrouper(t.TempDir())
+	lo, hi := g.Key(size(hd, 0.1), hd), g.Key(size(hd, 0.16), hd)
+	if lo == hi || g.Key(size(hd, 0.125), hd) != lo || g.Key(size(hd, 0.135), hd) != hi {
+		t.Error("not the nearest group")
+	}
+}
+
+func TestResolutionClassAndUpscale(t *testing.T) {
+	for _, tc := range []struct {
+		w, h  int
+		class string
+		box   string
+	}{
+		{720, 480, "SD", "1920:1080"}, {720, 576, "SD", "1920:1080"}, {1280, 720, "720p", "1920:1080"}, {720, 1280, "720p", "1080:1920"},
+		{1920, 1080, "1080p", ""}, {1920, 800, "1080p", ""}, {1080, 1920, "1080p", ""}, {1440, 1080, "1080p", ""},
+		{2560, 1440, "1440p", ""}, {3840, 2160, "4K", ""}, {3840, 1600, "4K", ""},
+	} {
+		box, ok := upscaleBox(tc.w, tc.h)
+		if c := ResolutionClass(tc.w, tc.h); c != tc.class || box != tc.box && ok || ok != (tc.box != "") {
+			t.Errorf("%dx%d: %s, upscale %q %v", tc.w, tc.h, c, box, ok)
+		}
 	}
 }
 
@@ -261,10 +372,10 @@ func TestSearchStartsFromEarlierScores(t *testing.T) {
 	}
 	// Scores at another speed aren't used.
 	_ = os.Remove(filepath.Join(n, "a.mkv"))
-	opts.Preset, opts.TargetVMAF = 4, 94
+	opts.Preset, opts.TargetVMAF = 6, 94
 	before = len(cmds())
 	runFake(t, o, n, opts)
 	if got := countSearchVMAF(cmds()[before:]); got < first-1 {
-		t.Errorf("speed 4 used speed 6 scores: %d runs", got)
+		t.Errorf("speed 6 used speed 4 scores: %d runs", got)
 	}
 }

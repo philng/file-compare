@@ -140,7 +140,8 @@ func TestRealFFmpegComparePresets(t *testing.T) {
 	}
 	for _, r := range res {
 		t.Logf("%s: CRF %d VMAF %.2f %d bytes (%.0f%%) search %s, est. %d bytes in %s", r.Preset, r.CRF, r.VMAF, r.Bytes, r.Percent(), r.SearchTime, r.EstimatedBytes(), r.EstimatedTime())
-		if r.Note == "" && (r.Bytes == 0 || r.VMAF <= 0 || len(r.Clips) != 2 || r.EstimatedBytes() <= 0 || r.EstimatedTime() <= 0) {
+		// A 2 s clip is one scene, both dark and busy: one clip.
+		if r.Note == "" && (r.Bytes == 0 || r.VMAF <= 0 || len(r.Clips) != 1 || r.EstimatedBytes() <= 0 || r.EstimatedTime() <= 0) {
 			t.Errorf("%+v", r)
 		}
 	}

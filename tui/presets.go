@@ -10,6 +10,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/philng/file-compare/engine"
 	"github.com/philng/file-compare/internal/fftools"
@@ -61,7 +62,7 @@ func (m Model) clipsDir() string { return filepath.Join(m.dirs[1], engine.ClipsF
 // startGrouping probes Original in the background.
 func (m *Model) startGrouping() tea.Cmd {
 	ctx, cancel := context.WithCancel(context.Background())
-	m.pre = presetsState{cancel: cancel, presets: []engine.EncodePreset{engine.PresetFast, engine.PresetSmall}}
+	m.pre = presetsState{cancel: cancel, presets: slices.Clone(engine.DefaultComparePresets)}
 	m.step = stepPresetsSetup
 	ch := make(chan tea.Msg, 64)
 	m.pre.events = ch
@@ -242,9 +243,10 @@ func (m Model) handlePresetsKey(key string) (tea.Model, tea.Cmd) {
 func (m Model) presetsReportText() string {
 	var b strings.Builder
 	if len(m.pre.results) > 0 {
-		engine.WritePresetTable(&b, m.pre.results, m.dirs[0])
-		b.WriteString("\n")
+		// The whole folder first: the answer to "how long will it take".
 		engine.WriteFolderEstimate(&b, m.dirs[0], engine.EstimateFolder(m.pre.groups, m.pre.results))
+		b.WriteString("\nTested files:\n")
+		engine.WritePresetTable(&b, m.pre.results, m.dirs[0])
 		fmt.Fprintf(&b, "\nClips to watch (darkest and busiest 10 s of each file, original and each preset):\n%s\n", m.clipsDir())
 	}
 	return b.String()
@@ -277,11 +279,21 @@ func (m Model) renderPresets(b *strings.Builder) {
 			if slices.Contains(m.pre.presets, p) {
 				mark = "[x]"
 			}
-			fmt.Fprintf(b, "  %s %s %s", keyStyle.Render(itoa(i+1)), mark, p)
+			fmt.Fprintf(b, "  %s %s %s", keyStyle.Render(itoa(i+1)), mark, settingStyle.Render(string(p)))
 		}
 		b.WriteString("\n\n")
 		rows := max(3, m.height-14)
 		first := max(0, min(m.pre.cursor-rows/2, len(m.pre.groups)-rows))
+		// Two columns: the group (files, size, what they have in common),
+		// then the file tested from it.
+		var infos []string
+		keyW := 0
+		for _, g := range m.pre.groups {
+			keyW = max(keyW, lipgloss.Width(g.Key))
+		}
+		for _, g := range m.pre.groups {
+			infos = append(infos, fmt.Sprintf("%9s %10s  %-*s", plural(len(g.Files), "file"), engine.HumanSize(g.Bytes()), keyW, g.Key))
+		}
 		for i := first; i < min(len(m.pre.groups), first+rows); i++ {
 			g := m.pre.groups[i]
 			mark, pick := "[ ]", dimStyle.Render("not tested")
@@ -292,18 +304,17 @@ func (m Model) renderPresets(b *strings.Builder) {
 			if i == m.pre.cursor {
 				cur = keyStyle.Render("> ")
 			}
-			fmt.Fprintf(b, "%s%s %s  %s\n", cur, mark, pick,
-				dimStyle.Render(fmt.Sprintf("%s · %d files, %s", g.Key, len(g.Files), engine.HumanSize(g.Bytes()))))
+			fmt.Fprintf(b, "%s%s %s  %s\n", cur, mark, infoStyle.Render(infos[i]), pick)
 		}
 		if n := len(m.pre.warnings); n > 0 {
 			b.WriteString(warnStyle.Render(fmt.Sprintf("⚠ %d file(s) could not be read and are left out", n)) + "\n")
 		}
 		b.WriteString("\n")
 		if m.pre.confirm {
-			b.WriteString(warnStyle.Render(fmt.Sprintf("Test %d presets on %d files? It takes a few minutes per file and preset. Clips go to %s. y/n", len(m.pre.presets), picked, m.clipsDir())))
+			b.WriteString(warnStyle.Render(fmt.Sprintf("Test %s on %d files? It takes a few minutes per file and preset. Clips go to %s. y/n", plural(len(m.pre.presets), "preset"), picked, m.clipsDir())))
 			return
 		}
-		b.WriteString(help("↑↓", "group", "space", "test on/off", "←→", "other file", "1-3", "presets", "enter", "start", "esc", "back", "q", "quit"))
+		b.WriteString(help("↑↓", "group", "space", "test on/off", "←→", "other file", "1-"+itoa(len(engine.EncodePresets)), "presets", "enter", "start", "esc", "back", "q", "quit"))
 
 	case stepPresetsRunning:
 		b.WriteString(titleStyle.Render("Comparing presets") + "\n\n")
@@ -352,7 +363,7 @@ func (m Model) renderPresets(b *strings.Builder) {
 			b.WriteString(okStyle.Render("Presets compared.") + "\n\n")
 		}
 		b.WriteString(m.report.View() + "\n")
-		b.WriteString(help("↑↓", "scroll", "1", "encode with fast", "2", "small", "3", "strict", "enter", "back", "q", "quit"))
+		b.WriteString(help("↑↓", "scroll", "1", "encode with small", "2", "strict", "enter", "back", "q", "quit"))
 	}
 }
 
@@ -375,4 +386,12 @@ func togglePreset(list []engine.EncodePreset, p engine.EncodePreset) []engine.En
 		}
 	}
 	return out
+}
+
+// plural is "1 preset" or "2 presets".
+func plural(n int, word string) string {
+	if n == 1 {
+		return "1 " + word
+	}
+	return fmt.Sprintf("%d %ss", n, word)
 }

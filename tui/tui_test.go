@@ -10,6 +10,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/exp/teatest/v2"
 
 	"github.com/philng/file-compare/engine"
@@ -143,7 +144,8 @@ func runCmd(c tea.Cmd, limit time.Duration) tea.Msg {
 	}
 }
 
-func screen(m Model) string { return m.render() }
+// screen is the rendered view without colours.
+func screen(m Model) string { return ansi.Strip(m.render()) }
 
 func TestFullRunMovesWinners(t *testing.T) {
 	f := setup(t)
@@ -401,6 +403,84 @@ func TestSummaryWrapsToWidth(t *testing.T) {
 	for _, line := range strings.Split(summaryLine(engine.Summarize(m.Plan()), 80), "\n") {
 		if w := lipgloss.Width(line); w > 80 {
 			t.Errorf("summary line %d wide: %q", w, line)
+		}
+	}
+}
+
+// Lines wider than the terminal wrap instead of being cut off: the
+// terminal doesn't wrap the app's screen (PowerShell showed it first).
+func TestViewWrapsToTerminalWidth(t *testing.T) {
+	long := keyStyle.Render("enter") + " " + dimStyle.Render(strings.Repeat("word ", 30))
+	got := fitWidth("short\n"+long, 40)
+	lines := strings.Split(got, "\n")
+	if len(lines) < 4 || lines[0] != "short" {
+		t.Fatalf("%q", got)
+	}
+	for _, l := range lines {
+		if w := lipgloss.Width(l); w > 40 {
+			t.Errorf("line %d cells wide: %q", w, l)
+		}
+	}
+	if plain := ansi.Strip(strings.Join(lines[1:], " ")); strings.Count(plain, "word") != 30 || !strings.HasPrefix(plain, "enter word") {
+		t.Errorf("text lost: %q", plain)
+	}
+	if fitWidth(long, 0) != long {
+		t.Error("width 0 (unknown) changed the text")
+	}
+
+	// A real screen at 50 columns: every line fits.
+	f := setup(t)
+	m, _ := press(t, f.encodeModel(t), "enter", "enter", "enter", "e")
+	model, _ := m.Update(tea.WindowSizeMsg{Width: 50, Height: 40})
+	for _, l := range strings.Split(model.View().Content, "\n") {
+		if w := lipgloss.Width(l); w > 50 {
+			t.Errorf("encode screen line %d cells wide: %q", w, ansi.Strip(l))
+		}
+	}
+}
+
+// A narrow window wraps the reports' wide lines instead of cutting off
+// their last columns (compare-presets' estimated encode time).
+func TestReportWrapsInNarrowWindow(t *testing.T) {
+	f := setup(t)
+	m := f.model()
+	model, _ := m.Update(tea.WindowSizeMsg{Width: 60, Height: 40})
+	m = model.(Model)
+	m.report.SetContent("File  Preset  CRF  VMAF  worst 5%  Est. size  of original  Est. time 1h23m  (+0% size, 1.0× time vs fast)")
+	view := ansi.Strip(m.report.View())
+	if !strings.Contains(strings.Join(strings.Fields(view), ""), "Est.time1h23m") {
+		t.Errorf("estimated time cut off:\n%s", view)
+	}
+}
+
+// Lists show the facts first, in aligned columns, and the file name last.
+func TestListsPutInfoBeforeNames(t *testing.T) {
+	f := setup(t)
+	m, _ := press(t, f.model(), "enter", "enter", "enter")
+	for _, w := range []int{60, 80, 120} {
+		mm, _ := m.Update(tea.WindowSizeMsg{Width: w, Height: 20})
+		s := screen(mm.(Model))
+		var header, row string
+		for _, l := range strings.Split(s, "\n") {
+			if strings.Contains(l, "Keep") && strings.Contains(l, "File") {
+				header = l
+			}
+			if strings.Contains(l, "a.mp4") {
+				row = l
+			}
+		}
+		if strings.Index(header, "Keep") > strings.Index(header, "Original") || strings.Index(header, "File") < strings.Index(header, "AV1") ||
+			!strings.HasPrefix(strings.TrimSpace(row), "AV1") || ansi.StringWidth(header) > w {
+			t.Errorf("%d columns: header %q, row %q", w, header, row)
+		}
+	}
+	m, _ = press(t, m, "e")
+	for _, l := range strings.Split(screen(m), "\n") {
+		if strings.Contains(l, "c.mkv") && !strings.HasPrefix(strings.TrimSpace(l), "encode") {
+			t.Errorf("encode list: %q", l)
+		}
+		if strings.Contains(l, "a.mp4") && !strings.HasPrefix(strings.TrimSpace(l), "skip") {
+			t.Errorf("encode list: %q", l)
 		}
 	}
 }

@@ -73,6 +73,7 @@ func GroupOriginals(ctx context.Context, original string, o EncodeOptions, onPro
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Rel < files[j].Rel })
 	byKey := map[string]*PresetGroup{}
+	grouper := NewGrouper(original)
 	var groups []*PresetGroup
 	for i, f := range files {
 		if onProbe != nil {
@@ -92,7 +93,7 @@ func GroupOriginals(ctx context.Context, original string, o EncodeOptions, onPro
 		if info.Codec == "av1" || info.DolbyVision == 5 {
 			continue
 		}
-		k := GroupKey(original, f, info)
+		k := grouper.Key(f, info)
 		g := byKey[k]
 		if g == nil {
 			g = &PresetGroup{Key: k}

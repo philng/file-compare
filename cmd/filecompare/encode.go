@@ -34,7 +34,6 @@ remembered in NEW/.filecompare-cache.json for reruns. Give -crf N (or -target-vm
 and use one fixed CRF for every file.
 
 Presets (-preset):
-  fast      %s
   small     %s
   strict    %s
 Any option below overrides the preset.
@@ -48,11 +47,11 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("filecompare encode", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		fmt.Fprintf(stderr, encodeUsage, engine.PresetFast.Describe(), engine.PresetSmall.Describe(), engine.PresetStrict.Describe())
+		fmt.Fprintf(stderr, encodeUsage, engine.PresetSmall.Describe(), engine.PresetStrict.Describe())
 		fs.PrintDefaults()
 	}
 	def := engine.DefaultEncodeOptions()
-	preset := fs.String("preset", string(engine.PresetFast), "`name` of the defaults to start from: fast, small or strict")
+	preset := fs.String("preset", string(engine.PresetSmall), "`name` of the defaults to start from: small or strict")
 	targetVMAF := fs.Float64("target-vmaf", def.TargetVMAF, "VMAF `score` each file should reach (0 turns the search off)")
 	crf := fs.Int("crf", def.CRF, "fixed CRF for every file; turns the search off (lower = better quality, bigger)")
 	speed := fs.Int("speed", def.Preset, "SVT-AV1 preset `0-13`: lower is slower and smaller")
@@ -66,10 +65,11 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	alwaysEncode := fs.Bool("always-encode", false, "encode every file, even small, lean or predicted to lose the comparison")
 	minSizeMB := fs.Float64("min-size-mb", float64(def.MinSizeBytes)/(1<<20), "skip files smaller than this many `MB` (0 encodes all sizes)")
 	leanBPP := fs.Float64("lean-bpp", def.LeanBitsPerPixel, "skip files already below this many `bits` per pixel per frame (H.264 scale; HEVC/VP9 count 0.6×, MPEG-2 1.6×); 0 turns it off")
-	maxDrop := fs.Float64("max-vmaf-drop", def.MaxVMAFDrop, "let a file settle up to this many VMAF `points` below the target when the last points cost too much size (0 turns it off)")
+	maxDrop := fs.Float64("max-vmaf-drop", def.MaxVMAFDrop, "let a file settle up to this many VMAF `points` below the target when the last points cost too much size (off by default)")
 	kneePct := fs.Float64("knee-percent", def.KneePercent, "keep lowering quality while each VMAF point lost saves at least this `percent` of the size")
 	closeEnough := fs.Float64("close-enough-vmaf", def.CloseEnoughVMAF, "stop the search at a CRF that passes the target by less than this many `points`")
 	maxRatio := fs.Float64("max-encode-ratio", def.MaxEncodeRatio, "encode faster (2 speed steps at a time, up to 8) when the encode would take more than this `multiple` of the video's running time (0 turns it off)")
+	ratioPerGB := fs.Float64("encode-ratio-per-gb", def.EncodeRatioPerGB, "scale -max-encode-ratio with the original's size: this `multiple` per GiB, at least 1× (0 uses -max-encode-ratio for every file)")
 	batch := fs.Bool("batch", true, "reuse the CRF found for similar files (same codec, size, frame rate, HDR, bitrate, or a folder holding a "+engine.BatchMarker+" file); -batch=false searches every file")
 	keyframe := fs.Float64("keyframe-seconds", def.KeyframeSeconds, "keyframe interval in `seconds`")
 	ffmpeg := fs.String("ffmpeg", "", "ffmpeg `program` to run (default: the copy from setup-ffmpeg, else ffmpeg on PATH)")
@@ -160,6 +160,9 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	}
 	if set["max-encode-ratio"] {
 		opts.MaxEncodeRatio = *maxRatio
+	}
+	if set["encode-ratio-per-gb"] {
+		opts.EncodeRatioPerGB = *ratioPerGB
 	}
 	if set["batch"] {
 		opts.Batch = *batch

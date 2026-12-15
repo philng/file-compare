@@ -100,6 +100,24 @@ type batchState struct {
 	cachePath string
 	cache     crfCache
 	groups    map[string]groupChoice
+	grouping  *Grouper
+}
+
+// remember records what a group's file settled on for the rest of the
+// group: its CRF, or (crf < 0) that the target was out of reach, which a
+// CRF found by another file overrides.
+func (b *batchState) remember(group string, crf, speed int, vmaf float64) {
+	if g, ok := b.groups[group]; crf < 0 && ok && g.CRF >= 0 {
+		return
+	}
+	b.groups[group] = groupChoice{CRF: crf, Speed: speed, VMAF: vmaf}
+}
+
+func (b *batchState) grouper(root string) *Grouper {
+	if b.grouping == nil {
+		b.grouping = NewGrouper(root)
+	}
+	return b.grouping
 }
 
 // groupChoice is what the first searched file of a batch group settled
@@ -111,9 +129,9 @@ type groupChoice struct {
 
 // fingerprint captures every setting that changes the search result.
 func (o EncodeOptions) fingerprint() string {
-	return fmt.Sprintf("v5 vmaf=%g low=%g crf=%d-%d speed=%d grain=%d kf=%g samples=%dx%g drop=%g knee=%g close=%g ratio=%g",
+	return fmt.Sprintf("v6 vmaf=%g low=%g crf=%d-%d speed=%d grain=%d kf=%g samples=%dx%g drop=%g knee=%g close=%g ratio=%g pergb=%g",
 		o.TargetVMAF, o.LowVMAFMargin, o.MinCRF, o.MaxCRF, o.Preset, o.FilmGrain, o.KeyframeSeconds, o.Samples, o.SampleSeconds,
-		o.MaxVMAFDrop, o.KneePercent, o.CloseEnoughVMAF, o.MaxEncodeRatio)
+		o.MaxVMAFDrop, o.KneePercent, o.CloseEnoughVMAF, o.MaxEncodeRatio, o.EncodeRatioPerGB)
 }
 
 func loadBatchState(plan *EncodePlan) *batchState {
@@ -152,9 +170,7 @@ func (b *batchState) store(j *EncodeJob, fp, group string, crf int) error {
 		e.Points, e.PointsKey = old.Points, old.PointsKey // keep the last full search's
 	}
 	b.cache.Entries[j.Source.Rel] = e
-	if crf >= 0 {
-		b.groups[group] = groupChoice{CRF: crf, Speed: j.Speed, VMAF: j.VMAF}
-	}
+	b.remember(group, crf, j.Speed, j.VMAF)
 	data, err := json.MarshalIndent(b.cache, "", "  ")
 	if err != nil {
 		return err
@@ -176,19 +192,84 @@ func modTime(p string) int64 {
 	return 0
 }
 
-// GroupKey is the batch a file belongs to: the nearest folder holding a
-// BatchMarker file, otherwise a signature of codec, resolution, frame
-// rate, HDR and bitrate (in steps of about 30%).
-func GroupKey(originalRoot string, src *FileEntry, info *MediaInfo) string {
-	if dir, _, ok := findBatchMarker(originalRoot, src.Rel); ok {
+// groupBitsSpread is how far apart (as a ratio) two files' bits per
+// pixel may be and still share a batch group.
+const groupBitsSpread = 1.3
+
+// ResolutionClass names a picture size the way the search treats it: by
+// how it compares with a 1920×1080 frame, either way up, so portrait and
+// landscape, crops and letterboxed sizes land together. The edges sit
+// where the scoring changes (upscaled below 1080p, the 4K model above
+// 1440p).
+func ResolutionClass(w, h int) string {
+	long, short := max(w, h), min(w, h)
+	if long <= 0 {
+		return "unknown"
+	}
+	f := max(float64(long)/1920, float64(short)/1080)
+	switch {
+	case f <= 0.55:
+		return "SD"
+	case f <= 0.85:
+		return "720p"
+	case f <= 1.05:
+		return "1080p"
+	case f <= 1.4:
+		return "1440p"
+	}
+	return "4K"
+}
+
+// frameRateFamily puts 23.976–30 fps together, and 50–60 fps.
+func frameRateFamily(fps float64) string {
+	if fps > 32 {
+		return "50-60 fps"
+	}
+	return "24-30 fps"
+}
+
+// Grouper assigns files to batch groups: the nearest folder holding a
+// BatchMarker file, otherwise files of the same codec, resolution class,
+// frame-rate family and HDR whose bits per pixel are within
+// groupBitsSpread of the group's first file (the nearest such group).
+// Files are assigned in the order given, so the same files in the same
+// order always group the same way.
+type Grouper struct {
+	root    string
+	anchors map[string][]float64 // class key -> each group's first bits per pixel
+}
+
+// NewGrouper groups files under originalRoot.
+func NewGrouper(originalRoot string) *Grouper {
+	return &Grouper{root: originalRoot, anchors: map[string][]float64{}}
+}
+
+// Key returns the file's batch group, and remembers it for later files.
+func (g *Grouper) Key(src *FileEntry, info *MediaInfo) string {
+	if dir, _, ok := findBatchMarker(g.root, src.Rel); ok {
 		return "folder:" + dir
 	}
-	bucket := 0
-	if info.Duration > 0 && src.Size > 0 {
-		bitrate := float64(src.Size) * 8 / info.Duration
-		bucket = int(math.Floor(math.Log(bitrate) / math.Log(1.3)))
+	dr := "SDR"
+	if info.HDR() {
+		dr = "HDR"
 	}
-	return fmt.Sprintf("%s %dx%d %.0ffps hdr=%t br%d", info.Codec, info.Width, info.Height, info.FrameRate, info.HDR(), bucket)
+	class := fmt.Sprintf("%s · %s · %s · %s", info.Codec, ResolutionClass(info.Width, info.Height), frameRateFamily(info.FrameRate), dr)
+	bpp := BitsPerPixel(src.Size, info)
+	if bpp <= 0 {
+		return class + " · bitrate unknown"
+	}
+	best, bestDist := -1.0, math.Log(groupBitsSpread)+1e-9
+	for _, a := range g.anchors[class] {
+		if d := math.Abs(math.Log(bpp / a)); d <= bestDist {
+			best, bestDist = a, d
+		}
+	}
+	if best < 0 {
+		best = bpp
+		g.anchors[class] = append(g.anchors[class], bpp)
+	}
+	// 2 significant digits tell apart groups at least 30% apart.
+	return fmt.Sprintf("%s · %.2g bpp", class, best)
 }
 
 // chooseQuality sets j.CRF (and film grain, VMAF, prediction) for target
@@ -198,15 +279,13 @@ func GroupKey(originalRoot string, src *FileEntry, info *MediaInfo) string {
 // is left there as j.reuse for the full encode.
 func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *batchState, j *EncodeJob, work string, emit func(EncodeEvent)) (int, error) {
 	fp := o.fingerprint()
-	group := GroupKey(plan.OriginalRoot, j.Source, j.Info)
+	group := b.grouper(plan.OriginalRoot).Key(j.Source, j.Info)
 	j.Group = group
 	if e, ok := b.lookup(j, fp); ok {
 		j.FilmGrain, j.VMAF, j.PredictedPercent, j.CRFFrom = e.Grain, e.VMAF, e.Percent, FromCache
 		j.LowVMAF, j.sizes, j.ExtraSamples = e.LowVMAF, e.Samples, e.Extra
 		j.Speed, j.Settled = e.Speed, e.Settled
-		if e.CRF >= 0 {
-			b.groups[group] = groupChoice{CRF: e.CRF, Speed: e.Speed, VMAF: e.VMAF}
-		}
+		b.remember(group, e.CRF, e.Speed, e.VMAF)
 		return e.CRF, nil
 	}
 
@@ -223,6 +302,27 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 	}
 
 	g, known := b.groups[group]
+	if o.Batch && known && g.CRF < 0 {
+		// The group's target was out of reach: one sample at the lowest
+		// CRF tells whether this file's is too, before a full search.
+		one := o
+		one.Samples = 1
+		samples, err := extractSamples(ctx, one, j.Source.Path, j.Info, work)
+		if err != nil {
+			return 0, err
+		}
+		check := &searcher{o: one, info: j.Info, samples: samples, work: work, grain: j.FilmGrain, emit: emit, tried: map[int]sampleResult{},
+			keep: wholeFileSample(one, j.Info), fileBytes: j.Source.Size}
+		r, err := check.try(ctx, o.MinCRF)
+		if err != nil {
+			return 0, err
+		}
+		if !check.passes(r) {
+			j.Speed = one.Preset
+			return finish(-1, r, FromBatch)
+		}
+		known = false // reachable after all: search in full
+	}
 	if o.Batch && known {
 		one := o
 		one.Samples = 1
@@ -234,16 +334,12 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 			return 0, err
 		}
 		check := &searcher{o: one, info: j.Info, samples: samples, work: work, grain: j.FilmGrain, emit: emit, tried: map[int]sampleResult{},
-			keep: wholeFileSample(one, j.Info)}
+			keep: wholeFileSample(one, j.Info), fileBytes: j.Source.Size}
 		r, err := check.try(ctx, g.CRF)
 		if err != nil {
 			return 0, err
 		}
-		// At least as good as the target, or as where the group settled
-		// below it (diminishing returns), and not much better than the
-		// group needed, which would waste bits.
-		lower := min(o.TargetVMAF, g.VMAF)
-		if check.passesFloor(r) && r.vmaf >= lower && r.low >= lower-o.LowVMAFMargin && r.vmaf <= max(g.VMAF, o.TargetVMAF)+batchSlackVMAF {
+		if check.fitsGroup(r, g) {
 			j.Speed = one.Preset
 			if one.Preset != o.Preset || r.vmaf < o.TargetVMAF {
 				j.Settled = fmt.Sprintf("as its batch group: speed %d, VMAF %.1f", one.Preset, r.vmaf)
@@ -257,7 +353,7 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 		return 0, err
 	}
 	s := &searcher{o: o, info: j.Info, samples: samples, work: work, grain: j.FilmGrain, emit: emit, tried: map[int]sampleResult{},
-		keep: wholeFileSample(o, j.Info), subsample: searchSubsample,
+		keep: wholeFileSample(o, j.Info), subsample: searchSubsample, fileBytes: j.Source.Size,
 		hints: func(speed int) map[int]sampleResult { return b.hints(j, o.pointsKey(speed, j.FilmGrain)) }}
 	if o.Batch && known {
 		lo, hi := max(o.MinCRF, g.CRF-narrowRange), min(o.MaxCRF, g.CRF+narrowRange)
@@ -345,4 +441,14 @@ func applyBatchSettings(o EncodeOptions, originalRoot, rel string) (EncodeOption
 		}
 	}
 	return o, nil
+}
+
+// fitsGroup reports whether a file's sample at its batch group's CRF and
+// speed can be used as it is: within this file's time budget, at least
+// as good as the target (or as where the group settled below it), and
+// not much better than the group needed, which would waste bits.
+func (s *searcher) fitsGroup(r sampleResult, g groupChoice) bool {
+	lower := min(s.o.TargetVMAF, g.VMAF)
+	return !s.tooSlow(r) && s.passesFloor(r) && r.vmaf >= lower && r.low >= lower-s.o.LowVMAFMargin &&
+		r.vmaf <= max(g.VMAF, s.o.TargetVMAF)+batchSlackVMAF
 }

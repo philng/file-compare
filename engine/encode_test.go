@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -76,22 +77,25 @@ func fixedCRF(crf int) EncodeOptions {
 }
 
 func TestPresets(t *testing.T) {
-	q, err := EncodeOptionsFor(PresetFast)
-	if err != nil || q.Preset != 6 || q.TargetVMAF != 93 || q.FilmGrain != 8 || q.KeyframeSeconds != 10 {
-		t.Errorf("fast = %+v, %v", q, err)
-	}
 	c, err := EncodeOptionsFor(PresetSmall)
-	if err != nil || c.Preset != 4 || c.TargetVMAF != q.TargetVMAF || c.FilmGrain != 8 {
+	if err != nil || c.Preset != 4 || c.TargetVMAF != 93 || c.FilmGrain != 8 || c.KeyframeSeconds != 10 || c.MaxVMAFDrop != 0 ||
+		c.MaxEncodeRatio != 4 || c.EncodeRatioPerGB != 2 || c.MinCRF != 10 || c.MaxCRF != 34 || !reflect.DeepEqual(c, DefaultEncodeOptions()) {
 		t.Errorf("small = %+v, %v", c, err)
 	}
+	if d, err := EncodeOptionsFor(""); err != nil || !reflect.DeepEqual(d, c) {
+		t.Errorf("default = %+v, %v", d, err)
+	}
 	st, err := EncodeOptionsFor(PresetStrict)
-	if err != nil || st.Preset != 4 || st.TargetVMAF != 94 || st.floorVMAF() != 93 || st.MaxEncodeRatio != 6 || st.CloseEnoughVMAF <= 0 {
+	if err != nil || st.Preset != 4 || st.TargetVMAF != 94 || st.floorVMAF() != 94 || st.MaxEncodeRatio != 6 || st.EncodeRatioPerGB != 2 || st.CloseEnoughVMAF <= 0 {
 		t.Errorf("strict = %+v, %v", st, err)
 	}
 	if _, err := EncodeOptionsFor("tiny"); err == nil {
 		t.Error("unknown preset accepted")
 	}
-	for in, want := range map[string]string{"fast": "fast", " strict , fast,strict": "strict fast", "all": "fast small strict"} {
+	if _, err := EncodeOptionsFor("fast"); err == nil || !strings.Contains(err.Error(), "removed") {
+		t.Errorf("fast: %v", err)
+	}
+	for in, want := range map[string]string{"small": "small", " strict , small,strict": "strict small", "all": "small strict"} {
 		ps, err := ParsePresets(in)
 		var got []string
 		for _, p := range ps {
@@ -101,13 +105,10 @@ func TestPresets(t *testing.T) {
 			t.Errorf("ParsePresets(%q) = %v, %v", in, got, err)
 		}
 	}
-	for _, bad := range []string{"", ",", "fast,tiny"} {
+	for _, bad := range []string{"", ",", "small,tiny", "fast"} {
 		if _, err := ParsePresets(bad); err == nil {
 			t.Errorf("ParsePresets(%q) accepted", bad)
 		}
-	}
-	if d := DefaultEncodeOptions(); d.Preset != q.Preset || d.TargetVMAF != q.TargetVMAF || d.FilmGrain != q.FilmGrain {
-		t.Error("default is not the fast preset")
 	}
 }
 
@@ -239,7 +240,7 @@ func TestFixedCRFEncode(t *testing.T) {
 	}
 	a := strings.Join(full[0], " ")
 	for _, want := range []string{
-		"-c:v libsvtav1", "-preset 6", "-crf 30", "-pix_fmt yuv420p10le",
+		"-c:v libsvtav1", "-preset 4", "-crf 30", "-pix_fmt yuv420p10le",
 		"-g 240", // 23.976 fps × 10 s
 		"-svtav1-params tune=0:enable-variance-boost=1:film-grain=8",
 		"-map 0:v:1", // the main video, not the cover art

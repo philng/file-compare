@@ -31,6 +31,11 @@ var (
 	okStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("10"))
 	warnStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("11"))
 	keyStyle   = lipgloss.NewStyle().Bold(true)
+	// settingStyle marks the values of settings, infoStyle the facts
+	// listed before each file (sizes, groups), so neither reads as part
+	// of a file name.
+	settingStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("13"))
+	infoStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("6"))
 )
 
 func itoa(n int) string { return strconv.Itoa(n) }
@@ -153,6 +158,9 @@ func New(cfg Config) Model {
 	m.bar = progress.New(progress.WithDefaultBlend(), progress.WithWidth(50))
 	m.fileBar = progress.New(progress.WithDefaultBlend(), progress.WithWidth(50))
 	m.report = viewport.New()
+	// Wrap report lines (wide tables, long paths) rather than cut them off
+	// at the window's edge, where the estimated time column sat.
+	m.report.SoftWrap = true
 	m.table = table.New(table.WithFocused(true))
 	m.initEncode(saved.EncodePreset, saved.EncodeSearchOff, saved.EncodeTargetVMAF, saved.EncodeCRF)
 	m.gotoPicker(stepOriginal)
@@ -423,24 +431,33 @@ func (m *Model) resize() {
 // narrow drops the "Kept" size column so the table fits 80-column terminals.
 func (m *Model) narrow() bool { return m.width < 100 }
 
+// tiny drops Compression and Saved too, for windows under 75 columns.
+func (m *Model) tiny() bool { return m.width < 75 }
+
 func (m *Model) layoutColumns() {
 	w := max(60, m.width)
-	sizeW, pctW, compW, keepW := 11, 8, 13, 18
-	sizeCols := 3
-	if m.narrow() {
-		sizeCols = 2
-	}
-	nameW := w - sizeCols*sizeW - pctW - compW - keepW - 2*(sizeCols+4)
+	sizeW, pctW, compW, keepW := 10, 7, 11, 17
+	// The facts first, in fixed columns, and the file name last, where a
+	// long path has room.
 	cols := []table.Column{
-		{Title: "File", Width: max(12, nameW)},
+		{Title: "Keep", Width: keepW},
 		{Title: "Original", Width: sizeW},
 		{Title: "AV1", Width: sizeW},
-		{Title: "Compression", Width: compW},
+	}
+	if !m.tiny() {
+		cols = append(cols, table.Column{Title: "Compression", Width: compW})
 	}
 	if !m.narrow() {
 		cols = append(cols, table.Column{Title: "Kept", Width: sizeW})
 	}
-	cols = append(cols, table.Column{Title: "Saved", Width: pctW}, table.Column{Title: "Keep", Width: keepW})
+	if !m.tiny() {
+		cols = append(cols, table.Column{Title: "Saved", Width: pctW})
+	}
+	used := 0
+	for _, c := range cols {
+		used += c.Width + 2 // cell padding
+	}
+	cols = append(cols, table.Column{Title: "File", Width: max(12, w-used-2)})
 	// Rows must match the columns, so clear them before changing the layout.
 	m.table.SetRows(nil)
 	m.table.SetColumns(cols)
@@ -485,11 +502,17 @@ func (m *Model) fillTable() {
 		if c, ok := d.CompressionPercent(); ok {
 			comp = fmt.Sprintf("%.1f%%", c)
 		}
-		row := table.Row{d.Name(), sizeCell(d.Original), sizeCell(d.New), comp}
+		row := table.Row{keepLabel(d), sizeCell(d.Original), sizeCell(d.New)}
+		if !m.tiny() {
+			row = append(row, comp)
+		}
 		if !m.narrow() {
 			row = append(row, sizeCell(d.Winner))
 		}
-		rows = append(rows, append(row, pct, keepLabel(d)))
+		if !m.tiny() {
+			row = append(row, pct)
+		}
+		rows = append(rows, append(row, d.Name()))
 	}
 	cursor := m.table.Cursor()
 	m.table.SetRows(rows)
@@ -566,10 +589,26 @@ func errCount(n int) string {
 
 // View implements tea.Model.
 func (m Model) View() tea.View {
-	v := tea.NewView(m.render())
+	v := tea.NewView(fitWidth(m.render(), m.width))
 	v.AltScreen = true
 	v.WindowTitle = "filecompare"
 	return v
+}
+
+// fitWidth wraps every line wider than the terminal, at spaces where it
+// can, keeping colours. The terminal doesn't wrap the app's screen itself:
+// without this, the end of a long line (a path, the key help) is cut off.
+func fitWidth(s string, width int) string {
+	if width <= 0 {
+		return s
+	}
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		if lipgloss.Width(l) > width {
+			lines[i] = lipgloss.Wrap(l, width, "")
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (m Model) render() string {

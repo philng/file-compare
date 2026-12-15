@@ -25,8 +25,8 @@ func curveSearcher(o EncodeOptions, mean func(c int) float64, size func(c int) i
 // A file whose last VMAF points are expensive settles below the target;
 // one where they are cheap stays at the target.
 func TestDiminishingReturns(t *testing.T) {
-	o := DefaultEncodeOptions() // target 93, down to 91, 10% per point
-	o.CloseEnoughVMAF = 0
+	o := DefaultEncodeOptions()             // target 93, 10% per point
+	o.CloseEnoughVMAF, o.MaxVMAFDrop = 0, 2 // off by default: down to 91
 	// Grainy: 0.45 points per CRF, size falling 7% per CRF: about 15%
 	// saved per point lost, so it walks down to the floor.
 	grainyMean := func(c int) float64 { return 93 - 0.45*float64(c-24) }
@@ -63,7 +63,7 @@ func TestDiminishingReturns(t *testing.T) {
 func TestCloseEnoughStopsEarly(t *testing.T) {
 	o := DefaultEncodeOptions()
 	o.MaxVMAFDrop = 0
-	mean := func(c int) float64 { return 93.3 - 0.35*float64(c-22) } // 93.3 at the first try
+	mean := func(c int) float64 { return 93.2 - 0.35*float64(c-22) } // 93.2 at the first try
 	s, tries := curveSearcher(o, mean, func(c int) int64 { return int64(1000 * (70 - c)) }, func(int) float64 { return 1 })
 	crf, _, _, err := s.quality(context.Background(), o.MinCRF, o.MaxCRF, 22)
 	if err != nil || crf != 22 || len(*tries) != 1 {
@@ -86,7 +86,7 @@ func TestEncodeRatioRaisesSpeed(t *testing.T) {
 	size := func(c int) int64 { return int64(1000 * (70 - c)) }
 	s, _ := curveSearcher(o, mean, size, ratio)
 	crf, _, note, err := s.quality(context.Background(), o.MinCRF, o.MaxCRF, 22)
-	if err != nil || crf < 0 || s.o.Preset != 8 || !strings.Contains(note, "speed 8: speed 4 would take about 4.5× the running time (limit 4×)") {
+	if err != nil || crf < 0 || s.o.Preset != 8 || !strings.Contains(note, "speed 8: speed 4 would take about 9.0× the running time (limit 4×)") {
 		t.Errorf("CRF %d, speed %d, note %q, %v", crf, s.o.Preset, note, err)
 	}
 	// Under the limit at speed 6.
@@ -100,6 +100,54 @@ func TestEncodeRatioRaisesSpeed(t *testing.T) {
 	s, _ = curveSearcher(o, mean, size, ratio)
 	if _, _, note, err := s.quality(context.Background(), o.MinCRF, o.MaxCRF, 22); err != nil || s.o.Preset != 4 || strings.Contains(note, "speed") {
 		t.Errorf("off: speed %d, note %q, %v", s.o.Preset, note, err)
+	}
+}
+
+// The encode-time cap grows with the original's size: 2× per GiB, at
+// least 1×, at most MaxEncodeRatio.
+func TestEncodeRatioScalesWithSize(t *testing.T) {
+	const gib = 1 << 30
+	fast, _ := EncodeOptionsFor(PresetSmall)
+	strict, _ := EncodeOptionsFor(PresetStrict)
+	flat := fast
+	flat.EncodeRatioPerGB = 0
+	for _, tc := range []struct {
+		o    EncodeOptions
+		size int64
+		want float64
+	}{
+		{fast, 200 << 20, 1}, {fast, gib / 2, 1}, {fast, gib, 2}, {fast, 3 * gib / 2, 3}, {fast, 2 * gib, 4}, {fast, 20 * gib, 4},
+		{fast, 0, 4}, // size unknown
+		{strict, 2 * gib, 4}, {strict, 3 * gib, 6}, {strict, 10 * gib, 6},
+		{flat, 200 << 20, 4},
+	} {
+		if got := tc.o.EncodeRatioLimit(tc.size); got != tc.want {
+			t.Errorf("max %g, %g per GiB, %d bytes: %g×, want %g×", tc.o.MaxEncodeRatio, tc.o.EncodeRatioPerGB, tc.size, got, tc.want)
+		}
+	}
+
+	// At speed 4 the encode takes 3× the running time, 1.5× at 6, 0.75×
+	// at 8: a 2 GiB file (4×) stays at speed 4, a 1 GiB file (2×) goes to
+	// 6, a 300 MB file (1×) to 8.
+	o, _ := EncodeOptionsFor(PresetSmall)
+	ratio := func(speed int) float64 { return 3 / pow(2, (speed-4)/2) }
+	mean := func(c int) float64 { return 100 - 0.3*float64(c) }
+	size := func(c int) int64 { return int64(1000 * (70 - c)) }
+	for _, tc := range []struct {
+		bytes int64
+		speed int
+		note  string
+	}{
+		{2 * gib, 4, ""},
+		{gib, 6, "speed 6: speed 4 would take about 3.0× the running time (limit 2×)"},
+		{300 << 20, 8, "speed 8: speed 4 would take about 3.0× the running time (limit 1×)"},
+	} {
+		s, _ := curveSearcher(o, mean, size, ratio)
+		s.fileBytes = tc.bytes
+		_, _, note, err := s.quality(context.Background(), o.MinCRF, o.MaxCRF, 22)
+		if err != nil || s.o.Preset != tc.speed || !strings.HasPrefix(note, tc.note) || (tc.note == "" && strings.Contains(note, "speed")) {
+			t.Errorf("%d bytes: speed %d, note %q, %v", tc.bytes, s.o.Preset, note, err)
+		}
 	}
 }
 
@@ -178,5 +226,52 @@ func TestReportShowsSettledAndSpeed(t *testing.T) {
 	j.Note = "Dolby Vision layer dropped"
 	if c := cellsOf(j); c.note != "Dolby Vision layer dropped; "+j.Settled {
 		t.Errorf("note %q", c.note)
+	}
+}
+
+// The pick is scored again on every frame; if it falls short there, the
+// CRF steps down until it holds: the target, unless it had settled below.
+func TestFullRescoreStepsDown(t *testing.T) {
+	o := DefaultEncodeOptions()
+	o.MaxVMAFDrop = 0
+	mean := func(c int) float64 { return 100 - 0.25*float64(c) } // 93 at CRF 28
+	s, _ := curveSearcher(o, mean, func(c int) int64 { return int64(1000 * (70 - c)) }, func(int) float64 { return 1 })
+	inner := s.measure
+	s.measure = func(o EncodeOptions, c int) sampleResult {
+		r := inner(o, c)
+		r.subsampled = true
+		return r
+	}
+	// Every frame scores 0.6 lower than every 3rd: CRF 28 falls to 92.4,
+	// and 25 (93.15) is the highest that holds.
+	s.measureFull = func(_ EncodeOptions, c int) sampleResult {
+		return sampleResult{vmaf: mean(c) - 0.6, low: mean(c) - 2.6}
+	}
+	crf, r, _, err := s.quality(context.Background(), o.MinCRF, o.MaxCRF, 22)
+	if err != nil || crf != 25 || r.vmaf < o.TargetVMAF || r.subsampled {
+		t.Errorf("CRF %d, VMAF %.2f, subsampled %v, %v", crf, r.vmaf, r.subsampled, err)
+	}
+}
+
+// A batch group's CRF and speed are reused only within the file's own
+// time budget: a smaller file in the group gets a tighter one.
+func TestGroupChoiceRespectsTimeBudget(t *testing.T) {
+	o, _ := EncodeOptionsFor(PresetSmall)
+	g := groupChoice{CRF: 30, Speed: 4, VMAF: 93.4}
+	r := sampleResult{vmaf: 93.5, low: 90, sizes: sampleSizes{Src: 1000, Enc: 400, Seconds: 20}, encodeTime: 50 * time.Second} // 2.5×
+	for _, tc := range []struct {
+		bytes int64
+		want  bool
+	}{{3 << 30, true}, {1 << 30, false}} {
+		s := &searcher{o: o, fileBytes: tc.bytes}
+		if got := s.fitsGroup(r, g); got != tc.want {
+			t.Errorf("%d bytes: fits %v, want %v", tc.bytes, got, tc.want)
+		}
+	}
+	// Too far above where the group settled, or below the target.
+	s := &searcher{o: o, fileBytes: 3 << 30}
+	if s.fitsGroup(sampleResult{vmaf: 95, low: 92, sizes: r.sizes, encodeTime: r.encodeTime}, g) ||
+		s.fitsGroup(sampleResult{vmaf: 92.5, low: 90, sizes: r.sizes, encodeTime: r.encodeTime}, g) {
+		t.Error("out-of-range score accepted")
 	}
 }

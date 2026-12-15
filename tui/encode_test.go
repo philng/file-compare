@@ -41,7 +41,7 @@ func TestEncodeScreenEncodesMissingFiles(t *testing.T) {
 		t.Fatalf("step %d, err %v", m.step, m.enc.planErr)
 	}
 	s := screen(m)
-	for _, want := range []string{"To encode: ", "c.mkv", "d.mkv", "skip: Already done", "Preset: ", "fast", "VMAF 93"} {
+	for _, want := range []string{"To encode: ", "c.mkv", "d.mkv", "skip", "Already done", "Preset: ", "small", "VMAF 93"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("setup missing %q:\n%s", want, s)
 		}
@@ -76,12 +76,8 @@ func TestEncodeScreenEncodesMissingFiles(t *testing.T) {
 func TestEncodeSettingsKeys(t *testing.T) {
 	f := setup(t)
 	m, _ := press(t, f.encodeModel(t), "enter", "enter", "enter", "e")
-	if m.enc.opts.TargetVMAF != 93 || m.enc.opts.Preset != 6 {
-		t.Fatalf("defaults %+v", m.enc.opts)
-	}
-	m, _ = press(t, m, "p")
 	if m.enc.preset != engine.PresetSmall || m.enc.opts.Preset != 4 || m.enc.opts.TargetVMAF != 93 || m.enc.opts.FilmGrain != 8 {
-		t.Errorf("small %+v", m.enc.opts)
+		t.Fatalf("defaults %+v", m.enc.opts)
 	}
 	m, _ = press(t, m, "+")
 	if m.enc.opts.TargetVMAF != 93.5 {
@@ -96,13 +92,14 @@ func TestEncodeSettingsKeys(t *testing.T) {
 		t.Errorf("crf %d", m.enc.opts.CRF)
 	}
 	m, _ = press(t, m, "p") // switching preset keeps the search off
-	if m.enc.preset != engine.PresetStrict || m.enc.opts.TargetVMAF != 0 || m.enc.opts.Preset != 4 || m.enc.opts.MaxVMAFDrop != 1 {
+	if m.enc.preset != engine.PresetStrict || m.enc.opts.TargetVMAF != 0 || m.enc.opts.Preset != 4 || m.enc.opts.MaxVMAFDrop != 0 {
 		t.Errorf("strict %+v", m.enc.opts)
 	}
-	m, _ = press(t, m, "p") // and round to fast
-	if m.enc.preset != engine.PresetFast || m.enc.opts.TargetVMAF != 0 {
+	m, _ = press(t, m, "p") // and round to small
+	if m.enc.preset != engine.PresetSmall || m.enc.opts.TargetVMAF != 0 {
 		t.Errorf("after preset switch %+v", m.enc.opts)
 	}
+	m, _ = press(t, m, "p", "p") // strict, then small again
 	m, _ = press(t, m, "b")
 	if m.enc.opts.Batch {
 		t.Error("batch not toggled")
@@ -110,11 +107,11 @@ func TestEncodeSettingsKeys(t *testing.T) {
 
 	// Choices are remembered.
 	saved, _ := f.store.Load()
-	if saved.EncodePreset != "fast" || !saved.EncodeSearchOff {
+	if saved.EncodePreset != "small" || !saved.EncodeSearchOff {
 		t.Errorf("saved %+v", saved)
 	}
 	m2 := f.encodeModel(t)
-	if m2.enc.opts.TargetVMAF != 0 || m2.enc.preset != engine.PresetFast {
+	if m2.enc.opts.TargetVMAF != 0 || m2.enc.preset != engine.PresetSmall {
 		t.Errorf("restored %+v", m2.enc.opts)
 	}
 
