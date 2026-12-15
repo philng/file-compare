@@ -199,3 +199,42 @@ func TestEstimateTableAligned(t *testing.T) {
 		t.Error("no colour")
 	}
 }
+
+// Each search row says whether its CRF passed, and what fell short when
+// it didn't; the failing score is marked for colouring.
+func TestSearchRowResult(t *testing.T) {
+	j := &EncodeJob{Source: &FileEntry{Rel: "a.mkv", Size: 1000}}
+	if h := SearchTableHeader(); !strings.HasSuffix(h, "time/run result") {
+		t.Errorf("header %q", h)
+	}
+	for _, tc := range []struct {
+		mean, low bool
+		want      string
+		failCells int
+	}{{true, true, "✓ pass", 0}, {false, true, "✗ VMAF low", 1}, {true, false, "✗ 5% low", 1}, {false, false, "✗ both low", 2}} {
+		e := EncodeEvent{Kind: EncodeSearchStep, Job: j, CRF: 30, SVTSpeed: 6, VMAF: 93, LowVMAF: 88, MeanPass: tc.mean, LowPass: tc.low}
+		if row := SearchRow(e); !strings.HasSuffix(row, tc.want) {
+			t.Errorf("%v %v: %q", tc.mean, tc.low, row)
+		}
+		fails, passes := 0, 0
+		StyledSearchRow(e, func(col Column, cell string, _, _ bool) string {
+			switch col {
+			case ColFail:
+				fails++
+			case ColPass:
+				passes++
+			}
+			return cell
+		})
+		// The failing scores, and the result itself.
+		if wantFails := tc.failCells + map[bool]int{true: 0, false: 1}[tc.mean && tc.low]; fails != wantFails || passes != map[bool]int{true: 1, false: 0}[tc.mean && tc.low] {
+			t.Errorf("%v %v: %d fail cells, %d pass", tc.mean, tc.low, fails, passes)
+		}
+	}
+	// The result lines up under its header, with a note after it.
+	e := EncodeEvent{Kind: EncodeSearchDone, Job: j, CRF: 30, SVTSpeed: 6, MeanPass: true, LowPass: true, Stage: "highest CRF reaching VMAF 93"}
+	h, row := SearchTableHeader(), SearchRow(e)
+	if col := strings.Index(h, "result"); !strings.HasPrefix(string([]rune(row)[col:]), "✓ pass       highest CRF") {
+		t.Errorf("\n%s\n%s", h, row)
+	}
+}

@@ -22,6 +22,8 @@ const (
 	ColFile                 // the file (estimate table)
 	ColNote                 // why: the pick's reason, a skip, a time-budget note
 	ColHeader               // a header row
+	ColPass                 // a search row's result when the CRF passes
+	ColFail                 // its result when it fails, and the score that fell short
 )
 
 // Styler colours a cell of a table, already padded to its width. pick is
@@ -61,6 +63,12 @@ type stats struct {
 }
 
 func (s stats) cells(st Styler, pick, skip bool) string {
+	return s.cellsFailing(st, pick, skip, false, false)
+}
+
+// cellsFailing is cells, with the VMAF or worst 5% cell marked as falling
+// short of the target.
+func (s stats) cellsFailing(st Styler, pick, skip, meanFails, lowFails bool) string {
 	size, pct := "–", "–"
 	if s.bytes > 0 {
 		size = HumanSize(s.bytes)
@@ -77,6 +85,12 @@ func (s stats) cells(st Styler, pick, skip bool) string {
 	}
 	vals := []string{fmt.Sprint(s.crf), fmt.Sprint(s.speed), fmt.Sprintf("%.2f", s.vmaf), fmt.Sprintf("%.2f", s.low), size, pct, tm, ratio}
 	cols := []Column{ColCRF, ColSpeed, ColVMAF, ColLow, ColSize, ColPct, ColTime, ColRatio}
+	if meanFails {
+		cols[2] = ColFail
+	}
+	if lowFails {
+		cols[3] = ColFail
+	}
 	out := make([]string, len(vals))
 	for i, v := range vals {
 		out[i] = st.apply(cols[i], fmt.Sprintf("%*s", statWidths[i], v), pick, skip)
@@ -89,7 +103,27 @@ func (s stats) cells(st Styler, pick, skip bool) string {
 func SearchTableHeader() string { return StyledSearchHeader(nil) }
 
 // StyledSearchHeader is SearchTableHeader, coloured by st.
-func StyledSearchHeader(st Styler) string { return statsHeader(st) }
+func StyledSearchHeader(st Styler) string {
+	return statsHeader(st) + " " + st.apply(ColHeader, "result", false, false)
+}
+
+// resultWidth is the width of the search table's result column.
+const resultWidth = 11
+
+// searchResult is a search row's result: "✓ pass" when the CRF reaches
+// the target, else "✗ " and what fell short.
+func searchResult(e EncodeEvent) (string, bool) {
+	switch {
+	case e.MeanPass && e.LowPass:
+		return "✓ pass", true
+	case !e.MeanPass && !e.LowPass:
+		return "✗ both low", false
+	case !e.MeanPass:
+		return "✗ VMAF low", false
+	default:
+		return "✗ 5% low", false
+	}
+}
 
 // SearchRow is one row of the search table for an EncodeSearchStep or
 // EncodeSearchDone: size and time are predicted for the whole file, size
@@ -110,13 +144,20 @@ func StyledSearchRow(e EncodeEvent, st Styler) string {
 	if e.Job != nil && e.Job.Source != nil {
 		original = e.Job.Source.Size
 	}
+	result, pass := searchResult(e)
+	resCol := ColPass
+	if !pass {
+		resCol = ColFail
+	}
 	row := mark + " " + stats{crf: e.CRF, speed: e.SVTSpeed, vmaf: e.VMAF, low: e.LowVMAF, bytes: e.Bytes, original: original,
-		time: e.Time, ratio: e.Ratio}.cells(st, pick, false)
+		time: e.Time, ratio: e.Ratio}.cellsFailing(st, pick, false, !e.MeanPass, !e.LowPass) +
+		" " + st.apply(resCol, result, pick, false)
+	pad := strings.Repeat(" ", resultWidth-len([]rune(result))+2)
 	switch {
 	case pick:
-		row += "  " + st.apply(ColNote, e.Stage, true, false)
+		row += pad + st.apply(ColNote, e.Stage, true, false)
 	case e.AllFrames:
-		row += "  " + st.apply(ColNote, "all frames", false, false)
+		row += pad + st.apply(ColNote, "all frames", false, false)
 	}
 	return row
 }

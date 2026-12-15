@@ -482,8 +482,12 @@ type EncodeEvent struct {
 	// For EncodeSearchStep and EncodeSearchDone: the SVT-AV1 speed, the
 	// whole AV1 file predicted from the samples, and its encode time, also
 	// as a multiple of the running time. AllFrames says the scores are
-	// from every frame (the pick's re-score), not every 3rd.
+	// from every frame (the pick's re-score), not every 3rd. MeanPass and
+	// LowPass say whether the mean VMAF and the worst 5% of frames reach
+	// the target (both: the CRF passes).
 	SVTSpeed  int
+	MeanPass  bool
+	LowPass   bool
 	Bytes     int64
 	Time      time.Duration
 	Ratio     float64
@@ -1380,7 +1384,8 @@ func (s *searcher) quality(ctx context.Context, lo, hi, start int) (crf int, r s
 // stepEvent reports a CRF tried, with its predicted size and time.
 func (s *searcher) stepEvent(kind EncodeEventKind, crf int, r sampleResult) EncodeEvent {
 	e := EncodeEvent{Kind: kind, CRF: crf, VMAF: r.vmaf, LowVMAF: r.low, Percent: r.percent, Done: s.done,
-		SVTSpeed: s.o.Preset, Ratio: encodeRatio(r), AllFrames: !r.subsampled}
+		SVTSpeed: s.o.Preset, Ratio: encodeRatio(r), AllFrames: !r.subsampled,
+		MeanPass: r.vmaf >= s.o.TargetVMAF, LowPass: r.low >= s.o.TargetVMAF-s.o.LowVMAFMargin}
 	if s.info != nil {
 		e.Bytes = r.sizes.predictBytes(s.fileBytes, s.info.Duration)
 		e.Time = time.Duration(e.Ratio * s.info.Duration * float64(time.Second))
@@ -1613,6 +1618,7 @@ func (s *searcher) try(ctx context.Context, crf int) (sampleResult, error) {
 		if s.measured != nil {
 			s.measured(s.o.Preset, r)
 		}
+		s.emit(s.stepEvent(EncodeSearchStep, crf, r))
 		return r, nil
 	}
 	var frames []float64

@@ -77,14 +77,15 @@ filecompare ~/Videos/original ~/Videos/av1 ~/Videos/keep             # then comp
 **The search is shown as a table.** For each file, one row per CRF tried:
 
 ```
-  CRF speed   VMAF worst 5%        size size %     time time/run
-   22     4  95.29    92.10     1.24 GB    74%    2h03m     1.0×
-   30     4  93.40    90.02   812.40 MB    48%    2h01m     1.0×
-   30     4  93.31    89.95   812.40 MB    48%    2h01m     1.0×  all frames
-→  30     4  93.31    89.95   812.40 MB    48%    2h01m     1.0×  highest CRF reaching VMAF 93, worst 5% ≥ 88
+   CRF speed   VMAF worst 5%        size size %     time time/run result
+    22     6  95.29    92.10     1.24 GB    74%    1h02m     0.5× ✓ pass
+    34     6  91.80    86.40   640.10 MB    38%       58m     0.5× ✗ both low
+    30     6  93.40    90.02   812.40 MB    48%    1h01m     0.5× ✓ pass
+    30     6  93.31    89.95   812.40 MB    48%    1h01m     0.5× ✓ pass       all frames
+→   30     6  93.31    89.95   812.40 MB    48%    1h01m     0.5× ✓ pass       highest CRF reaching VMAF 93, worst 5% ≥ 88
 ```
 
-VMAF is the mean and the worst 5% of frames; size is predicted for the whole file, and size % is of the original's size; time is the predicted encode time for the whole file, and time/run is that time divided by the running time. The "all frames" row is the pick scored again on every frame, and the → row is the pick, with why it was chosen (or why the file is skipped, and any time-budget flag).
+VMAF is the mean and the worst 5% of frames; size is predicted for the whole file, and size % is of the original's size; time is the predicted encode time for the whole file, and time/run is that time divided by the running time. The result says whether that CRF passed: "✓ pass" when the mean reaches the target and the worst 5% reaches the target minus 5, else "✗" and what fell short ("VMAF low", "5% low" or "both low"); on a terminal it's green or red, and so is the score that fell short. The "all frames" row is the pick scored again on every frame, and the → row is the pick, with why it was chosen (or why the file is skipped, and any time-budget flag).
 
 **Files that would lose the comparison aren't encoded.** The samples predict the whole AV1 file (the video shrunk at the samples' ratio, audio and subtitles copied as they are). If that file would lose the comparison, meaning the original is within the threshold of it (15%, the same `--threshold` as comparing), the file is skipped as "not worth encoding" instead of spending hours on an encode that the comparison would throw away. Close calls, within 5 points of the threshold, are re-checked first: 3 more samples from other parts of the file are encoded and the prediction is redone, so one unlucky stretch of video can't cause a wrong skip. Clear losses are skipped straight away. `--always-encode` turns this off. With a fixed CRF there are no samples to predict from, so every file is encoded.
 

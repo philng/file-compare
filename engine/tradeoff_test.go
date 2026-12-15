@@ -262,3 +262,30 @@ func TestFullRescoreStepsDown(t *testing.T) {
 		t.Errorf("CRF %d, VMAF %.2f, subsampled %v, %v", crf, r.vmaf, r.subsampled, err)
 	}
 }
+
+// The search's rows carry whether each CRF passed: the mean against the
+// target, the worst 5% against the target minus the margin.
+func TestSearchStepsSayPassOrFail(t *testing.T) {
+	o := DefaultEncodeOptions()                                   // 93, worst 5% ≥ 88
+	mean := func(c int) float64 { return 100.1 - 0.3*float64(c) } // 93 at CRF 23.7: 24 fails
+	s, _ := curveSearcher(o, mean, func(c int) int64 { return int64(1000 * (70 - c)) }, func(int) float64 { return 1 })
+	var steps []EncodeEvent
+	s.emit = func(e EncodeEvent) {
+		if e.Kind == EncodeSearchStep {
+			steps = append(steps, e)
+		}
+	}
+	if _, _, _, err := s.quality(context.Background(), o.MinCRF, o.MaxCRF, 22); err != nil {
+		t.Fatal(err)
+	}
+	sawFail := false
+	for _, e := range steps {
+		if e.MeanPass != (e.VMAF >= 93) || e.LowPass != (e.LowVMAF >= 88) {
+			t.Errorf("CRF %d: VMAF %.2f/%.2f, pass %v/%v", e.CRF, e.VMAF, e.LowVMAF, e.MeanPass, e.LowPass)
+		}
+		sawFail = sawFail || !e.MeanPass
+	}
+	if len(steps) < 2 || !sawFail {
+		t.Errorf("steps %+v", steps)
+	}
+}

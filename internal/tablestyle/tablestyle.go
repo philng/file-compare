@@ -24,14 +24,22 @@ var (
 	dim    = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
 	warn   = lipgloss.NewStyle().Foreground(lipgloss.Color("11"))
 	good   = lipgloss.NewStyle().Foreground(lipgloss.Color("10"))
+	pass   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("10"))
+	fail   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("9"))
 )
 
 // Styler colours each column: CRF bold (green on the pick), speed
 // magenta, VMAF cyan, size green, time yellow, file names bold, notes dim,
-// with time-budget notes and skips in yellow.
+// with time-budget notes and skips in yellow; a search row's result is
+// green when the CRF passes and red when it fails, as is the score that
+// fell short.
 func Styler() engine.Styler {
 	return func(col engine.Column, cell string, pick, skip bool) string {
 		switch col {
+		case engine.ColPass:
+			return pass.Render(cell)
+		case engine.ColFail:
+			return fail.Render(cell)
 		case engine.ColHeader:
 			return header.Render(cell)
 		case engine.ColMark:
