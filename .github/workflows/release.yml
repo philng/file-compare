@@ -87,6 +87,15 @@ jobs:
       - uses: jdx/mise-action@v4
         with:
           cache: true
+      # The build cache that main's snapshot build saves (see tests.yml), so
+      # GoReleaser only recompiles what changed instead of all six targets.
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            .cache/go-build
+            .cache/go/mod
+          key: goreleaser-${{ hashFiles('go.sum', 'mise.toml') }}
+          restore-keys: goreleaser-
       - name: Build and publish
         run: mise exec -- goreleaser release --clean
         env:

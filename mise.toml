@@ -46,6 +46,12 @@ run = [
   "golangci-lint run ./...",
 ]
 
+[tasks.lint-workflows]
+description = "Check the GitHub Actions workflows with actionlint"
+# shellcheck and pyflakes are turned off so the result is the same with or
+# without them on PATH.
+run = "go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -shellcheck= -pyflakes="
+
 [tasks.check]
 description = "Lint and test (what CI runs)"
 depends = ["lint", "test"]

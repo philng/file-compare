@@ -45,6 +45,9 @@ jobs:
       - name: Show ffmpeg
         if: runner.os != 'macOS'
         run: mise exec -- ffmpeg -hide_banner -version
+      - name: Lint the workflows
+        if: runner.os == 'Linux'
+        run: mise run lint-workflows
       - name: Lint and test
         run: mise run check
         env:
