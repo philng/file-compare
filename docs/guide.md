@@ -24,8 +24,7 @@ Run `filecompare` with no arguments.
    | --- | --- |
    | `d` | dry run: write the report, move nothing |
    | `r` | run: move the kept files to Output (asks first) |
-   | `+` / `-` | change the 15% threshold |
-   | `c` | also move originals that have no AV1 file |
+   | `s` | settings (below) |
    | `e` | encode the originals that have no AV1 file yet (see below) |
    | `w` | show items that were skipped while scanning |
    | `esc` / `q` | change folders / quit |
@@ -34,7 +33,27 @@ Run `filecompare` with no arguments.
 
 4. **Read the results.** You see a summary, where the report was saved, and anything that needs a look. `enter` returns to the preview.
 
-5. **Encode from the app.** On the preview, `e` opens the encode screen. It lists what will be encoded and skipped. `p` switches between the small and strict presets, `s` turns the quality search on or off, `+`/`-` adjusts the VMAF target (or the CRF when the search is off), `b` toggles batching, `t` estimates the whole folder's size and encoding time, and `v` adds clips to watch to that estimate (both below). `enter` starts. While it runs you see the search as a table, one row per CRF tried, and what it is doing right now (encoding or scoring a sample) with its own bar, then a bar for the encode; the overall bar covers both and shows the time left. `esc` stops safely. It skips files predicted to lose the comparison at the threshold you set on the setup screen. When it's done, the encode report is written into New and `enter` takes you to the comparison. Your choices are remembered.
+5. **Encode from the app.** On the preview, `e` opens the encode screen. It lists what will be encoded and skipped, and the settings in use. `s` opens the settings, `t` estimates the whole folder's size and encoding time, and `v` adds clips to watch to that estimate (both below). `enter` starts. While it runs you see the search as a table, one row per CRF tried, and what it is doing right now (encoding or scoring a sample) with its own bar, then a bar for the encode; the overall bar covers both and shows the time left. `esc` stops safely. It skips files predicted to lose the comparison at the threshold in the settings. When it's done, the encode report is written into New and `enter` takes you to the comparison.
+
+6. **Settings.** `s` on the preview or the encode screen opens one page with every setting, so the other screens keep only actions. `↑`/`↓` picks a setting and `←`/`→` (or `+`/`-`, or `enter` for on/off) changes it, with a line under the list saying what it does. `d` resets the encode settings to the preset's, and `esc` goes back.
+
+   | Setting | Default | Notes |
+   | --- | --- | --- |
+   | Threshold | 15% | keep the original if it's within this much of the AV1 size |
+   | Originals with no AV1 | left in place | or moved too, so Output is a complete library |
+   | Preset | small | small or strict; changing it resets the encode settings below to its own |
+   | Quality search | on | off encodes every file at the fixed CRF |
+   | VMAF target | 93 (94 on strict) | |
+   | Worst 5% floor | target − 5 | |
+   | CRF cap | 45 | the highest CRF the search may pick |
+   | Fixed CRF | 30 | with the search off |
+   | Time budget per GB, cap | 2× per GB, 4× (6× on strict) | see the encode-time budget below; 0 turns either off |
+   | Speed | slowest of 4, 6, 8 that fits | or one speed, 0–13, for every file |
+   | Film grain | 8 | 0–50, or keep the real grain; a folder's `.filecompare-batch` `grain=` still wins |
+   | Batch similar files | on | |
+   | Quality check | every 5th frame | 1 to 30, or off |
+
+   Every change is saved at once. The command line starts from the same saved settings, and its flags override them (`--defaults` ignores them), so what you set in the app is what a script gets too. When a saved setting changes something, the command line says so.
 
 ## The command line
 
@@ -51,9 +70,10 @@ filecompare [options] ORIGINAL NEW OUTPUT
 | `--all-files` | look at every file, not just videos |
 | `--estimate`, `--clips` | in the dry run, estimate the whole folder from one file per batch group; also save clips to watch |
 | `--report-dir DIR` | write the report somewhere other than Output |
+| `--defaults` | ignore the threshold and include-missing saved in the app |
 | `-q`, `--quiet` | only print the summary |
 
-Options can go before or after the folders. The exit code is `0` when everything is fine, `1` if any file had an error, and `2` for bad arguments.
+The threshold and include-missing saved in the app's settings are used unless a flag gives them. Options can go before or after the folders. The exit code is `0` when everything is fine, `1` if any file had an error, and `2` for bad arguments.
 
 ## Encoding to AV1
 
@@ -124,7 +144,7 @@ It sorts the files into batch groups and runs the quality search on a typical fi
 
 `--clips` (`v` in the app) also saves the darkest and the busiest 10 seconds of each tested file into `New/filecompare-clips/`, as the original and as the AV1 encode (a file under 15 seconds is saved whole), e.g. `film-dark-original.mkv` and `film-dark-av1.mkv`. When one scene is both the darkest and the busiest, it's the hardest case anyway, so it's saved once as `film-dark+busy-…`. Those are the scenes where VMAF is least reliable: banding in dark gradients, and grain and fine texture in busy scenes. A minute on your TV tells you more than the score. Comparing and encoding ignore that folder.
 
-Any option overrides the preset, e.g. `--preset small --speed 5`. Audio, subtitles, chapters and HDR colour information are kept, and keyframes are placed every 10 seconds.
+Any option overrides the preset, e.g. `--preset small --speed 5`. The settings saved in the app are the starting point: the preset chosen there and every change from it. `--preset` with another preset starts from that preset's own values instead. Audio, subtitles, chapters and HDR colour information are kept, and keyframes are placed every 10 seconds.
 
 | Option | Meaning |
 | --- | --- |
@@ -145,6 +165,7 @@ Any option overrides the preset, e.g. `--preset small --speed 5`. Audio, subtitl
 | `--always-encode` | encode every file, even small, lean or predicted to lose |
 | `--estimate`, `--clips` | in the dry run, estimate the whole folder from one file per batch group; also save clips to watch |
 | `--report-dir DIR` | where to write the encode report (default: New) |
+| `--defaults` | ignore the settings saved in the app (by default they're the starting point and flags override them) |
 | `--ffmpeg`, `--ffprobe` | which programs to run (see [Getting ffmpeg](#getting-ffmpeg)) |
 | `-n`, `--dry-run`, `-q`, `--ext`, `--all-files` | as for comparing |
 

@@ -114,7 +114,7 @@ func CheckText(j *EncodeJob) string {
 	if j.CheckedEvery <= 0 {
 		return ""
 	}
-	t := fmt.Sprintf("checked on %s: VMAF %.2f, worst 5%% %.2f", checkStage(j.CheckedEvery), j.CheckVMAF, j.CheckLowVMAF)
+	t := fmt.Sprintf("checked on %s: VMAF %.2f, worst 5%% %.2f", CheckStage(j.CheckedEvery), j.CheckVMAF, j.CheckLowVMAF)
 	if j.CheckShort {
 		t += ", SHORT OF THE TARGET"
 	}

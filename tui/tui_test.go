@@ -239,20 +239,28 @@ func TestDryRunCopiesNothing(t *testing.T) {
 	}
 }
 
-func TestThresholdAndIncludeMissingKeys(t *testing.T) {
+func TestThresholdAndIncludeMissingSettings(t *testing.T) {
 	f := setup(t)
 	m, _ := press(t, f.model(), "enter", "enter", "enter")
 	if engine.Summarize(m.Plan()).KeptOriginal != 1 {
 		t.Fatal("expected b.mkv to keep the original at 15%")
 	}
+	if s := screen(m); !strings.Contains(s, "s settings") || strings.Contains(s, "threshold ·") {
+		t.Errorf("preview help:\n%s", s)
+	}
 	// b: 1000 vs 950 is 5.3% larger; at 5% the AV1 file wins.
+	m = gotoSetting(t, m, "Threshold")
 	for i := 0; i < 10; i++ {
 		m, _ = press(t, m, "-")
 	}
-	if m.opts.ThresholdPercent != 5 || engine.Summarize(m.Plan()).KeptOriginal != 0 {
-		t.Errorf("threshold %g, summary %+v", m.opts.ThresholdPercent, engine.Summarize(m.Plan()))
+	m, _ = press(t, m, "esc")
+	if m.step != stepPreview || m.opts.ThresholdPercent != 5 || engine.Summarize(m.Plan()).KeptOriginal != 0 {
+		t.Errorf("step %d threshold %g, summary %+v", m.step, m.opts.ThresholdPercent, engine.Summarize(m.Plan()))
 	}
-	m, _ = press(t, m, "+", "c")
+	m = gotoSetting(t, m, "Threshold")
+	m, _ = press(t, m, "+")
+	m = gotoSetting(t, m, "Originals with no AV1")
+	m, _ = press(t, m, "enter", "esc")
 	if m.opts.ThresholdPercent != 6 || !m.opts.IncludeMissing || m.Plan().Decisions[2].Winner == nil {
 		t.Error("copy missing not applied")
 	}

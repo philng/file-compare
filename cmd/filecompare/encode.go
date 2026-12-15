@@ -82,6 +82,7 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(dryRun, "n", false, "shorthand for -dry-run")
 	estimate := fs.Bool("estimate", false, "dry run that tests one typical file of each batch group and estimates the whole folder's AV1 size and encoding time (the searches are cached for the encode)")
 	clips := fs.Bool("clips", false, "with -estimate: save the darkest and the busiest 10 seconds of each tested file, original and AV1, into NEW/"+engine.ClipsFolder+" to watch on a TV")
+	defaults := fs.Bool("defaults", false, "ignore the settings saved in the app (by default they are the starting point, and flags override them)")
 	quiet := fs.Bool("quiet", false, "only print the summary")
 	fs.BoolVar(quiet, "q", false, "shorthand for -quiet")
 
@@ -104,13 +105,26 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	if *estimate {
 		*dryRun = true
 	}
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 	opts, err := engine.EncodeOptionsFor(engine.EncodePreset(*preset))
 	if err != nil {
 		fmt.Fprintln(stderr, "error:", err)
 		return 2
 	}
-	set := map[string]bool{}
-	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	// The app's saved settings are the starting point. Changes saved for
+	// another preset don't carry over to one picked with -preset.
+	saved, savedNote := loadSaved(*defaults, stderr)
+	if p := saved.EncodePresetOrDefault(); !set["preset"] || engine.EncodePreset(*preset) == p {
+		opts = saved.EncodeOptions(p)
+		if saved.EncodeChanged() {
+			savedNote = true
+		}
+	}
+	if saved.ThresholdPercent > 0 && saved.ThresholdPercent != opts.ThresholdPercent {
+		opts.ThresholdPercent = saved.ThresholdPercent
+		savedNote = true
+	}
 	if set["crf"] && set["target-vmaf"] && *targetVMAF > 0 {
 		fmt.Fprintln(stderr, "error: -crf sets a fixed quality, so it can't be combined with -target-vmaf")
 		return 2
@@ -197,6 +211,9 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stdout, "DRY RUN: nothing will be encoded.")
 		}
 		fmt.Fprintf(stdout, "Encoding with %s.\n", opts.Mode())
+		if savedNote {
+			fmt.Fprintln(stdout, savedSettingsNote)
+		}
 		for _, j := range plan.Jobs {
 			if j.Status == engine.EncodeSkipped {
 				fmt.Fprintf(stdout, "%-12s %s  %s\n", "Skipped", j.Name(), j.Note)

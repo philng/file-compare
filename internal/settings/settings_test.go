@@ -3,7 +3,10 @@ package settings
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
+
+	"github.com/philng/file-compare/engine"
 )
 
 func TestRoundTrip(t *testing.T) {
@@ -70,5 +73,39 @@ func TestDefaultStoreUsesNewNameWithLegacyFallback(t *testing.T) {
 	s := DefaultStore()
 	if s.Path != "" && (filepath.Base(filepath.Dir(s.Path)) != "filecompare" || filepath.Base(filepath.Dir(s.LegacyPath)) != "av1compare") {
 		t.Errorf("paths %s %s", s.Path, s.LegacyPath)
+	}
+}
+
+// Encode settings are saved as changes from the preset and come back the
+// same; a preset's own values save nothing.
+func TestEncodeChanges(t *testing.T) {
+	var s Settings
+	s.SetEncode(engine.PresetSmall, engine.DefaultEncodeOptions())
+	if s.EncodeChanged() || s.Encode != (EncodeChanges{}) || s.EncodeTargetVMAF != 0 {
+		t.Errorf("defaults saved as changes: %+v", s)
+	}
+	o := engine.DefaultEncodeOptions()
+	o.TargetVMAF, o.LowVMAFMargin, o.MaxCRF, o.MaxEncodeRatio, o.EncodeRatioPerGB = 94.5, 3, 40, 0, 0
+	o.Preset, o.FixedSpeed, o.FilmGrain, o.CheckEvery, o.Batch = 4, true, engine.FilmGrainKeep, 0, false
+	s.SetEncode(engine.PresetSmall, o)
+	st := &Store{Path: filepath.Join(t.TempDir(), "settings.json")}
+	if err := st.Save(s); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.Load()
+	if err != nil || !got.EncodeChanged() {
+		t.Fatal(err, got)
+	}
+	if back := got.EncodeOptions(""); !reflect.DeepEqual(back, o) {
+		t.Errorf("got  %+v\nwant %+v", back, o)
+	}
+	// Search off is kept, and the target comes back when it's turned on.
+	o.TargetVMAF = 0
+	s.SetEncode(engine.PresetStrict, o)
+	if back := s.EncodeOptions(""); back.TargetVMAF != 0 || s.EncodePresetOrDefault() != engine.PresetStrict {
+		t.Errorf("search off: %+v", back)
+	}
+	if (Settings{EncodePreset: "fast"}).EncodePresetOrDefault() != engine.PresetSmall {
+		t.Error("unknown preset not replaced")
 	}
 }

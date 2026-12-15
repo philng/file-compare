@@ -98,6 +98,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	quiet := fs.Bool("quiet", false, "only print the summary")
 	fs.BoolVar(quiet, "q", false, "shorthand for -quiet")
 	showVersion := fs.Bool("version", false, "print the version and exit")
+	defaults := fs.Bool("defaults", false, "ignore the threshold and include-missing settings saved in the app (by default flags override them)")
 
 	if err := fs.Parse(reorder(args)); err != nil {
 		return 2
@@ -136,6 +137,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	original, newDir, output := fs.Arg(0), fs.Arg(1), fs.Arg(2)
+	// The app's saved settings are the starting point; flags override them.
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	saved, savedNote := loadSaved(*defaults, stderr)
+	if !given["threshold"] && saved.ThresholdPercent > 0 && saved.ThresholdPercent != *threshold {
+		*threshold, savedNote = saved.ThresholdPercent, true
+	}
+	if !given["include-missing"] && saved.IncludeMissing && !*includeMissing {
+		*includeMissing, savedNote = true, true
+	}
+	if savedNote && !*quiet {
+		fmt.Fprintf(stdout, "Rule: keep the original if it is within %g%% of the AV1 size; include originals with no AV1: %v\n%s\n\n",
+			*threshold, *includeMissing, savedSettingsNote)
+	}
 
 	plan, err := engine.BuildPlan(original, newDir, output, engine.Options{
 		ThresholdPercent: *threshold, Extensions: exts, AllFiles: *allFiles, IncludeMissing: *includeMissing,
@@ -259,4 +274,21 @@ func reorder(args []string) []string {
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+const savedSettingsNote = "Using the settings saved in the app (s on its screens); flags override them, and -defaults ignores them."
+
+// loadSaved reads the app's saved settings, unless ignore is set. A file
+// that can't be read is reported and ignored. The note result is always
+// false: callers set it when a saved value changes something.
+func loadSaved(ignore bool, stderr io.Writer) (settings.Settings, bool) {
+	if ignore {
+		return settings.Settings{}, false
+	}
+	s, err := settings.DefaultStore().Load()
+	if err != nil {
+		fmt.Fprintln(stderr, "warning: ignoring the app's saved settings:", err)
+		return settings.Settings{}, false
+	}
+	return s, false
 }

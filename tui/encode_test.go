@@ -79,48 +79,122 @@ func TestEncodeScreenEncodesMissingFiles(t *testing.T) {
 	}
 }
 
-func TestEncodeSettingsKeys(t *testing.T) {
+// gotoSetting opens the settings page (if needed) and moves to the row
+// labelled label.
+func gotoSetting(t *testing.T, m Model, label string) Model {
+	t.Helper()
+	if m.step != stepSettings {
+		m, _ = press(t, m, "s")
+	}
+	for range settingRows {
+		if settingRows[m.settingsRow].label == label {
+			return m
+		}
+		m, _ = press(t, m, "down")
+	}
+	t.Fatalf("no setting %q", label)
+	return m
+}
+
+// The encode screen keeps only actions; its settings are on the settings
+// page, where each change is saved at once.
+func TestEncodeSettingsPage(t *testing.T) {
 	f := setup(t)
 	m, _ := press(t, f.encodeModel(t), "enter", "enter", "enter", "e")
 	if m.enc.preset != engine.PresetSmall || m.enc.opts.Preset != 6 || m.enc.opts.TargetVMAF != 93 || m.enc.opts.FilmGrain != 8 {
 		t.Fatalf("defaults %+v", m.enc.opts)
 	}
-	m, _ = press(t, m, "+")
+	s := screen(m)
+	if !strings.Contains(s, "s settings") || strings.Contains(s, "preset ·") || strings.Contains(s, "batch ·") {
+		t.Errorf("encode screen help:\n%s", s)
+	}
+	m, _ = press(t, m, "+", "p", "b") // no longer settings here
+	if m.enc.opts.TargetVMAF != 93 || m.enc.preset != engine.PresetSmall || !m.enc.opts.Batch {
+		t.Errorf("encode screen changed a setting: %+v", m.enc.opts)
+	}
+
+	m = gotoSetting(t, m, "VMAF target")
+	if s := screen(m); !strings.Contains(s, "Settings") || !strings.Contains(s, "Worst 5% floor") || !strings.Contains(s, "Quality check") {
+		t.Fatalf("settings page:\n%s", s)
+	}
+	m, _ = press(t, m, "right")
 	if m.enc.opts.TargetVMAF != 93.5 {
 		t.Errorf("vmaf %v", m.enc.opts.TargetVMAF)
 	}
-	m, _ = press(t, m, "s")
-	if m.enc.opts.TargetVMAF != 0 || !strings.Contains(screen(m), "fixed CRF 30") {
-		t.Errorf("search not off:\n%s", screen(m))
+	m = gotoSetting(t, m, "Worst 5% floor")
+	m, _ = press(t, m, "right") // floor up = margin down
+	if m.enc.opts.LowVMAFMargin != 4.5 || !strings.Contains(screen(m), "89 (target − 4.5)") {
+		t.Errorf("margin %v:\n%s", m.enc.opts.LowVMAFMargin, screen(m))
 	}
-	m, _ = press(t, m, "+") // better quality = lower CRF
+	m = gotoSetting(t, m, "CRF cap")
+	m, _ = press(t, m, "left")
+	m = gotoSetting(t, m, "Time budget cap")
+	m, _ = press(t, m, "left")
+	m = gotoSetting(t, m, "Speed")
+	m, _ = press(t, m, "right") // auto → 0, then up to 4
+	m, _ = press(t, m, "right", "right", "right", "right")
+	if !m.enc.opts.FixedSpeed || m.enc.opts.Preset != 4 {
+		t.Errorf("speed %d fixed %v", m.enc.opts.Preset, m.enc.opts.FixedSpeed)
+	}
+	m = gotoSetting(t, m, "Film grain")
+	for range 9 {
+		m, _ = press(t, m, "left")
+	}
+	if m.enc.opts.FilmGrain != engine.FilmGrainKeep {
+		t.Errorf("grain %d", m.enc.opts.FilmGrain)
+	}
+	m = gotoSetting(t, m, "Batch similar files")
+	m, _ = press(t, m, "enter")
+	m = gotoSetting(t, m, "Quality check")
+	m, _ = press(t, m, "left")
+	if m.enc.opts.Batch || m.enc.opts.CheckEvery != 4 {
+		t.Errorf("batch %v check %d", m.enc.opts.Batch, m.enc.opts.CheckEvery)
+	}
+
+	// Saved as changes from the preset, and restored.
+	saved, _ := f.store.Load()
+	c := saved.Encode
+	if saved.EncodePreset != "small" || saved.EncodeTargetVMAF != 93.5 || c.LowVMAFMargin == nil || *c.LowVMAFMargin != 4.5 ||
+		c.MaxCRF == nil || *c.MaxCRF != 44 || c.MaxEncodeRatio == nil || *c.MaxEncodeRatio != 3.5 || c.Speed == nil || *c.Speed != 4 ||
+		c.FilmGrain == nil || *c.FilmGrain != engine.FilmGrainKeep || !c.BatchOff || c.CheckEvery == nil || *c.CheckEvery != 4 {
+		t.Errorf("saved %+v %+v", saved, c)
+	}
+	m2 := f.encodeModel(t)
+	if o := m2.enc.opts; o.TargetVMAF != 93.5 || o.LowVMAFMargin != 4.5 || o.MaxCRF != 44 || o.Preset != 4 || !o.FixedSpeed || o.Batch || o.CheckEvery != 4 {
+		t.Errorf("restored %+v", o)
+	}
+
+	// The search off greys out its settings and enables the fixed CRF.
+	m = gotoSetting(t, m, "Quality search")
+	m, _ = press(t, m, "enter")
+	m = gotoSetting(t, m, "VMAF target")
+	m, _ = press(t, m, "right")
+	if m.enc.opts.TargetVMAF != 0 || !strings.Contains(screen(m), "(quality search is off)") {
+		t.Errorf("search off: %v\n%s", m.enc.opts.TargetVMAF, screen(m))
+	}
+	m = gotoSetting(t, m, "Fixed CRF")
+	m, _ = press(t, m, "left")
 	if m.enc.opts.CRF != 29 {
 		t.Errorf("crf %d", m.enc.opts.CRF)
 	}
-	m, _ = press(t, m, "p") // switching preset keeps the search off
-	if m.enc.preset != engine.PresetStrict || m.enc.opts.TargetVMAF != 0 || m.enc.opts.Preset != 6 {
-		t.Errorf("strict %+v", m.enc.opts)
+
+	// A preset resets the settings to its own; d does the same.
+	m = gotoSetting(t, m, "Preset")
+	m, _ = press(t, m, "enter")
+	if o := m.enc.opts; m.enc.preset != engine.PresetStrict || o.TargetVMAF != 94 || o.FixedSpeed || !o.Batch || o.CheckEvery != 5 {
+		t.Errorf("strict %+v", o)
 	}
-	m, _ = press(t, m, "p") // and round to small
-	if m.enc.preset != engine.PresetSmall || m.enc.opts.TargetVMAF != 0 {
-		t.Errorf("after preset switch %+v", m.enc.opts)
-	}
-	m, _ = press(t, m, "p", "p") // strict, then small again
-	m, _ = press(t, m, "b")
-	if m.enc.opts.Batch {
-		t.Error("batch not toggled")
+	m = gotoSetting(t, m, "Film grain")
+	m, _ = press(t, m, "right", "d")
+	if m.enc.opts.FilmGrain != 8 || m.enc.preset != engine.PresetStrict {
+		t.Errorf("d: grain %d, preset %s", m.enc.opts.FilmGrain, m.enc.preset)
 	}
 
-	// Choices are remembered.
-	saved, _ := f.store.Load()
-	if saved.EncodePreset != "small" || !saved.EncodeSearchOff {
-		t.Errorf("saved %+v", saved)
+	// esc goes back to the encode screen, with a fresh plan.
+	m, _ = press(t, m, "esc")
+	if m.step != stepEncodeSetup || m.enc.plan == nil || !strings.Contains(screen(m), "Preset: strict") {
+		t.Errorf("back: step %d\n%s", m.step, screen(m))
 	}
-	m2 := f.encodeModel(t)
-	if m2.enc.opts.TargetVMAF != 0 || m2.enc.preset != engine.PresetSmall {
-		t.Errorf("restored %+v", m2.enc.opts)
-	}
-
 	m, _ = press(t, m, "esc")
 	if m.step != stepPreview {
 		t.Errorf("esc: step %d", m.step)
@@ -142,7 +216,9 @@ func TestEncodeCancelAndErrors(t *testing.T) {
 	// Cancelling marks the files stopped and leaves nothing behind.
 	t.Setenv(fakeff.EnvNoSVT, "")
 	t.Setenv(fakeff.EnvSlowMS, "3000")
-	m, _ = press(t, m, "enter", "e", "s", "enter")
+	m, _ = press(t, m, "enter", "e")
+	m = gotoSetting(t, m, "Quality search")
+	m, _ = press(t, m, "enter", "esc", "enter")
 	model, cmd := m.Update(key("y"))
 	m = model.(Model)
 	if m.step != stepEncoding {
@@ -261,7 +337,8 @@ func TestEncodeEstimateKeys(t *testing.T) {
 		t.Error("estimate encoded a file")
 	}
 	// Another setting clears the estimate.
-	m, _ = press(t, m, "b")
+	m = gotoSetting(t, m, "Batch similar files")
+	m, _ = press(t, m, "enter", "esc")
 	if m.enc.estimate != nil || strings.Contains(screen(m), "Estimated for the whole folder") {
 		t.Error("stale estimate kept")
 	}
