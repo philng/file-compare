@@ -51,7 +51,6 @@ func (e *extList) Set(v string) error { *e = append(*e, strings.Split(v, ",")...
 const usage = `Usage: filecompare                            (opens the terminal UI)
        filecompare [options] ORIGINAL NEW OUTPUT
        filecompare encode [options] ORIGINAL NEW [OUTPUT]   (see filecompare encode -h)
-       filecompare compare-presets [options] FILE...      (see filecompare compare-presets -h)
        filecompare setup-ffmpeg [options]                  (install the ffmpeg encode needs)
 
 Compares the ORIGINAL folder with the NEW (AV1 re-encoded) folder. Files are
@@ -81,9 +80,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 && args[0] == "setup-ffmpeg" {
 		return runSetupFFmpeg(args[1:], stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "compare-presets" {
-		return runComparePresets(args[1:], stdout, stderr)
 	}
 	fs := flag.NewFlagSet("filecompare", flag.ContinueOnError)
 	fs.SetOutput(stderr)

@@ -62,7 +62,7 @@ func TestEncodeCommand(t *testing.T) {
 		t.Fatalf("exit %d: %s\n%s", code, stderr.String(), stdout.String())
 	}
 	s := stdout.String()
-	for _, want := range []string{"target VMAF 93", "CRF 30: VMAF 93.00 (worst 5%: 91.00)", "Encoded: CRF 30 (search), VMAF 93.0", "Encoded:        1", "Skipped:        1"} {
+	for _, want := range []string{"target VMAF 93", "CRF speed   VMAF worst 5%", "  30     4  93.00    91.00", "→   30     4  93.00", "Encoded: CRF 30 (search), VMAF 93.0", "Encoded:        1", "Skipped:        1"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in:\n%s", want, s)
 		}
@@ -157,34 +157,19 @@ func TestEncodeFailureExitCode(t *testing.T) {
 	}
 }
 
-func TestComparePresetsCommand(t *testing.T) {
+// compare-presets and the fast preset are gone, with a hint.
+func TestRemovedCommandsAndPresets(t *testing.T) {
 	base := t.TempDir()
-	f := filepath.Join(base, "film.mkv")
-	mk(t, f, 600000)
-	ff, _ := fakeFF(t)
 	var stdout, stderr bytes.Buffer
-	if code := run(append([]string{"compare-presets", f, "-clips", filepath.Join(base, "clips")}, ff...), &stdout, &stderr); code != 0 {
-		t.Fatalf("exit %d: %s", code, stderr.String())
-	}
-	s := stdout.String()
-	for _, want := range []string{"File", "small", "strict", "VMAF", "Est. size", "Est. time", "vs small", "Total (1 files)", "Clips to watch"} {
-		if !strings.Contains(s, want) {
-			t.Errorf("missing %q in:\n%s", want, s)
-		}
-	}
-	// -presets chooses which to compare.
-	stdout.Reset()
-	if code := run(append([]string{"compare-presets", f, "-presets", "strict", "-clips", ""}, ff...), &stdout, &stderr); code != 0 {
-		t.Fatalf("exit %d: %s", code, stderr.String())
-	}
-	if s := stdout.String(); !strings.Contains(s, "strict") || strings.Contains(s, "small") {
-		t.Errorf("-presets strict:\n%s", s)
-	}
-	for _, args := range [][]string{{"compare-presets"}, {"compare-presets", base, f}, {"compare-presets", filepath.Join(base, "nope.mkv")},
-		{"compare-presets", "-presets", "small,tiny", f}, {"compare-presets", "-presets", "fast", f}, {"encode", "-preset", "fast", f, base}} {
+	for _, args := range [][]string{{"compare-presets", base}, {"encode", "-preset", "fast", base, base},
+		{"encode", "-max-vmaf-drop", "1", base, base}, {"encode", "-knee-percent", "5", base, base}} {
+		stderr.Reset()
 		if code := run(args, &stdout, &stderr); code != 2 {
 			t.Errorf("%v: exit %d", args, code)
 		}
+	}
+	if code := run([]string{"encode", "-preset", "fast", base, base}, &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "removed") {
+		t.Errorf("fast: %d %s", code, stderr.String())
 	}
 }
 
@@ -219,37 +204,50 @@ func TestEncodeSkipsFilesThatWouldLose(t *testing.T) {
 	}
 }
 
-func TestComparePresetsOnAFolder(t *testing.T) {
+// -estimate tests one file per batch group in the dry run and scales it
+// to the folder; -clips also saves clips to watch.
+func TestEncodeEstimate(t *testing.T) {
 	base := t.TempDir()
-	o := filepath.Join(base, "original")
+	o, n := filepath.Join(base, "original"), filepath.Join(base, "new")
 	mk(t, filepath.Join(o, "show", "e1.mkv"), 100000)
 	mk(t, filepath.Join(o, "show", "e2.mkv"), 101000)
 	mk(t, filepath.Join(o, "show", "e3.mkv"), 102000)
 	mk(t, filepath.Join(o, "film.mkv"), 900000)
 	ff, log := fakeFF(t)
+	t.Setenv(fakeff.EnvVMAFBase, "108") // VMAF 93 at CRF 30
 	var stdout, stderr bytes.Buffer
-	if code := run(append([]string{"compare-presets", o, "-clips", ""}, ff...), &stdout, &stderr); code != 0 {
+	if code := run(append(append([]string{"encode", o, n, "-estimate"}, tiny...), ff...), &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d: %s\n%s", code, stderr.String(), stdout.String())
 	}
 	s := stdout.String()
-	for _, want := range []string{"2 batch group(s):", "3 files", "testing show/e2.mkv", "testing film.mkv",
-		"Running each preset on samples of 2 file(s)", "Whole folder (" + o + ")", "4 files, 1.15 MB -> about"} {
+	for _, want := range []string{"DRY RUN", "[1/2] film.mkv", "[2/2] show/e2.mkv", "CRF speed   VMAF worst 5%", "→   30     4  93.00",
+		"Would encode: CRF 30, speed 4, VMAF 93.0, size about", "to encode (",
+		"Estimate for the whole folder, from 2 tested file(s)", "Encode 4 files: 1.15 MB -> about", "of encoding", "tested show/e2.mkv: CRF 30"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in:\n%s", want, s)
 		}
 	}
 	for _, line := range strings.Split(log(), "\n") {
-		if strings.Contains(line, " -ss ") && (strings.Contains(line, "show/e1.mkv") || strings.Contains(line, "show/e3.mkv")) {
+		if strings.Contains(line, "-map_chapters") {
+			t.Errorf("estimate encoded a file: %s", line)
+		}
+		if strings.Contains(line, " -ss ") && (strings.Contains(line, filepath.Join("show", "e1.mkv")) || strings.Contains(line, filepath.Join("show", "e3.mkv"))) {
 			t.Errorf("tested a file that wasn't picked: %s", line)
 		}
 	}
+	if strings.Contains(s, "Clips to watch") {
+		t.Error("clips saved without -clips")
+	}
 
 	stdout.Reset()
-	if code := run(append([]string{"compare-presets", o, "-clips", "", "-per-group", "2"}, ff...), &stdout, &stderr); code != 0 {
+	if code := run(append(append([]string{"encode", o, n, "-clips"}, tiny...), ff...), &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr.String())
 	}
-	if s := stdout.String(); !strings.Contains(s, "testing show/e1.mkv, show/e3.mkv") || !strings.Contains(s, "samples of 3 file(s)") {
-		t.Errorf("two per group:\n%s", s)
+	if s := stdout.String(); !strings.Contains(s, "Clips to watch (4): "+filepath.Join(n, "filecompare-clips")) {
+		t.Errorf("-clips:\n%s", s)
+	}
+	if c, _ := filepath.Glob(filepath.Join(n, "filecompare-clips", "*-av1.mkv")); len(c) != 2 {
+		t.Errorf("clips %v", c)
 	}
 }
 
@@ -306,10 +304,10 @@ func TestEncodeExplainsMissingFFmpeg(t *testing.T) {
 	}
 
 	stderr.Reset()
-	if code := run([]string{"compare-presets", "-ffmpeg", missing, "-ffprobe", missing, filepath.Join(o, "a.mp4")}, &stdout, &stderr); code != 1 {
-		t.Fatalf("compare-presets exit %d: %s", code, stderr.String())
+	if code := run([]string{"encode", "-estimate", o, n, "-ffmpeg", missing, "-ffprobe", missing}, &stdout, &stderr); code != 1 {
+		t.Fatalf("estimate exit %d: %s", code, stderr.String())
 	}
 	if !strings.Contains(stderr.String(), "needs an ffmpeg") {
-		t.Errorf("compare-presets gives no hint:\n%s", stderr.String())
+		t.Errorf("estimate gives no hint:\n%s", stderr.String())
 	}
 }

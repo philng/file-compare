@@ -83,9 +83,9 @@ func TestBatchReusesGroupCRF(t *testing.T) {
 			t.Errorf("%s: %s CRF %d", ep, j.CRFFrom, j.CRF)
 		}
 	}
-	// 107 - 0.5c >= 95 up to CRF 24, below the narrowed range 26..34, so
-	// it falls back to a full search.
-	if j := byName["s1/e4.mkv"]; j.CRF != 24 || j.CRFFrom != FromSearch {
+	// 107 - 0.5c >= 95 up to CRF 24: its search starts at the group's 30
+	// and finds it.
+	if j := byName["s1/e4.mkv"]; j.CRF != 24 || j.CRFFrom != FromBatch {
 		t.Errorf("e4: %s CRF %d", j.CRFFrom, j.CRF)
 	}
 	full := 0
@@ -94,12 +94,13 @@ func TestBatchReusesGroupCRF(t *testing.T) {
 			full++
 		}
 	}
-	// e1: 4 samples; e2, e3: 1 each; e4: 1 for the check + 4 for the search.
-	if full != 4+1+1+1+4 {
+	// Every file is searched on its 4 samples.
+	if full != 4*4 {
 		t.Errorf("samples taken: %d", full)
 	}
-	vm := countVMAF(cmds())
-	if vm >= 4*4*6 {
+	// e2 and e3 land on the group's CRF at the first try (VMAF 95 exactly:
+	// close enough), so their searches take one try each.
+	if vm := countSearchVMAF(cmds()); vm >= 4*4*4 {
 		t.Errorf("batching saved nothing: %d VMAF runs", vm)
 	}
 
@@ -120,15 +121,36 @@ func TestBatchReusesGroupCRF(t *testing.T) {
 	}
 }
 
-func TestNarrowedSearch(t *testing.T) {
+// A later file of a group is searched in full, starting at the CRF the
+// group's first file settled on.
+func TestBatchSearchStartsAtGroupCRF(t *testing.T) {
 	base := t.TempDir()
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	makeVideoFile(t, filepath.Join(o, "a1.mkv"), 110, 100000)
 	makeVideoFile(t, filepath.Join(o, "a2.mkv"), 109, 100000) // passes up to CRF 28
-	opts, _ := fakeOptions(t, fakeDefaults())
+	opts, cmds := fakeOptions(t, fakeDefaults())
 	plan := runFake(t, o, n, opts)
-	if j := plan.Jobs[1]; j.CRFFrom != FromNarrowed || j.CRF != 28 {
+	if j := plan.Jobs[0]; j.CRFFrom != FromSearch || j.CRF != 30 {
+		t.Errorf("a1: %s CRF %d", j.CRFFrom, j.CRF)
+	}
+	if j := plan.Jobs[1]; j.CRFFrom != FromBatch || j.CRF != 28 {
 		t.Errorf("a2: %s CRF %d", j.CRFFrom, j.CRF)
+	}
+	// a2's first sample encode, after a1's full encode, is at CRF 30.
+	a1Done, first := false, ""
+	for _, c := range cmds() {
+		if argValue(c, "-c:v") != "libsvtav1" {
+			continue
+		}
+		out := c[len(c)-1]
+		if strings.Contains(out, "a1.mkv") {
+			a1Done = true
+		} else if a1Done && first == "" {
+			first = argValue(c, "-crf")
+		}
+	}
+	if first != "30" {
+		t.Errorf("a2's search started at CRF %q", first)
 	}
 }
 
@@ -184,60 +206,51 @@ func TestCacheIgnoredWhenSettingsOrFileChange(t *testing.T) {
 	}
 }
 
-// When a group's first file can't reach the target, the rest of the
-// group check one sample at the lowest CRF before searching: a file that
-// falls short there too is skipped, one that passes is searched in full.
-func TestUnreachableGroupChecksOneSample(t *testing.T) {
-	base := t.TempDir()
-	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
-	makeVideoFile(t, filepath.Join(o, "a.mkv"), 80, 100000)
-	opts, cmds := fakeOptions(t, fakeDefaults())
-	runFake(t, o, n, opts)
-	vmafRuns := func(cs [][]string) []string {
-		var runs []string
-		for _, c := range cs {
-			if l := argValue(c, "-lavfi"); strings.Contains(l, "libvmaf") {
-				for _, a := range c {
-					if strings.HasSuffix(a, ".mkv") && strings.Contains(a, "crf") {
-						runs = append(runs, filepath.Base(a))
-					}
-				}
-			}
-		}
-		return runs
-	}
-	// b, in a's group (a is cached): one VMAF run, at CRF 10, then skipped.
-	makeVideoFile(t, filepath.Join(o, "b.mkv"), 80, 100000)
-	before := len(cmds())
-	plan := runFake(t, o, n, opts)
-	b := plan.Jobs[1]
-	if b.Group != plan.Jobs[0].Group || b.Status != EncodeSkipped || b.CRFFrom != FromBatch || !strings.Contains(b.Note, "not reached") {
-		t.Errorf("b: %s %s %s %s", b.Group, b.Status, b.CRFFrom, b.Note)
-	}
-	if runs := vmafRuns(cmds()[before:]); len(runs) != 1 || !strings.Contains(runs[0], "crf10") {
-		t.Errorf("VMAF runs for b: %v", runs)
-	}
-	// c passes at CRF 10: searched in full.
-	makeVideoFile(t, filepath.Join(o, "c.mkv"), 110, 100000)
-	plan = runFake(t, o, n, opts)
-	if c := plan.Jobs[2]; c.Group != b.Group || c.Status != EncodeDone || c.CRFFrom != FromSearch {
-		t.Errorf("c: %s %s %s", c.Status, c.CRFFrom, c.Note)
-	}
-}
-
 func TestUnreachableIsCachedToo(t *testing.T) {
 	base := t.TempDir()
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	makeVideoFile(t, filepath.Join(o, "a.mkv"), 80, 100000)
 	opts, cmds := fakeOptions(t, fakeDefaults())
+	// Even the first try loses the comparison: the search stops there,
+	// and the next run skips the file from the cache.
 	runFake(t, o, n, opts)
 	before := len(cmds())
 	plan := runFake(t, o, n, opts)
+	if j := plan.Jobs[0]; j.Status != EncodeSkipped || j.CRFFrom != FromCache || !strings.Contains(j.Note, "lose the comparison") ||
+		!strings.Contains(j.Settled, "search stopped") {
+		t.Errorf("%+v", j)
+	}
+	if countVMAF(cmds()[before:]) != 0 {
+		t.Error("searched again for a file already known to lose")
+	}
+	// Out of reach with the comparison check off.
+	opts.AlwaysEncode = true
+	runFake(t, o, n, opts)
+	before = len(cmds())
+	plan = runFake(t, o, n, opts)
 	if j := plan.Jobs[0]; j.Status != EncodeSkipped || !strings.Contains(j.Note, "not reached") {
 		t.Errorf("%+v", j)
 	}
 	if countVMAF(cmds()[before:]) != 0 {
 		t.Error("searched again for a file already known to fall short")
+	}
+}
+
+// A cached loss is searched again once it would no longer clearly lose,
+// e.g. with a looser comparison threshold.
+func TestCachedLossRechecked(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeVideoFile(t, filepath.Join(o, "a.mkv"), 80, 100000)
+	opts, cmds := fakeOptions(t, fakeDefaults())
+	runFake(t, o, n, opts)
+	before := len(cmds())
+	opts.AlwaysEncode = true
+	if j := runFake(t, o, n, opts).Jobs[0]; j.CRFFrom == FromCache || !strings.Contains(j.Note, "not reached") {
+		t.Errorf("%s %s", j.CRFFrom, j.Note)
+	}
+	if countVMAF(cmds()[before:]) == 0 {
+		t.Error("cached loss reused")
 	}
 }
 
@@ -334,48 +347,5 @@ func TestResolutionClassAndUpscale(t *testing.T) {
 		if c := ResolutionClass(tc.w, tc.h); c != tc.class || box != tc.box && ok || ok != (tc.box != "") {
 			t.Errorf("%dx%d: %s, upscale %q %v", tc.w, tc.h, c, box, ok)
 		}
-	}
-}
-
-// After a settings change, the search starts from the scores the last
-// search of the unchanged file measured: it lands in fewer tries, and
-// still encodes the CRF it chooses.
-func TestSearchStartsFromEarlierScores(t *testing.T) {
-	base := t.TempDir()
-	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
-	makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000) // VMAF 110 - 0.5 × CRF
-	opts, cmds := fakeOptions(t, fakeDefaults())
-	opts.MaxVMAFDrop, opts.CloseEnoughVMAF = 0, 0 // the target search alone
-	runFake(t, o, n, opts)
-	first := countSearchVMAF(cmds())
-	_ = os.Remove(filepath.Join(n, "a.mkv"))
-
-	opts.TargetVMAF = 96 // CRF 28: below the scores already measured
-	before := len(cmds())
-	plan := runFake(t, o, n, opts)
-	again := countSearchVMAF(cmds()[before:])
-	if j := plan.Jobs[0]; j.CRFFrom != FromSearch || j.CRF != 28 || j.Status != EncodeDone {
-		t.Fatalf("%s CRF %d %s", j.CRFFrom, j.CRF, j.Note)
-	}
-	if again >= first || again == 0 {
-		t.Errorf("search VMAF runs: %d at first, %d with the earlier scores", first, again)
-	}
-	// The chosen CRF was encoded and scored, not taken from the cache.
-	var encoded bool
-	for _, c := range cmds()[before:] {
-		if argValue(c, "-crf") == "28" && strings.Contains(c[len(c)-1], "enc") {
-			encoded = true
-		}
-	}
-	if !encoded {
-		t.Error("CRF 28 not encoded again")
-	}
-	// Scores at another speed aren't used.
-	_ = os.Remove(filepath.Join(n, "a.mkv"))
-	opts.Preset, opts.TargetVMAF = 6, 94
-	before = len(cmds())
-	runFake(t, o, n, opts)
-	if got := countSearchVMAF(cmds()[before:]); got < first-1 {
-		t.Errorf("speed 6 used speed 4 scores: %d runs", got)
 	}
 }

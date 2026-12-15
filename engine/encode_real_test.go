@@ -118,31 +118,39 @@ func TestRealFFmpegTargetQuality(t *testing.T) {
 	if j.Status != EncodeDone {
 		t.Fatalf("%s: %s", j.Status, j.Note)
 	}
-	if steps < 2 || j.VMAF < opts.floorVMAF() || j.CRF < opts.MinCRF || j.CRF > opts.MaxCRF {
+	if steps < 2 || j.VMAF < opts.TargetVMAF || j.CRF < opts.MinCRF || j.CRF > opts.MaxCRF {
 		t.Errorf("steps %d, job %+v", steps, j)
 	}
 	t.Logf("chose CRF %d (VMAF %.2f)", j.CRF, j.VMAF)
 	checkAV1(t, filepath.Join(n, "clip.mkv"))
 }
 
-func TestRealFFmpegComparePresets(t *testing.T) {
-	realFFmpeg(t, true)
+func TestRealFFmpegEstimate(t *testing.T) {
+	opts := realFFmpeg(t, true)
+	opts.Preset = 12
+	opts.AlwaysEncode = true
 	base := t.TempDir()
-	f := filepath.Join(base, "clip.mp4")
-	makeVideo(t, f, "2")
-	clips := filepath.Join(base, "clips")
-	res, err := ComparePresets(context.Background(), []string{f}, PresetCompareOptions{ClipsDir: clips})
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeVideo(t, filepath.Join(o, "clip.mp4"), "2")
+	plan, err := BuildEncodePlan(o, n, "", opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res) != 2 {
-		t.Fatalf("results: %+v", res)
+	est, err := EstimateEncode(context.Background(), plan, EstimateOptions{Clips: true})
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, r := range res {
-		t.Logf("%s: CRF %d VMAF %.2f %d bytes (%.0f%%) search %s, est. %d bytes in %s", r.Preset, r.CRF, r.VMAF, r.Bytes, r.Percent(), r.SearchTime, r.EstimatedBytes(), r.EstimatedTime())
-		// A 2 s clip is one scene, both dark and busy: one clip.
-		if r.Note == "" && (r.Bytes == 0 || r.VMAF <= 0 || len(r.Clips) != 1 || r.EstimatedBytes() <= 0 || r.EstimatedTime() <= 0) {
-			t.Errorf("%+v", r)
+	var out strings.Builder
+	WriteEstimate(&out, est)
+	t.Log(out.String())
+	// A 2 s clip is one scene, both dark and busy: one clip, as the
+	// original and as the encode.
+	if est.Files != 1 || est.Bytes <= 0 || est.Time <= 0 || len(est.Clips) != 2 {
+		t.Errorf("%+v", est)
+	}
+	for _, c := range est.Clips {
+		if _, err := os.Stat(c); err != nil {
+			t.Error(err)
 		}
 	}
 }

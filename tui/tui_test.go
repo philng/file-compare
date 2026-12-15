@@ -98,7 +98,7 @@ func press(t *testing.T, m tea.Model, keys ...string) (Model, bool) {
 				quit = true
 			case tea.BatchMsg:
 				queue = append(queue, msg...)
-			case planMsg, eventMsg, doneMsg, encodePlanMsg, encodeEventMsg, encodeDoneMsg, presetsMsg, toolsMsg, ffProgressMsg, ffDoneMsg:
+			case planMsg, eventMsg, doneMsg, encodePlanMsg, encodeEventMsg, encodeDoneMsg, estimateDoneMsg, toolsMsg, ffProgressMsg, ffDoneMsg:
 				var next tea.Cmd
 				m, next = m.Update(msg)
 				queue = append(queue, next)
@@ -109,17 +109,13 @@ func press(t *testing.T, m tea.Model, keys ...string) (Model, bool) {
 }
 
 // waitLimit is how long press waits for a command. While background work
-// runs (scanning, moving, encoding, comparing presets) the next message can
+// runs (scanning, moving, encoding, estimating) the next message can
 // take a while on a slow machine, such as a Windows runner starting the fake
 // ffmpeg many times; otherwise slow commands are timers and are dropped.
 func waitLimit(m Model) time.Duration {
 	switch m.step {
-	case stepRunning, stepEncoding, stepPresetsRunning:
+	case stepRunning, stepEncoding:
 		return 2 * time.Minute
-	case stepPresetsSetup:
-		if m.pre.groups == nil && m.pre.groupErr == nil {
-			return 2 * time.Minute
-		}
 	case stepPreview:
 		if m.plan == nil && m.planErr == nil {
 			return 2 * time.Minute
@@ -440,16 +436,16 @@ func TestViewWrapsToTerminalWidth(t *testing.T) {
 }
 
 // A narrow window wraps the reports' wide lines instead of cutting off
-// their last columns (compare-presets' estimated encode time).
+// their last columns (the encode report's notes).
 func TestReportWrapsInNarrowWindow(t *testing.T) {
 	f := setup(t)
 	m := f.model()
 	model, _ := m.Update(tea.WindowSizeMsg{Width: 60, Height: 40})
 	m = model.(Model)
-	m.report.SetContent("File  Preset  CRF  VMAF  worst 5%  Est. size  of original  Est. time 1h23m  (+0% size, 1.0× time vs fast)")
+	m.report.SetContent("File  CRF  speed  VMAF  worst 5%  Size  of original  Note: over the time budget 1h23m")
 	view := ansi.Strip(m.report.View())
-	if !strings.Contains(strings.Join(strings.Fields(view), ""), "Est.time1h23m") {
-		t.Errorf("estimated time cut off:\n%s", view)
+	if !strings.Contains(strings.Join(strings.Fields(view), ""), "timebudget1h23m") {
+		t.Errorf("note cut off:\n%s", view)
 	}
 }
 

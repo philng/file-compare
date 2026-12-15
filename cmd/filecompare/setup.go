@@ -20,7 +20,7 @@ const setupUsage = `Usage: filecompare setup-ffmpeg [options]
 Downloads a static ffmpeg and ffprobe with SVT-AV1 and VMAF (roughly 100 MB)
 for filecompare to use, checks its SHA-256 and installs it in filecompare's
 own data folder. Nothing is put on your PATH and no other ffmpeg is changed.
-encode, compare-presets and the app use this copy unless --ffmpeg is given.
+encode and the app use this copy unless --ffmpeg is given.
 Works on Linux, Windows and macOS (x64 and ARM).
 
 Options:

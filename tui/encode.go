@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -26,6 +27,10 @@ type (
 		err               error
 		htmlPath, csvPath string
 		reportErr         error
+	}
+	estimateDoneMsg struct {
+		est *engine.EncodeEstimate
+		err error
 	}
 )
 
@@ -53,6 +58,13 @@ type encodeState struct {
 
 	htmlPath, csvPath string
 	reportErr         error
+
+	// The whole-folder estimate (t): estimating shows its progress on the
+	// encoding screen; clips saves scenes to watch while estimating.
+	estimating  bool
+	clips       bool
+	estimate    *engine.EncodeEstimate
+	estimateErr error
 
 	ff ffmpegState
 }
@@ -134,6 +146,31 @@ func (m *Model) startEncode() tea.Cmd {
 	return waitFor(ch)
 }
 
+// startEstimate tests one typical file of each batch group in the
+// background, showing its progress on the encoding screen.
+func (m *Model) startEstimate() tea.Cmd {
+	ctx, cancel := context.WithCancel(context.Background())
+	m.enc.cancel, m.step, m.enc.estimating = cancel, stepEncoding, true
+	m.enc.current, m.enc.steps, m.enc.prog, m.enc.index, m.enc.total = nil, nil, engine.EncodeEvent{}, 0, 0
+	m.enc.estimate, m.enc.estimateErr = nil, nil
+	m.enc.started = m.now()
+	ch := make(chan tea.Msg, 64)
+	m.enc.events = ch
+	plan, clips := m.enc.plan, m.enc.clips
+	go func() {
+		var lastSent time.Time
+		est, err := engine.EstimateEncode(ctx, plan, engine.EstimateOptions{Clips: clips, OnEvent: func(e engine.EncodeEvent) {
+			if (e.Kind == engine.EncodeProgress || e.Kind == engine.EncodeStage) && time.Since(lastSent) < 200*time.Millisecond {
+				return
+			}
+			lastSent = time.Now()
+			ch <- encodeEventMsg{e}
+		}})
+		ch <- estimateDoneMsg{est, err}
+	}()
+	return waitFor(ch)
+}
+
 func (m Model) updateEncode(msg tea.Msg) (Model, tea.Cmd, bool) {
 	if next, cmd, ok := m.updateFFmpeg(msg); ok {
 		return next, cmd, true
@@ -147,8 +184,11 @@ func (m Model) updateEncode(msg tea.Msg) (Model, tea.Cmd, bool) {
 		switch e.Kind {
 		case engine.EncodeJobStarted:
 			m.enc.current, m.enc.index, m.enc.steps, m.enc.prog = e.Job, e.Index, nil, engine.EncodeEvent{}
+			if m.enc.estimating {
+				m.enc.total = e.Total
+			}
 			m.enc.stage, m.enc.done = engine.EncodeEvent{}, 0
-		case engine.EncodeSearchStep, engine.EncodeRecheck:
+		case engine.EncodeSearchStep, engine.EncodeSearchDone, engine.EncodeRecheck:
 			m.enc.steps = append(m.enc.steps, e)
 			m.enc.stage = engine.EncodeEvent{}
 		case engine.EncodeStage:
@@ -160,6 +200,12 @@ func (m Model) updateEncode(msg tea.Msg) (Model, tea.Cmd, bool) {
 			m.enc.done = max(m.enc.done, e.Done)
 		}
 		return m, waitFor(m.enc.events), true
+	case estimateDoneMsg:
+		// The estimate prepared the plan's files; a fresh plan lists them
+		// as before (the searches are in the cache now).
+		m.enc.estimate, m.enc.estimateErr, m.enc.cancel, m.enc.estimating = msg.est, msg.err, nil, false
+		m.step = stepEncodeSetup
+		return m, m.buildEncodePlan(), true
 	case encodeDoneMsg:
 		m.enc.runErr, m.enc.cancel, m.step = msg.err, nil, stepEncodeDone
 		m.enc.htmlPath, m.enc.csvPath, m.enc.reportErr = msg.htmlPath, msg.csvPath, msg.reportErr
@@ -221,7 +267,13 @@ func (m Model) handleEncodeKey(key string) (tea.Model, tea.Cmd) {
 			m.enc.batch = !m.enc.batch
 			m.enc.opts.Batch = m.enc.batch
 		case "t":
-			return m, m.startGrouping()
+			if m.enc.plan != nil && len(m.enc.plan.Queued()) > 0 && m.enc.opts.TargetVMAF > 0 {
+				return m, m.startEstimate()
+			}
+			return m, nil
+		case "v":
+			m.enc.clips = !m.enc.clips
+			return m, nil
 		case "enter", "r":
 			if m.enc.plan != nil && len(m.enc.plan.Queued()) > 0 {
 				m.enc.confirm = true
@@ -230,6 +282,7 @@ func (m Model) handleEncodeKey(key string) (tea.Model, tea.Cmd) {
 		default:
 			return m, nil
 		}
+		m.enc.estimate, m.enc.estimateErr = nil, nil // for other settings
 		m.save()
 		return m, tea.Batch(m.buildEncodePlan(), m.checkTools())
 
@@ -263,9 +316,13 @@ func (m Model) encodeSettingsLine() string {
 	if o.Batch {
 		batch = "on"
 	}
-	return fmt.Sprintf("Preset: %s · quality search: %s · speed %s · film grain %s · batch similar files: %s",
+	clips := "off"
+	if m.enc.clips {
+		clips = "on"
+	}
+	return fmt.Sprintf("Preset: %s · quality search: %s · speed %s · film grain %s · batch similar files: %s · clips to watch: %s",
 		settingStyle.Render(string(m.enc.preset)), settingStyle.Render(search), settingStyle.Render(itoa(o.Preset)),
-		settingStyle.Render(grain), settingStyle.Render(batch))
+		settingStyle.Render(grain), settingStyle.Render(batch), settingStyle.Render(clips))
 }
 
 func (m Model) renderEncode(b *strings.Builder) {
@@ -321,25 +378,35 @@ func (m Model) renderEncode(b *strings.Builder) {
 		if m.enc.opts.TargetVMAF == 0 {
 			adjust = "quality (CRF)"
 		}
-		pairs := []string{"enter", "start", "p", "preset", "s", "quality search on/off", "+/-", adjust, "b", "batch", "t", "test presets", "esc", "back", "q", "quit"}
+		pairs := []string{"enter", "start", "p", "preset", "s", "quality search on/off", "+/-", adjust, "b", "batch", "t", "estimate", "v", "clips", "esc", "back", "q", "quit"}
 		if len(queued) == 0 {
 			pairs = pairs[2:]
 		}
 		b.WriteString(help(pairs...))
 
 	case stepEncoding:
-		b.WriteString(titleStyle.Render("Encoding to AV1") + dimStyle.Render("  "+m.enc.opts.Mode()) + "\n\n")
+		if m.enc.estimating {
+			b.WriteString(titleStyle.Render("Estimating the whole folder") + dimStyle.Render("  testing one typical file of each batch group; nothing is encoded into New") + "\n\n")
+		} else {
+			b.WriteString(titleStyle.Render("Encoding to AV1") + dimStyle.Render("  "+m.enc.opts.Mode()) + "\n\n")
+		}
 		j := m.enc.current
 		if j == nil {
 			b.WriteString("Starting…\n\n")
 		} else {
 			fmt.Fprintf(b, "%d/%d  %s  %s\n\n", m.enc.index, m.enc.total, j.Name(), dimStyle.Render(engine.HumanSize(j.Source.Size)))
+			if len(m.enc.steps) > 0 {
+				b.WriteString(keyStyle.Render(engine.SearchTableHeader()) + "\n")
+			}
 			for _, s := range m.enc.steps {
-				if s.Kind == engine.EncodeRecheck {
+				switch s.Kind {
+				case engine.EncodeRecheck:
 					b.WriteString(warnStyle.Render(fmt.Sprintf("Close to the %g%% threshold: re-checking CRF %d with %.0f more samples", m.opts.ThresholdPercent, s.CRF, s.Percent)) + "\n")
-					continue
+				case engine.EncodeSearchDone:
+					b.WriteString(okStyle.Render(engine.SearchRow(s)) + "\n")
+				default:
+					b.WriteString(infoStyle.Render(engine.SearchRow(s)) + "\n")
 				}
-				b.WriteString(dimStyle.Render(fmt.Sprintf("Tried CRF %d: VMAF %.2f, about %.0f%% of original", s.CRF, s.VMAF, s.Percent)) + "\n")
 			}
 			if m.enc.prog.Kind == engine.EncodeProgress {
 				fmt.Fprintf(b, "\nEncoding at CRF %d  %s\n", m.enc.prog.CRF, dimStyle.Render(m.enc.prog.Speed))
@@ -358,7 +425,11 @@ func (m Model) renderEncode(b *strings.Builder) {
 		frac := done / float64(max(1, m.enc.total))
 		b.WriteString("\nOverall " + dimStyle.Render(fmt.Sprintf("%d files", m.enc.total)+etaText(m.now().Sub(m.enc.started), frac)) + "\n")
 		b.WriteString(m.bar.ViewAs(frac) + "\n\n")
-		b.WriteString(help("esc", "stop (the file in progress is discarded; finished files are kept)"))
+		if m.enc.estimating {
+			b.WriteString(help("esc", "stop the estimate (tested files stay in the cache)"))
+		} else {
+			b.WriteString(help("esc", "stop (the file in progress is discarded; finished files are kept)"))
+		}
 
 	case stepEncodeDone:
 		heading := okStyle.Render("Encoding finished.")
@@ -439,19 +510,35 @@ func nextPreset(p engine.EncodePreset) engine.EncodePreset {
 	return engine.EncodePresets[0]
 }
 
-// folderEstimate is the last preset comparison's estimate for the whole
-// Original folder with the chosen preset, or "" if it wasn't compared.
+// folderEstimate describes the last whole-folder estimate (t), or how
+// to get one.
 func (m Model) folderEstimate() string {
-	if len(m.pre.results) == 0 {
-		return ""
-	}
-	for _, e := range engine.EstimateFolder(m.pre.groups, m.pre.results) {
-		if e.Preset != m.enc.preset || e.Files == 0 {
-			continue
+	switch {
+	case m.enc.estimateErr != nil && errors.Is(m.enc.estimateErr, context.Canceled):
+		return warnStyle.Render("Estimate stopped.")
+	case m.enc.estimateErr != nil:
+		return errStyle.Render("Estimate failed: " + m.enc.estimateErr.Error())
+	case m.enc.estimate == nil:
+		if m.enc.opts.TargetVMAF <= 0 {
+			return ""
 		}
-		return okStyle.Render(fmt.Sprintf("Estimated for the whole folder: about %s of encoding, %d files %s -> about %s (%.0f%%)",
-			engine.RoundDuration(e.Time), e.Files, engine.HumanSize(e.SourceBytes), engine.HumanSize(e.Bytes),
-			float64(e.Bytes)/float64(max(e.SourceBytes, 1))*100)) + dimStyle.Render("  from compare presets")
+		return dimStyle.Render("Press t to estimate the whole folder's size and encoding time (tests one file per batch group).")
 	}
-	return dimStyle.Render("No estimate for " + string(m.enc.preset) + ": compare presets (t) to get one")
+	e := m.enc.estimate
+	var b strings.Builder
+	if e.Files > 0 {
+		b.WriteString(okStyle.Render(fmt.Sprintf("Estimated for the whole folder: %s of encoding, %d files %s -> about %s (%.0f%% smaller)",
+			engine.AboutDuration(e.Time), e.Files, engine.HumanSize(e.SourceBytes), engine.HumanSize(e.Bytes),
+			100-float64(e.Bytes)/float64(max(e.SourceBytes, 1))*100)))
+	} else {
+		b.WriteString(warnStyle.Render("Estimated for the whole folder: nothing worth encoding"))
+	}
+	if e.SkipFiles > 0 {
+		b.WriteString(dimStyle.Render(fmt.Sprintf(" · %d skipped (%s)", e.SkipFiles, engine.HumanSize(e.SkipBytes))))
+	}
+	b.WriteString(dimStyle.Render(fmt.Sprintf("  from %d tested files", len(e.Tested))))
+	if len(e.Clips) > 0 {
+		b.WriteString("\n" + dimStyle.Render("Clips to watch: ") + filepath.Dir(e.Clips[0]))
+	}
+	return b.String()
 }

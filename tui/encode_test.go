@@ -92,7 +92,7 @@ func TestEncodeSettingsKeys(t *testing.T) {
 		t.Errorf("crf %d", m.enc.opts.CRF)
 	}
 	m, _ = press(t, m, "p") // switching preset keeps the search off
-	if m.enc.preset != engine.PresetStrict || m.enc.opts.TargetVMAF != 0 || m.enc.opts.Preset != 4 || m.enc.opts.MaxVMAFDrop != 0 {
+	if m.enc.preset != engine.PresetStrict || m.enc.opts.TargetVMAF != 0 || m.enc.opts.Preset != 4 {
 		t.Errorf("strict %+v", m.enc.opts)
 	}
 	m, _ = press(t, m, "p") // and round to small
@@ -195,5 +195,66 @@ func TestEncodeUsesTheComparisonThreshold(t *testing.T) {
 	m, _ = press(t, m0, "enter", "enter", "enter", "e", "enter", "y")
 	if _, err := os.Stat(filepath.Join(f.n, "c.mkv")); err != nil {
 		t.Errorf("not encoded at a 5%% threshold:\n%s", m.encodeReportText())
+	}
+}
+
+// t estimates the whole folder from one file per batch group, on the
+// encoding screen with the search table, then shows the totals; v adds
+// clips to watch.
+func TestEncodeEstimateKeys(t *testing.T) {
+	f := setup(t)
+	mk(t, filepath.Join(f.o, "c.mkv"), 100000)
+	mk(t, filepath.Join(f.o, "d.mkv"), 110000)
+	m, _ := press(t, f.encodeModel(t), "enter", "enter", "enter", "e")
+	if !strings.Contains(screen(m), "Press t to estimate") || !strings.Contains(screen(m), "clips to watch: off") {
+		t.Fatalf("no estimate hint:\n%s", screen(m))
+	}
+	m, _ = press(t, m, "v")
+	if !m.enc.clips || !strings.Contains(screen(m), "clips to watch: on") {
+		t.Fatalf("clips not toggled:\n%s", screen(m))
+	}
+	model, cmd := m.Update(key("t"))
+	m = model.(Model)
+	if m.step != stepEncoding || !m.enc.estimating || !strings.Contains(screen(m), "Estimating the whole folder") {
+		t.Fatalf("estimate not started: step %d\n%s", m.step, screen(m))
+	}
+	sawTable := false
+	for m.enc.estimating {
+		next := runCmd(cmd, time.Minute)
+		if next == nil {
+			t.Fatal("no message while estimating")
+		}
+		model, cmd = m.Update(next)
+		m = model.(Model)
+		if s := screen(m); strings.Contains(s, "worst 5%") && strings.Contains(s, "time/run") {
+			sawTable = true
+		}
+	}
+	if !sawTable {
+		t.Error("search table not shown")
+	}
+	for cmd != nil { // the fresh plan
+		next := runCmd(cmd, time.Minute)
+		if next == nil {
+			break
+		}
+		model, cmd = m.Update(next)
+		m = model.(Model)
+	}
+	s := screen(m)
+	if m.step != stepEncodeSetup || m.enc.estimateErr != nil || !strings.Contains(s, "Estimated for the whole folder") ||
+		!strings.Contains(s, "from 1 tested files") || !strings.Contains(s, "Clips to watch: ") {
+		t.Fatalf("estimate: step %d, err %v\n%s", m.step, m.enc.estimateErr, s)
+	}
+	if m.enc.plan == nil || len(m.enc.plan.Queued()) != 2 {
+		t.Errorf("plan not rebuilt: %+v", m.enc.plan)
+	}
+	if _, err := os.Stat(filepath.Join(f.n, "c.mkv")); err == nil {
+		t.Error("estimate encoded a file")
+	}
+	// Another setting clears the estimate.
+	m, _ = press(t, m, "b")
+	if m.enc.estimate != nil || strings.Contains(screen(m), "Estimated for the whole folder") {
+		t.Error("stale estimate kept")
 	}
 }

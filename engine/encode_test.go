@@ -78,15 +78,15 @@ func fixedCRF(crf int) EncodeOptions {
 
 func TestPresets(t *testing.T) {
 	c, err := EncodeOptionsFor(PresetSmall)
-	if err != nil || c.Preset != 4 || c.TargetVMAF != 93 || c.FilmGrain != 8 || c.KeyframeSeconds != 10 || c.MaxVMAFDrop != 0 ||
-		c.MaxEncodeRatio != 4 || c.EncodeRatioPerGB != 2 || c.MinCRF != 10 || c.MaxCRF != 34 || !reflect.DeepEqual(c, DefaultEncodeOptions()) {
+	if err != nil || c.Preset != 4 || c.TargetVMAF != 93 || c.FilmGrain != 8 || c.KeyframeSeconds != 10 ||
+		c.MaxEncodeRatio != 4 || c.EncodeRatioPerGB != 2 || c.MinCRF != 10 || c.MaxCRF != 45 || !reflect.DeepEqual(c, DefaultEncodeOptions()) {
 		t.Errorf("small = %+v, %v", c, err)
 	}
 	if d, err := EncodeOptionsFor(""); err != nil || !reflect.DeepEqual(d, c) {
 		t.Errorf("default = %+v, %v", d, err)
 	}
 	st, err := EncodeOptionsFor(PresetStrict)
-	if err != nil || st.Preset != 4 || st.TargetVMAF != 94 || st.floorVMAF() != 94 || st.MaxEncodeRatio != 6 || st.EncodeRatioPerGB != 2 || st.CloseEnoughVMAF <= 0 {
+	if err != nil || st.Preset != 4 || st.TargetVMAF != 94 || st.MaxEncodeRatio != 6 || st.EncodeRatioPerGB != 2 || st.CloseEnoughVMAF <= 0 {
 		t.Errorf("strict = %+v, %v", st, err)
 	}
 	if _, err := EncodeOptionsFor("tiny"); err == nil {
@@ -94,21 +94,6 @@ func TestPresets(t *testing.T) {
 	}
 	if _, err := EncodeOptionsFor("fast"); err == nil || !strings.Contains(err.Error(), "removed") {
 		t.Errorf("fast: %v", err)
-	}
-	for in, want := range map[string]string{"small": "small", " strict , small,strict": "strict small", "all": "small strict"} {
-		ps, err := ParsePresets(in)
-		var got []string
-		for _, p := range ps {
-			got = append(got, string(p))
-		}
-		if err != nil || strings.Join(got, " ") != want {
-			t.Errorf("ParsePresets(%q) = %v, %v", in, got, err)
-		}
-	}
-	for _, bad := range []string{"", ",", "small,tiny", "fast"} {
-		if _, err := ParsePresets(bad); err == nil {
-			t.Errorf("ParsePresets(%q) accepted", bad)
-		}
 	}
 }
 
@@ -361,6 +346,7 @@ func TestTargetUnreachableOrNotWorthIt(t *testing.T) {
 	makeFile(t, filepath.Join(o, "a.mkv"), 100000)
 	opts, cmds := fakeOptions(t, fakeDefaults())
 	t.Setenv(fakeff.EnvVMAFBase, "80") // never reaches 95
+	opts.AlwaysEncode = true           // not stopped early as a loss
 	plan, _ := BuildEncodePlan(o, n, "", opts)
 	if err := RunEncode(context.Background(), plan, EncodeRunOptions{}); err != nil {
 		t.Fatal(err)
@@ -368,6 +354,7 @@ func TestTargetUnreachableOrNotWorthIt(t *testing.T) {
 	if j := plan.Jobs[0]; j.Status != EncodeSkipped || !strings.Contains(j.Note, "not reached") {
 		t.Errorf("%+v", j)
 	}
+	opts.AlwaysEncode = false
 	if len(fullEncodes(cmds())) != 0 {
 		t.Error("encoded although the target was unreachable")
 	}
