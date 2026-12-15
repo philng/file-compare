@@ -37,6 +37,12 @@ jobs:
       # A fresh data folder, so the download really happens.
       FILECOMPARE_DATA_DIR: ${{ github.workspace }}/.cache/fc-data
     steps:
+      # Defender scans every file Go writes and every program the job
+      # starts, which slows the build and the encode. The runner is thrown away after the job.
+      - name: Turn off Defender scanning (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Set-MpPreference -DisableRealtimeMonitoring $true
       - uses: actions/checkout@v6
         with:
           ref: ${{ inputs.ref }}

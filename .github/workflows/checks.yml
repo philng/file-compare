@@ -19,6 +19,13 @@ jobs:
         os: ${{ fromJSON(inputs.platforms) }}
     runs-on: ${{ matrix.os }}
     steps:
+      # Defender scans every file Go writes and every program the tests
+      # start (hundreds of fake ffmpeg runs), which slows the tests a lot.
+      # The runner is thrown away after the job.
+      - name: Turn off Defender scanning (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Set-MpPreference -DisableRealtimeMonitoring $true
       - uses: actions/checkout@v6
         with:
           ref: ${{ inputs.ref }}
@@ -48,8 +55,10 @@ jobs:
       - name: Lint the workflows
         if: runner.os == 'Linux'
         run: mise run lint-workflows
+      # Only Linux lints: the lint-windows task covers the Windows build
+      # there, so the other platforms just run the tests.
       - name: Lint and test
-        run: mise run check
+        run: mise run ${{ runner.os == 'Linux' && 'check' || 'test' }}
         env:
           # The real-ffmpeg encode tests must run, not skip, where mise
           # installs ffmpeg.
