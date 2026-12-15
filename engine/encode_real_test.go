@@ -98,6 +98,7 @@ func TestRealFFmpegTargetQuality(t *testing.T) {
 	opts.Preset = 12
 	opts.TargetVMAF = 90
 	opts.AlwaysEncode = true
+	opts.FixedSpeed = true // see TestRealFFmpegTargetQuality
 	base := t.TempDir()
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	makeVideo(t, filepath.Join(o, "clip.mp4"), "3")
@@ -136,6 +137,7 @@ func TestRealFFmpegEstimate(t *testing.T) {
 	opts := realFFmpeg(t, true)
 	opts.Preset = 12
 	opts.AlwaysEncode = true
+	opts.FixedSpeed = true // see TestRealFFmpegTargetQuality
 	base := t.TempDir()
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	makeVideo(t, filepath.Join(o, "clip.mp4"), "2")

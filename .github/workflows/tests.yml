@@ -1,7 +1,8 @@
 name: tests
 # Pull requests and main run on Linux only, to save Actions minutes.
 # Windows also runs before every release (see release.yml). Both macOS and
-# Windows run on demand: Actions > tests > Run workflow.
+# Windows run on demand: Actions > tests > Run workflow, which can pick
+# either one or both.
 # Changes that only touch docs (Markdown, docs/, the README images and
 # their recording scripts) skip the tests. No status check is required on
 # main, so a docs-only pull request is never left waiting for one.
@@ -19,18 +20,20 @@ on:
       - "LICENSE"
   workflow_dispatch:
     inputs:
-      all_platforms:
-        description: Also test on macOS and Windows
-        type: boolean
-        default: true
+      platforms:
+        description: Platforms to test on besides Linux (macOS minutes cost 10x)
+        type: choice
+        options: [Windows and macOS, Windows, macOS]
+        default: Windows and macOS
 jobs:
   checks:
     uses: ./.github/workflows/checks.yml
     with:
       platforms: >-
-        ${{ (github.event_name == 'workflow_dispatch' && inputs.all_platforms)
-            && '["ubuntu-latest","macos-latest","windows-latest"]'
-            || '["ubuntu-latest"]' }}
+        ${{ github.event_name != 'workflow_dispatch' && '["ubuntu-latest"]'
+            || inputs.platforms == 'Windows' && '["ubuntu-latest","windows-latest"]'
+            || inputs.platforms == 'macOS' && '["ubuntu-latest","macos-latest"]'
+            || '["ubuntu-latest","macos-latest","windows-latest"]' }}
   # Runs alongside the checks rather than after them, so a pull request
   # waits for the slower of the two, not both.
   build:
