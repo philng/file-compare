@@ -66,7 +66,7 @@ func TestEncodeReports(t *testing.T) {
 	}
 	good := byName["good.mkv"]
 	if good["status"] != "encoded" || good["crf"] != "30" || good["crf_source"] != FromSearch || good["vmaf"] != "95.00" ||
-		good["vmaf_worst_5_percent"] != "93.00" || good["film_grain"] != "8" || good["speed"] != "4" || good["av1_bytes"] == "" || good["saved_percent"] != "40.0" ||
+		good["vmaf_worst_5_percent"] != "93.00" || good["film_grain"] != "8" || good["speed"] != "6" || good["av1_bytes"] == "" || good["saved_percent"] != "40.0" ||
 		good["batch_group"] == "" || good["encode_seconds"] == "" || !strings.HasSuffix(good["output_path"], "good.mkv") {
 		t.Errorf("encoded row: %v", good)
 	}

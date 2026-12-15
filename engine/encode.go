@@ -32,7 +32,7 @@ type EncodePreset string
 
 const (
 	// PresetSmall is the default: the smallest file that reaches VMAF 93,
-	// at speed 4; files that would go over their time budget are flagged.
+	// at speed 6; files that would go over their time budget use speed 8.
 	PresetSmall EncodePreset = "small"
 	// PresetStrict is small with a higher minimum, VMAF 94, and more
 	// patient with long encodes (up to 6× the running time).
@@ -51,7 +51,7 @@ func (p EncodePreset) Describe() string {
 	case PresetStrict:
 		return "small with a higher bar: VMAF 94 minimum, time budget up to 6× the running time"
 	default:
-		return "smallest file at VMAF 93 or better: speed 4, film grain 8; flags files over their time budget (1× the running time at 500 MB, up to 4× from 2 GB)"
+		return "smallest file at VMAF 93 or better: speed 6, film grain 8; speed 8 for files over their time budget (2.5× the running time up to 1.25 GB, up to 4× from 2 GB)"
 	}
 }
 
@@ -83,13 +83,14 @@ type EncodeOptions struct {
 	// target by less than this, instead of testing its neighbours.
 	CloseEnoughVMAF float64
 	// MaxEncodeRatio is the encode-time budget, as a multiple of the
-	// video's running time, judged from the sample encodes: a file that
-	// would take longer is flagged in its note (it is still encoded, at
-	// the same speed). 0 turns this off.
+	// video's running time, judged from the first sample encode: a file
+	// that would take longer is searched and encoded 2 speed steps
+	// faster, up to speed maxAutoSpeed, and flagged if it is still over.
+	// 0 turns this off.
 	MaxEncodeRatio float64
 	// EncodeRatioPerGB scales that cap with the original's size, since a
 	// small file has little to save: EncodeRatioPerGB × its size in GiB,
-	// at least 1× and at most MaxEncodeRatio. 0 uses MaxEncodeRatio for
+	// at least minEncodeRatio and at most MaxEncodeRatio. 0 uses MaxEncodeRatio for
 	// every file.
 	EncodeRatioPerGB float64
 	// FilmGrain is SVT-AV1's film-grain synthesis level (0 off, up to 50),
@@ -142,7 +143,7 @@ func DefaultEncodeOptions() EncodeOptions {
 func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 	o := EncodeOptions{
 		FFmpeg: "ffmpeg", FFprobe: "ffprobe",
-		Preset: 4, TargetVMAF: 93, LowVMAFMargin: 5, CRF: 30, MinCRF: 10, MaxCRF: 45,
+		Preset: 6, TargetVMAF: 93, LowVMAFMargin: 5, CRF: 30, MinCRF: 10, MaxCRF: 45,
 		CloseEnoughVMAF: 0.25, MaxEncodeRatio: 4, EncodeRatioPerGB: 2,
 		MinSizeBytes: 50 << 20, LeanBitsPerPixel: 0.05,
 		FilmGrain: 8, KeyframeSeconds: 10,
@@ -153,7 +154,7 @@ func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 	case PresetStrict:
 		o.TargetVMAF, o.MaxEncodeRatio = 94, 6
 	case removedPresetFast:
-		return o, errors.New("the fast preset was removed in 0.4.1: use small (speed 4), or -speed 6 for faster encodes")
+		return o, errors.New("the fast preset was removed in 0.4.1: small now encodes at speed 6, as fast did")
 	default:
 		return o, fmt.Errorf("unknown preset %q (choose small or strict)", p)
 	}
@@ -210,9 +211,9 @@ func (o EncodeOptions) Mode() string {
 		m := fmt.Sprintf("target VMAF %g, worst 5%% of frames ≥ %g (CRF %d–%d), speed %d, film grain %s", o.TargetVMAF, o.TargetVMAF-o.LowVMAFMargin, o.MinCRF, o.MaxCRF, o.Preset, grain)
 		if o.MaxEncodeRatio > 0 {
 			if o.EncodeRatioPerGB > 0 {
-				m += fmt.Sprintf(", time budget %g× the running time per GiB of original (1×–%g×)", o.EncodeRatioPerGB, o.MaxEncodeRatio)
+				m += fmt.Sprintf(", time budget %g× the running time per GiB of original (%g×–%g×), faster past it", o.EncodeRatioPerGB, min(minEncodeRatio, o.MaxEncodeRatio), o.MaxEncodeRatio)
 			} else {
-				m += fmt.Sprintf(", time budget %g× the running time", o.MaxEncodeRatio)
+				m += fmt.Sprintf(", time budget %g× the running time, faster past it", o.MaxEncodeRatio)
 			}
 		}
 		return m
@@ -748,6 +749,7 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 			return err
 		}
 		defer func() { _ = os.RemoveAll(work) }()
+		fp := o.fingerprint()
 		crf, err := chooseQuality(ctx, o, plan, batch, j, work, emit)
 		if err != nil {
 			return err
@@ -758,13 +760,16 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 			return nil
 		}
 		j.CRF = crf
+		if j.Speed > 0 { // sped up for the time budget
+			o.Preset = j.Speed
+		}
 		rechecked := j.ExtraSamples
 		worth, err := worthEncoding(ctx, o, j, emit)
 		if err != nil {
 			return err
 		}
 		if j.ExtraSamples != rechecked { // keep the re-check for later runs
-			if err := batch.store(j, o.fingerprint(), j.Group, j.CRF); err != nil {
+			if err := batch.store(j, fp, j.Group, j.CRF); err != nil {
 				return fmt.Errorf("saving the search cache: %w", err)
 			}
 		}
@@ -1131,7 +1136,12 @@ type searcher struct {
 	// lose the comparison; a failing CRF that loses ends the search (any
 	// passing CRF is lower, so bigger), with lost set.
 	loses func(r sampleResult) bool
-	lost  bool
+	// baseSpeed and baseRatio: the speed asked for and its predicted
+	// encode ratio, when the search starts faster because the speed
+	// costs measured so far put that speed well over the budget.
+	baseSpeed int
+	baseRatio float64
+	lost      bool
 	// subsample, above 1, scores only every subsample-th frame while
 	// searching, which is about that much faster; quality then scores
 	// its final pick on every frame.
@@ -1179,6 +1189,9 @@ func (s *searcher) search(ctx context.Context, lo, hi, start int) (int, sampleRe
 		if !pass && s.loses != nil && s.loses(r) {
 			s.lost = true
 			return mid, r, errLoses
+		}
+		if s.trials == 1 && s.tooSlow(r) {
+			return mid, r, errTooSlow
 		}
 		if pass && s.slack(r) < s.o.CloseEnoughVMAF {
 			best = mid
@@ -1279,7 +1292,20 @@ func encodeRatio(r sampleResult) float64 {
 }
 
 // minEncodeRatio is the lowest encode-time cap EncodeRatioPerGB gives.
-const minEncodeRatio = 1
+const minEncodeRatio = 2.5
+
+// maxAutoSpeed is the fastest speed the time budget steps up to.
+const maxAutoSpeed = 8
+
+// errTooSlow stops a search whose first try shows the encode would go
+// over its time budget at this speed.
+var errTooSlow = errors.New("encode too slow at this speed")
+
+// tooSlow reports whether an encode at this speed would go over the time
+// budget, with a faster speed left to try.
+func (s *searcher) tooSlow(r sampleResult) bool {
+	return s.o.MaxEncodeRatio > 0 && s.o.Preset < maxAutoSpeed && encodeRatio(r) > s.o.EncodeRatioLimit(s.fileBytes)
+}
 
 // EncodeRatioLimit is the encode-time cap, as a multiple of the running
 // time, for an original of size bytes (0: not known, MaxEncodeRatio).
@@ -1305,8 +1331,27 @@ func (s *searcher) overBudget(r sampleResult) string {
 // It returns -1 when the target is out of reach, and a note when the
 // encode would go over its time budget.
 func (s *searcher) quality(ctx context.Context, lo, hi, start int) (crf int, r sampleResult, note string, err error) {
-	crf, r, err = s.search(ctx, lo, hi, start)
-	note = s.overBudget(r)
+	from, fromRatio := s.o.Preset, 0.0
+	if s.baseSpeed > 0 && s.baseSpeed < from { // sped up before the search
+		from, fromRatio = s.baseSpeed, s.baseRatio
+	}
+	for {
+		crf, r, err = s.search(ctx, lo, hi, start)
+		if !errors.Is(err, errTooSlow) {
+			break
+		}
+		if s.o.Preset == from {
+			fromRatio = encodeRatio(r)
+		}
+		// Search again, faster, from the CRF tried: the time hardly
+		// depends on the CRF, the CRF found hardly on the speed.
+		s.o.Preset = min(s.o.Preset+2, maxAutoSpeed)
+		s.tried, s.trials, start = map[int]sampleResult{}, 0, crf
+	}
+	if s.o.Preset != from {
+		note = fmt.Sprintf("speed %d: speed %d would take about %.1f× the running time (budget %.3g×)", s.o.Preset, from, fromRatio, s.o.EncodeRatioLimit(s.fileBytes))
+	}
+	note = joinNotes(note, s.overBudget(r))
 	if errors.Is(err, errLoses) {
 		s.targetCRF = -1
 		return crf, r, note, nil

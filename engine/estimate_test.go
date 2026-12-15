@@ -50,14 +50,14 @@ func TestEstimateOneFilePerGroup(t *testing.T) {
 	}
 	// Each file's time is its running time × the measured speed cost.
 	b := loadBatchState(plan)
-	r, ok := b.predictRatio(4, pick.Info)
+	r, ok := b.predictRatio(6, pick.Info)
 	if want := time.Duration(3 * r * pick.Info.Duration * float64(time.Second)); !ok || (est.Time-want).Abs() > time.Microsecond {
 		t.Errorf("time %s, want %s", est.Time, want)
 	}
 
 	var out strings.Builder
 	WriteEstimate(&out, est)
-	for _, want := range []string{"from 1 tested file(s)", "Encode 3 files:", "tested b.mkv: CRF ", "speed 4", "to encode ("} {
+	for _, want := range []string{"from 1 tested file(s)", "Encode 3 files:", "tested b.mkv: CRF ", "speed 6", "to encode ("} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("no %q in:\n%s", want, out.String())
 		}
