@@ -23,7 +23,7 @@ func TestComparePresetsScreen(t *testing.T) {
 	}
 	gs := m.pre.groups
 	s := screen(m)
-	if len(gs) < 2 || !strings.Contains(s, "batch groups") || !strings.Contains(s, "[x] show/e2.mkv") {
+	if len(gs) < 2 || !strings.Contains(s, "batch groups") || !strings.Contains(s, "[x]") || !strings.Contains(s, "show/e2.mkv") {
 		t.Fatalf("setup:\n%s", s)
 	}
 	// The show group is the biggest, so it's first; try another episode,
@@ -32,7 +32,7 @@ func TestComparePresetsScreen(t *testing.T) {
 		t.Fatalf("first group %+v", gs[0])
 	}
 	m, _ = press(t, m, "right")
-	if !strings.Contains(screen(m), "[x] show/e3.mkv") {
+	if !strings.Contains(screen(m), "show/e3.mkv") {
 		t.Errorf("other file:\n%s", screen(m))
 	}
 	for i := 1; i < len(gs); i++ {

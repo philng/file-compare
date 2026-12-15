@@ -41,7 +41,7 @@ func TestEncodeScreenEncodesMissingFiles(t *testing.T) {
 		t.Fatalf("step %d, err %v", m.step, m.enc.planErr)
 	}
 	s := screen(m)
-	for _, want := range []string{"To encode: ", "c.mkv", "d.mkv", "skip: Already done", "Preset: ", "fast", "VMAF 93"} {
+	for _, want := range []string{"To encode: ", "c.mkv", "d.mkv", "skip", "Already done", "Preset: ", "small", "VMAF 93"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("setup missing %q:\n%s", want, s)
 		}

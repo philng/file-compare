@@ -223,9 +223,9 @@ func ResolutionClass(w, h int) string {
 // frameRateFamily puts 23.976–30 fps together, and 50–60 fps.
 func frameRateFamily(fps float64) string {
 	if fps > 32 {
-		return "50-60fps"
+		return "50-60 fps"
 	}
-	return "24-30fps"
+	return "24-30 fps"
 }
 
 // Grouper assigns files to batch groups: the nearest folder holding a
@@ -249,10 +249,14 @@ func (g *Grouper) Key(src *FileEntry, info *MediaInfo) string {
 	if dir, _, ok := findBatchMarker(g.root, src.Rel); ok {
 		return "folder:" + dir
 	}
-	class := fmt.Sprintf("%s %s %s hdr=%t", info.Codec, ResolutionClass(info.Width, info.Height), frameRateFamily(info.FrameRate), info.HDR())
+	dr := "SDR"
+	if info.HDR() {
+		dr = "HDR"
+	}
+	class := fmt.Sprintf("%s · %s · %s · %s", info.Codec, ResolutionClass(info.Width, info.Height), frameRateFamily(info.FrameRate), dr)
 	bpp := BitsPerPixel(src.Size, info)
 	if bpp <= 0 {
-		return class + " bpp?"
+		return class + " · bitrate unknown"
 	}
 	best, bestDist := -1.0, math.Log(groupBitsSpread)+1e-9
 	for _, a := range g.anchors[class] {
@@ -264,7 +268,8 @@ func (g *Grouper) Key(src *FileEntry, info *MediaInfo) string {
 		best = bpp
 		g.anchors[class] = append(g.anchors[class], bpp)
 	}
-	return fmt.Sprintf("%s %.3gbpp", class, best)
+	// 2 significant digits tell apart groups at least 30% apart.
+	return fmt.Sprintf("%s · %.2g bpp", class, best)
 }
 
 // chooseQuality sets j.CRF (and film grain, VMAF, prediction) for target

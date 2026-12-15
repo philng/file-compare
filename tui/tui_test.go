@@ -144,7 +144,8 @@ func runCmd(c tea.Cmd, limit time.Duration) tea.Msg {
 	}
 }
 
-func screen(m Model) string { return m.render() }
+// screen is the rendered view without colours.
+func screen(m Model) string { return ansi.Strip(m.render()) }
 
 func TestFullRunMovesWinners(t *testing.T) {
 	f := setup(t)
@@ -449,5 +450,37 @@ func TestReportWrapsInNarrowWindow(t *testing.T) {
 	view := ansi.Strip(m.report.View())
 	if !strings.Contains(strings.Join(strings.Fields(view), ""), "Est.time1h23m") {
 		t.Errorf("estimated time cut off:\n%s", view)
+	}
+}
+
+// Lists show the facts first, in aligned columns, and the file name last.
+func TestListsPutInfoBeforeNames(t *testing.T) {
+	f := setup(t)
+	m, _ := press(t, f.model(), "enter", "enter", "enter")
+	for _, w := range []int{60, 80, 120} {
+		mm, _ := m.Update(tea.WindowSizeMsg{Width: w, Height: 20})
+		s := screen(mm.(Model))
+		var header, row string
+		for _, l := range strings.Split(s, "\n") {
+			if strings.Contains(l, "Keep") && strings.Contains(l, "File") {
+				header = l
+			}
+			if strings.Contains(l, "a.mp4") {
+				row = l
+			}
+		}
+		if strings.Index(header, "Keep") > strings.Index(header, "Original") || strings.Index(header, "File") < strings.Index(header, "AV1") ||
+			!strings.HasPrefix(strings.TrimSpace(row), "AV1") || ansi.StringWidth(header) > w {
+			t.Errorf("%d columns: header %q, row %q", w, header, row)
+		}
+	}
+	m, _ = press(t, m, "e")
+	for _, l := range strings.Split(screen(m), "\n") {
+		if strings.Contains(l, "c.mkv") && !strings.HasPrefix(strings.TrimSpace(l), "encode") {
+			t.Errorf("encode list: %q", l)
+		}
+		if strings.Contains(l, "a.mp4") && !strings.HasPrefix(strings.TrimSpace(l), "skip") {
+			t.Errorf("encode list: %q", l)
+		}
 	}
 }

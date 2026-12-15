@@ -263,8 +263,9 @@ func (m Model) encodeSettingsLine() string {
 	if o.Batch {
 		batch = "on"
 	}
-	return fmt.Sprintf("Preset: %s · quality search: %s · speed %d · film grain %s · batch similar files: %s",
-		keyStyle.Render(string(m.enc.preset)), keyStyle.Render(search), o.Preset, grain, batch)
+	return fmt.Sprintf("Preset: %s · quality search: %s · speed %s · film grain %s · batch similar files: %s",
+		settingStyle.Render(string(m.enc.preset)), settingStyle.Render(search), settingStyle.Render(itoa(o.Preset)),
+		settingStyle.Render(grain), settingStyle.Render(batch))
 }
 
 func (m Model) renderEncode(b *strings.Builder) {
@@ -297,12 +298,15 @@ func (m Model) renderEncode(b *strings.Builder) {
 		}
 		fmt.Fprintf(b, "To encode: %s (%s) · already done or skipped: %d\n\n", okStyle.Render(itoa(len(queued))), engine.HumanSize(size), s.Skipped)
 		rows := max(3, m.height-16)
+		// Two columns: what happens and the size, then the file (and why
+		// it's skipped).
 		var lines []string
 		for _, j := range m.enc.plan.Jobs {
+			size := fmt.Sprintf("%10s", engine.HumanSize(j.Source.Size))
 			if j.Status == engine.EncodeQueued {
-				lines = append(lines, "  "+j.Name()+dimStyle.Render("  "+engine.HumanSize(j.Source.Size)))
+				lines = append(lines, "  "+okStyle.Render("encode")+"  "+infoStyle.Render(size)+"  "+j.Name())
 			} else {
-				lines = append(lines, dimStyle.Render("  "+j.Name()+"  skip: "+j.Note))
+				lines = append(lines, "  "+warnStyle.Render("skip  ")+"  "+dimStyle.Render(size+"  "+j.Name()+"  "+j.Note))
 			}
 		}
 		if len(lines) > rows {
