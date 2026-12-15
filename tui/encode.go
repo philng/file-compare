@@ -12,6 +12,7 @@ import (
 
 	"github.com/philng/file-compare/engine"
 	"github.com/philng/file-compare/internal/fftools"
+	"github.com/philng/file-compare/internal/settings"
 	"github.com/philng/file-compare/internal/tablestyle"
 )
 
@@ -41,8 +42,6 @@ type (
 type encodeState struct {
 	preset  engine.EncodePreset
 	opts    engine.EncodeOptions
-	search  bool // target-quality search on
-	batch   bool
 	plan    *engine.EncodePlan
 	planErr error
 	confirm bool
@@ -74,26 +73,22 @@ type encodeState struct {
 	ff ffmpegState
 }
 
-// initEncode sets the encode options from the config and saved settings.
-func (m *Model) initEncode(presetName string, searchOff bool, vmaf float64, crf int) {
-	p := engine.EncodePreset(presetName)
-	if _, err := engine.EncodeOptionsFor(p); err != nil || p == "" {
-		p = engine.PresetSmall
-	}
-	m.enc.preset, m.enc.search, m.enc.batch = p, !searchOff, true
-	m.applyPreset()
-	if vmaf > 0 && m.enc.search {
-		m.enc.opts.TargetVMAF = vmaf
-	}
-	if crf > 0 {
-		m.enc.opts.CRF = crf
-	}
+// initEncode sets the encode options from the saved settings and the
+// config.
+func (m *Model) initEncode(saved settings.Settings) {
+	m.enc.preset = saved.EncodePresetOrDefault()
+	m.applyPreset(saved.EncodeOptions(m.enc.preset))
 }
 
-// applyPreset resets the options to the preset's, keeping the programs,
-// the file selection, and the search and batch switches.
-func (m *Model) applyPreset() {
+// presetOptions are the current preset's options as they come.
+func (m Model) presetOptions() engine.EncodeOptions {
 	o, _ := engine.EncodeOptionsFor(m.enc.preset)
+	return o
+}
+
+// applyPreset sets the encode options to o, with the programs, the file
+// selection, the skip rules from the config, and the threshold.
+func (m *Model) applyPreset(o engine.EncodeOptions) {
 	if m.cfg.Encode.FFmpeg != "" {
 		o.FFmpeg = m.cfg.Encode.FFmpeg
 	}
@@ -108,10 +103,6 @@ func (m *Model) applyPreset() {
 	if v := m.cfg.Encode.LeanBitsPerPixel; v != 0 {
 		o.LeanBitsPerPixel = max(v, 0)
 	}
-	if !m.enc.search {
-		o.TargetVMAF = 0
-	}
-	o.Batch = m.enc.batch
 	o.ThresholdPercent = m.opts.ThresholdPercent
 	m.enc.opts = o
 }
@@ -244,36 +235,9 @@ func (m Model) handleEncodeKey(key string) (tea.Model, tea.Cmd) {
 		case "esc":
 			m.step = stepPreview
 			return m, nil
-		case "p":
-			m.enc.preset = nextPreset(m.enc.preset)
-			m.applyPreset()
 		case "s":
-			m.enc.search = !m.enc.search
-			if m.enc.search {
-				o, _ := engine.EncodeOptionsFor(m.enc.preset)
-				m.enc.opts.TargetVMAF = o.TargetVMAF
-			} else {
-				m.enc.opts.TargetVMAF = 0
-			}
-		case "+", "=", "-", "_":
-			up := key == "+" || key == "="
-			if m.enc.opts.TargetVMAF > 0 {
-				d := 0.5
-				if !up {
-					d = -0.5
-				}
-				m.enc.opts.TargetVMAF = min(99.5, max(80, m.enc.opts.TargetVMAF+d))
-			} else {
-				// A higher CRF is a smaller file, so + means better quality.
-				d := -1
-				if !up {
-					d = 1
-				}
-				m.enc.opts.CRF = min(63, max(1, m.enc.opts.CRF+d))
-			}
-		case "b":
-			m.enc.batch = !m.enc.batch
-			m.enc.opts.Batch = m.enc.batch
+			m.openSettings(stepEncodeSetup)
+			return m, nil
 		case "t":
 			if m.enc.plan != nil && len(m.enc.plan.Queued()) > 0 && m.enc.opts.TargetVMAF > 0 {
 				return m, m.startEstimate()
@@ -287,12 +251,8 @@ func (m Model) handleEncodeKey(key string) (tea.Model, tea.Cmd) {
 				m.enc.confirm = true
 			}
 			return m, nil
-		default:
-			return m, nil
 		}
-		m.enc.estimate, m.enc.estimateErr = nil, nil // for other settings
-		m.save()
-		return m, tea.Batch(m.buildEncodePlan(), m.checkTools())
+		return m, nil
 
 	case stepEncoding:
 		if key == "esc" && m.enc.cancel != nil {
@@ -319,18 +279,18 @@ func (m Model) encodeSettingsLine() string {
 	if o.TargetVMAF == 0 {
 		search = fmt.Sprintf("off, fixed CRF %d", o.CRF)
 	}
-	grain := engine.GrainLabel(o.FilmGrain)
-	batch := "off"
-	if o.Batch {
-		batch = "on"
+	speed := itoa(o.Preset)
+	if !o.FixedSpeed && o.TargetVMAF > 0 {
+		speed = "4–8 to fit the budget"
 	}
-	clips := "off"
-	if m.enc.clips {
-		clips = "on"
+	check := "off"
+	if o.CheckEvery > 0 && o.TargetVMAF > 0 {
+		check = engine.CheckStage(o.CheckEvery)
 	}
-	return fmt.Sprintf("Preset: %s · quality search: %s · speed %s · film grain %s · batch similar files: %s · clips to watch: %s",
-		settingStyle.Render(string(m.enc.preset)), settingStyle.Render(search), settingStyle.Render(itoa(o.Preset)),
-		settingStyle.Render(grain), settingStyle.Render(batch), settingStyle.Render(clips))
+	return fmt.Sprintf("Preset: %s · quality search: %s · speed %s · film grain %s · batch similar files: %s · quality check: %s · clips to watch: %s",
+		settingStyle.Render(string(m.enc.preset)), settingStyle.Render(search), settingStyle.Render(speed),
+		settingStyle.Render(engine.GrainLabel(o.FilmGrain)), settingStyle.Render(onOff(o.Batch)), settingStyle.Render(check),
+		settingStyle.Render(onOff(m.enc.clips)))
 }
 
 func (m Model) renderEncode(b *strings.Builder) {
@@ -382,14 +342,14 @@ func (m Model) renderEncode(b *strings.Builder) {
 			b.WriteString(warnStyle.Render(fmt.Sprintf("Encode %d files into %s? This can take hours; esc stops safely and a rerun continues. y/n", len(queued), m.dirs[1])))
 			return
 		}
-		adjust := "VMAF target"
-		if m.enc.opts.TargetVMAF == 0 {
-			adjust = "quality (CRF)"
+		var pairs []string
+		if len(queued) > 0 {
+			pairs = append(pairs, "enter", "start")
+			if m.enc.opts.TargetVMAF > 0 {
+				pairs = append(pairs, "t", "estimate", "v", "clips")
+			}
 		}
-		pairs := []string{"enter", "start", "p", "preset", "s", "quality search on/off", "+/-", adjust, "b", "batch", "t", "estimate", "v", "clips", "esc", "back", "q", "quit"}
-		if len(queued) == 0 {
-			pairs = pairs[2:]
-		}
+		pairs = append(pairs, "s", "settings", "esc", "back", "q", "quit")
 		b.WriteString(help(pairs...))
 
 	case stepEncoding:

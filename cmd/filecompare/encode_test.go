@@ -11,13 +11,22 @@ import (
 	"github.com/philng/file-compare/engine"
 	"github.com/philng/file-compare/internal/fakeff"
 	"github.com/philng/file-compare/internal/fftools"
+	"github.com/philng/file-compare/internal/settings"
 )
 
 // fakeFFmpeg is the fake ffmpeg/ffprobe (see internal/fakeff), built once.
 var fakeFFmpeg string
 
 func TestMain(m *testing.M) {
-	os.Exit(fakeff.MainWithBuild(m.Run, &fakeFFmpeg))
+	// Keep the app's saved settings of whoever runs the tests out of them.
+	dir, err := os.MkdirTemp("", "filecompare-config-")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("FILECOMPARE_CONFIG_DIR", dir)
+	code := fakeff.MainWithBuild(m.Run, &fakeFFmpeg)
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
 }
 
 func fakeFF(t *testing.T) (args []string, log func() string) {
@@ -321,8 +330,11 @@ func TestEstimateColours(t *testing.T) {
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	mk(t, filepath.Join(o, "a.mkv"), 100000)
 	ff, _ := fakeFF(t)
-	orig := interactive
-	defer func() { interactive = orig }()
+	orig, origColor := interactive, enableColor
+	defer func() { interactive, enableColor = orig, origColor }()
+	// The tests' output is never a console; on Windows it would refuse
+	// colours, so stand in for one that takes them.
+	enableColor = func() bool { return true }
 	for _, tc := range []struct {
 		terminal bool
 		noColor  string
@@ -414,5 +426,78 @@ func TestEncodeQualityCheck(t *testing.T) {
 				t.Errorf("%v: unexpected %q in:\n%s", tc.args, w, s)
 			}
 		}
+	}
+}
+
+// saveSettings saves the app's settings for one test.
+func saveSettings(t *testing.T, v settings.Settings) {
+	t.Helper()
+	t.Setenv("FILECOMPARE_CONFIG_DIR", t.TempDir())
+	if err := settings.DefaultStore().Save(v); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The command line starts from the settings saved in the app; flags
+// override them and -defaults ignores them.
+func TestEncodeUsesSavedSettings(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	mk(t, filepath.Join(o, "a.mkv"), 100000)
+	ff, _ := fakeFF(t)
+	var v settings.Settings
+	tuned := engine.DefaultEncodeOptions()
+	tuned.TargetVMAF, tuned.FilmGrain, tuned.CheckEvery, tuned.ThresholdPercent = 94.5, 12, 3, 20
+	v.SetEncode(engine.PresetSmall, tuned)
+	v.ThresholdPercent = 20
+	saveSettings(t, v)
+	for _, tc := range []struct {
+		args       []string
+		want, lack []string
+	}{
+		{nil, []string{"target VMAF 94.5", "film grain 12", "every 3rd frame", "Using the settings saved in the app"}, nil},
+		{[]string{"-film-grain", "4"}, []string{"target VMAF 94.5", "film grain 4"}, nil},
+		{[]string{"-defaults"}, []string{"target VMAF 93,", "film grain 8"}, []string{"Using the settings saved"}},
+		{[]string{"-preset", "strict"}, []string{"target VMAF 94,", "film grain 8"}, nil},
+	} {
+		var stdout, stderr bytes.Buffer
+		if code := run(append(append(append([]string{"encode", o, n, "-n"}, tc.args...), tiny...), ff...), &stdout, &stderr); code != 0 {
+			t.Fatalf("%v: exit %d: %s", tc.args, code, stderr.String())
+		}
+		s := stdout.String()
+		for _, w := range tc.want {
+			if !strings.Contains(s, w) {
+				t.Errorf("%v: missing %q in:\n%s", tc.args, w, s)
+			}
+		}
+		for _, w := range tc.lack {
+			if strings.Contains(s, w) {
+				t.Errorf("%v: unexpected %q in:\n%s", tc.args, w, s)
+			}
+		}
+	}
+}
+
+// Comparing uses the saved threshold and include-missing too.
+func TestCompareUsesSavedSettings(t *testing.T) {
+	base := t.TempDir()
+	o, n, out := filepath.Join(base, "o"), filepath.Join(base, "n"), filepath.Join(base, "out")
+	mk(t, filepath.Join(o, "a.mkv"), 1000)
+	mk(t, filepath.Join(n, "a.mkv"), 950) // the original is 5.3% larger
+	saveSettings(t, settings.Settings{ThresholdPercent: 5})
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{o, n, out, "-n"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	if s := stdout.String(); !strings.Contains(s, "within 5% of the AV1 size") || !strings.Contains(s, "Using the settings saved") ||
+		!strings.Contains(s, "Would move:             1") {
+		t.Errorf("saved threshold not used:\n%s", s)
+	}
+	stdout.Reset()
+	if code := run([]string{o, n, out, "-n", "-threshold", "15"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	if s := stdout.String(); strings.Contains(s, "Using the settings saved") {
+		t.Errorf("flag didn't override:\n%s", s)
 	}
 }

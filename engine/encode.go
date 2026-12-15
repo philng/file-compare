@@ -233,7 +233,7 @@ func (o EncodeOptions) Mode() string {
 			}
 		}
 		if o.CheckEvery > 0 {
-			m += ", each encode checked on " + checkStage(o.CheckEvery)
+			m += ", each encode checked on " + CheckStage(o.CheckEvery)
 		}
 		return m
 	}
@@ -938,7 +938,7 @@ func checkQuality(ctx context.Context, o EncodeOptions, j *EncodeJob, encoded st
 		return nil
 	}
 	defer func() { _ = os.RemoveAll(work) }()
-	stage := checkStage(o.CheckEvery)
+	stage := CheckStage(o.CheckEvery)
 	emit(EncodeEvent{Kind: EncodeCheck, CRF: j.CRF, Stage: stage})
 	scores, err := scoreVMAF(ctx, vmafRun{o: o, info: j.Info, work: work, grain: j.FilmGrain, log: "check.json",
 		encoded: encoded, ref: j.Source.Path, refStream: j.Info.VideoIndex, seconds: j.Info.Duration, subsample: o.CheckEvery,
@@ -961,8 +961,8 @@ func checkQuality(ctx context.Context, o EncodeOptions, j *EncodeJob, encoded st
 	return nil
 }
 
-// checkStage names the frames the quality check scores.
-func checkStage(every int) string {
+// CheckStage names the frames the quality check scores.
+func CheckStage(every int) string {
 	if every <= 1 {
 		return "every frame"
 	}

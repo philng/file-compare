@@ -8,6 +8,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+
+	"github.com/philng/file-compare/engine"
 )
 
 // Settings are the values remembered between runs.
@@ -22,6 +24,120 @@ type Settings struct {
 	EncodeSearchOff  bool    `json:"encode_search_off,omitempty"`
 	EncodeTargetVMAF float64 `json:"encode_target_vmaf,omitempty"`
 	EncodeCRF        int     `json:"encode_crf,omitempty"`
+	// Encode holds the encode settings changed from the preset's.
+	Encode EncodeChanges `json:"encode,omitzero"`
+}
+
+// EncodeChanges are encode settings that differ from the preset's; nil
+// keeps the preset's value.
+type EncodeChanges struct {
+	LowVMAFMargin    *float64 `json:"low_vmaf_margin,omitempty"`
+	MaxCRF           *int     `json:"max_crf,omitempty"`
+	MaxEncodeRatio   *float64 `json:"max_encode_ratio,omitempty"`
+	EncodeRatioPerGB *float64 `json:"encode_ratio_per_gb,omitempty"`
+	// Speed fixes every file's speed; nil picks the slowest that fits.
+	Speed      *int `json:"speed,omitempty"`
+	FilmGrain  *int `json:"film_grain,omitempty"`
+	CheckEvery *int `json:"check_every,omitempty"`
+	BatchOff   bool `json:"batch_off,omitempty"`
+}
+
+// EncodePresetOrDefault is the saved preset, or small.
+func (s Settings) EncodePresetOrDefault() engine.EncodePreset {
+	p := engine.EncodePreset(s.EncodePreset)
+	if _, err := engine.EncodeOptionsFor(p); err != nil || p == "" {
+		return engine.PresetSmall
+	}
+	return p
+}
+
+// EncodeOptions returns preset p's options (the saved preset if p is
+// empty) with the saved changes on top.
+func (s Settings) EncodeOptions(p engine.EncodePreset) engine.EncodeOptions {
+	if p == "" {
+		p = s.EncodePresetOrDefault()
+	}
+	o, err := engine.EncodeOptionsFor(p)
+	if err != nil {
+		o = engine.DefaultEncodeOptions()
+	}
+	if s.EncodeTargetVMAF > 0 {
+		o.TargetVMAF = s.EncodeTargetVMAF
+	}
+	if s.EncodeSearchOff {
+		o.TargetVMAF = 0
+	}
+	if s.EncodeCRF > 0 {
+		o.CRF = s.EncodeCRF
+	}
+	c := s.Encode
+	setF(&o.LowVMAFMargin, c.LowVMAFMargin)
+	setI(&o.MaxCRF, c.MaxCRF)
+	setF(&o.MaxEncodeRatio, c.MaxEncodeRatio)
+	setF(&o.EncodeRatioPerGB, c.EncodeRatioPerGB)
+	if c.Speed != nil {
+		o.Preset, o.FixedSpeed = *c.Speed, true
+	}
+	setI(&o.FilmGrain, c.FilmGrain)
+	setI(&o.CheckEvery, c.CheckEvery)
+	o.Batch = o.Batch && !c.BatchOff
+	o.MinCRF = min(o.MinCRF, o.MaxCRF)
+	return o
+}
+
+// SetEncode saves preset p and the ways o differs from it.
+func (s *Settings) SetEncode(p engine.EncodePreset, o engine.EncodeOptions) {
+	d, err := engine.EncodeOptionsFor(p)
+	if err != nil {
+		p, d = engine.PresetSmall, engine.DefaultEncodeOptions()
+	}
+	s.EncodePreset, s.EncodeSearchOff = string(p), o.TargetVMAF == 0
+	s.EncodeTargetVMAF, s.EncodeCRF = 0, 0
+	if o.TargetVMAF > 0 && o.TargetVMAF != d.TargetVMAF {
+		s.EncodeTargetVMAF = o.TargetVMAF
+	}
+	if o.CRF != d.CRF {
+		s.EncodeCRF = o.CRF
+	}
+	c := EncodeChanges{
+		LowVMAFMargin:    diff(o.LowVMAFMargin, d.LowVMAFMargin),
+		MaxCRF:           diff(o.MaxCRF, d.MaxCRF),
+		MaxEncodeRatio:   diff(o.MaxEncodeRatio, d.MaxEncodeRatio),
+		EncodeRatioPerGB: diff(o.EncodeRatioPerGB, d.EncodeRatioPerGB),
+		FilmGrain:        diff(o.FilmGrain, d.FilmGrain),
+		CheckEvery:       diff(o.CheckEvery, d.CheckEvery),
+		BatchOff:         !o.Batch,
+	}
+	if o.FixedSpeed {
+		c.Speed = &o.Preset
+	}
+	s.Encode = c
+}
+
+// EncodeChanged reports whether any encode setting differs from its
+// preset's.
+func (s Settings) EncodeChanged() bool {
+	return s.EncodeSearchOff || s.EncodeTargetVMAF > 0 || s.EncodeCRF > 0 || s.Encode != (EncodeChanges{}) ||
+		(s.EncodePreset != "" && s.EncodePreset != string(engine.PresetSmall))
+}
+
+func diff[T comparable](v, def T) *T {
+	if v == def {
+		return nil
+	}
+	return &v
+}
+
+func setF(dst *float64, v *float64) {
+	if v != nil {
+		*dst = *v
+	}
+}
+
+func setI(dst *int, v *int) {
+	if v != nil {
+		*dst = *v
+	}
 }
 
 // Store reads and writes Settings at Path. A zero Path disables saving.

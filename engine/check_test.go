@@ -164,7 +164,7 @@ func TestOrdinal(t *testing.T) {
 			t.Errorf("ordinal(%d) = %s", n, got)
 		}
 	}
-	if checkStage(1) != "every frame" || checkStage(10) != "every 10th frame" {
-		t.Error(checkStage(1), checkStage(10))
+	if CheckStage(1) != "every frame" || CheckStage(10) != "every 10th frame" {
+		t.Error(CheckStage(1), CheckStage(10))
 	}
 }

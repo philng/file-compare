@@ -8,10 +8,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// enableColor turns on ANSI escape handling for the console, so colours
+// enableConsoleColor turns on ANSI escape handling for the console, so colours
 // and line clears work in older Windows consoles too. It reports whether
 // the console handles them.
-func enableColor() bool {
+func enableConsoleColor() bool {
 	h := windows.Handle(os.Stdout.Fd())
 	var mode uint32
 	if err := windows.GetConsoleMode(h, &mode); err != nil {

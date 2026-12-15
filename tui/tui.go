@@ -52,6 +52,7 @@ const (
 	stepEncodeSetup
 	stepEncoding
 	stepEncodeDone
+	stepSettings
 )
 
 var stepTitles = [...]string{
@@ -127,6 +128,10 @@ type Model struct {
 	quitting bool
 
 	enc encodeState
+
+	// The settings page: the row chosen, and the screen to go back to.
+	settingsRow  int
+	settingsFrom step
 }
 
 // New builds the model. If all three folders are known it still starts at
@@ -158,7 +163,7 @@ func New(cfg Config) Model {
 	// at the window's edge, where the estimated time column sat.
 	m.report.SoftWrap = true
 	m.table = table.New(table.WithFocused(true))
-	m.initEncode(saved.EncodePreset, saved.EncodeSearchOff, saved.EncodeTargetVMAF, saved.EncodeCRF)
+	m.initEncode(saved)
 	m.gotoPicker(stepOriginal)
 	return m
 }
@@ -169,12 +174,12 @@ func (m *Model) gotoPicker(s step) {
 }
 
 func (m *Model) save() {
-	_ = m.cfg.Store.Save(settings.Settings{
+	s := settings.Settings{
 		Original: m.dirs[0], New: m.dirs[1], Output: m.dirs[2],
 		ThresholdPercent: m.opts.ThresholdPercent, IncludeMissing: m.opts.IncludeMissing,
-		EncodePreset: string(m.enc.preset), EncodeSearchOff: !m.enc.search,
-		EncodeTargetVMAF: m.enc.opts.TargetVMAF, EncodeCRF: m.enc.opts.CRF,
-	})
+	}
+	s.SetEncode(m.enc.preset, m.enc.opts)
+	_ = m.cfg.Store.Save(s)
 }
 
 func (m Model) now() time.Time {
@@ -297,6 +302,9 @@ func (m Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.quitting = true
 		return m, tea.Quit
 	}
+	if m.step == stepSettings {
+		return m.handleSettingsKey(key)
+	}
 	if m.step >= stepEncodeSetup {
 		if m.step == stepEncodeDone && key != "enter" && key != "esc" && key != "q" {
 			return m.forward(k)
@@ -352,14 +360,9 @@ func (m Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case "r":
 			m.confirm = true
 			return m, nil
-		case "+", "=", "-", "_":
-			delta := 1.0
-			if key == "-" || key == "_" {
-				delta = -1
-			}
-			m.opts.ThresholdPercent = max(0, m.opts.ThresholdPercent+delta)
-			m.save()
-			return m, m.buildPlan()
+		case "s":
+			m.openSettings(stepPreview)
+			return m, nil
 		case "w":
 			m.showWarnings = !m.showWarnings && len(m.plan.Warnings) > 0
 			return m, nil
@@ -367,10 +370,6 @@ func (m Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.step, m.enc.plan, m.enc.planErr, m.enc.confirm = stepEncodeSetup, nil, nil, false
 			m.enc.ff = ffmpegState{}
 			return m, tea.Batch(m.buildEncodePlan(), m.checkTools())
-		case "c":
-			m.opts.IncludeMissing = !m.opts.IncludeMissing
-			m.save()
-			return m, m.buildPlan()
 		}
 		return m.forward(k)
 
@@ -651,7 +650,7 @@ func (m Model) render() string {
 			b.WriteString(warnStyle.Render(fmt.Sprintf("Move %d files (%s) into %s? The other copy of each stays where it is. Nothing is overwritten. y/n",
 				s.Planned, engine.HumanSize(plannedBytes(m.plan)), m.dirs[2])))
 		} else {
-			pairs := []string{"↑↓", "scroll", "d", "dry run", "r", "run", "+/-", "threshold", "c", "include missing", "e", "encode missing AV1"}
+			pairs := []string{"↑↓", "scroll", "d", "dry run", "r", "run", "e", "encode missing AV1", "s", "settings"}
 			if len(m.plan.Warnings) > 0 {
 				pairs = append(pairs, "w", "skipped items")
 			}
@@ -710,6 +709,8 @@ func (m Model) render() string {
 		b.WriteString(help("↑↓", "scroll", "enter", "back to preview", "q", "quit"))
 	case stepEncodeSetup, stepEncoding, stepEncodeDone:
 		m.renderEncode(&b)
+	case stepSettings:
+		m.renderSettings(&b)
 	}
 	return b.String()
 }
