@@ -245,14 +245,18 @@ func TestRedosAreCapped(t *testing.T) {
 	}
 }
 
-// Once 2 of a batch group's last 4 files fell short at first, later
-// files of the group are searched no higher than a CRF that held.
-func TestGroupFallsBackToASafeCRF(t *testing.T) {
+// Once 2 of a batch group's last 4 files fell short at first, the
+// samples of later files must beat the target by the gap seen, so they
+// hold the first time, each at its own CRF (no cap for the group).
+func TestGroupRaisesTheBarAfterMisses(t *testing.T) {
 	base := t.TempDir()
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
-	for _, ep := range []string{"e1", "e2", "e3", "e4"} {
+	for _, ep := range []string{"e1", "e2", "e3"} {
 		makeVideoFile(t, filepath.Join(o, "s1", ep+".mkv"), 110, 100000)
 	}
+	// e4 compresses better: with a cap at the CRF that held for e1 it
+	// would be held back; with a margin it goes higher.
+	makeVideoFile(t, filepath.Join(o, "s1", "e4.mkv"), 114, 100000)
 	opts, _ := fakeOptions(t, fakeDefaults())
 	t.Setenv(fakeff.EnvFullVMAFDrop, "3")
 	plan, err := BuildEncodePlan(o, n, "", opts)
@@ -280,12 +284,46 @@ func TestGroupFallsBackToASafeCRF(t *testing.T) {
 			t.Errorf("%s: %d redos, CRF %d", ep, j.Redos, j.CRF)
 		}
 	}
+	// The whole file scores 3 under the samples: they must reach 96.1.
 	for _, ep := range []string{"s1/e3.mkv", "s1/e4.mkv"} {
-		if j := byName[ep]; j.Redos != 0 || j.CRF > held {
-			t.Errorf("%s: %d redos, CRF %d (held at %d)", ep, j.Redos, j.CRF, held)
+		j := byName[ep]
+		if j.Redos != 0 || j.VMAF < 96.1-1e-9 || j.CheckVMAF < 93 {
+			t.Errorf("%s: %d redos, CRF %d, samples %.2f, whole file %.2f", ep, j.Redos, j.CRF, j.VMAF, j.CheckVMAF)
 		}
 	}
-	if len(notes) != 2 || !strings.Contains(notes[0], fmt.Sprintf("2 of the last 2 checked files of this batch group fell short on the whole file: searching no higher than CRF %d", held)) {
+	if e3, e4 := byName["s1/e3.mkv"], byName["s1/e4.mkv"]; e3.CRF != held || e4.CRF <= held {
+		t.Errorf("e3 at CRF %d, e4 at %d; e1 held at %d", e3.CRF, e4.CRF, held)
+	}
+	if len(notes) != 2 || !strings.Contains(notes[0], "2 of the last 2 checked files of this batch group fell short on the whole file, their samples overrating it by up to 3.00") ||
+		!strings.Contains(notes[0], "the samples must beat the target by 3.10") {
 		t.Errorf("notes %q", notes)
+	}
+}
+
+// A margin out of reach falls back to the target itself rather than
+// skipping the file.
+func TestUnreachableMarginFallsBack(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	for _, ep := range []string{"e1", "e2", "e3"} {
+		makeVideoFile(t, filepath.Join(o, "s1", ep+".mkv"), 110, 100000)
+	}
+	opts, _ := fakeOptions(t, fakeDefaults())
+	opts.MinCRF = 20 // 110 - 0.5 × 20 = 100: VMAF 95 + 6 is out of reach
+	t.Setenv(fakeff.EnvFullVMAFDrop, "6")
+	plan, err := BuildEncodePlan(o, n, "", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fellBack bool
+	if err := RunEncode(context.Background(), plan, EncodeRunOptions{OnEvent: func(e EncodeEvent) {
+		if e.Kind == EncodeSearchNote && strings.Contains(e.Stage, "the margin is out of reach") && e.Job.Source.Rel == "s1/e3.mkv" {
+			fellBack = true
+		}
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if j := plan.Jobs[2]; !fellBack || j.Status != EncodeDone {
+		t.Errorf("fell back %v; e3 %s: %s", fellBack, j.Status, j.Note)
 	}
 }

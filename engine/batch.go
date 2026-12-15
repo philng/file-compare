@@ -99,8 +99,9 @@ type samplePoint struct {
 // encode at a given speed and CRF measures: the samples taken and the
 // encoder's own settings. The search settings (target, floor, range,
 // budget) are left out, so measurements outlive changes to them.
-func (o EncodeOptions) encoderFingerprint(grain int) string {
-	return fmt.Sprintf("p1 grain=%d kf=%g samples=%dx%g sub=%d", grain, o.KeyframeSeconds, o.Samples, o.SampleSeconds, searchSubsample)
+func (o EncodeOptions) encoderFingerprint(grain int, info *MediaInfo) string {
+	n, secs := o.samplePlan(info) // the samples this file is measured on
+	return fmt.Sprintf("p1 grain=%d kf=%g samples=%dx%g sub=%d", grain, o.KeyframeSeconds, n, secs, searchSubsample)
 }
 
 // knownPoint returns a saved measurement of j at this speed and CRF,
@@ -166,21 +167,22 @@ type batchState struct {
 	groups    map[string]groupChoice
 	grouping  *Grouper
 	// checks are each group's quality-check results this run, oldest
-	// first (see safeCRF).
+	// first (see safeMargin).
 	checks map[string][]groupCheck
 }
 
 // groupCheck is one file's quality-check result: whether its first encode
-// passed, and the CRF it ended at and whether that passed.
+// passed, and by how much its samples overrated that encode (gap on the
+// mean VMAF, lowGap on the worst 5%; 0 if they didn't).
 type groupCheck struct {
 	firstPassed bool
-	crf         int
-	passed      bool
+	gap, lowGap float64
 }
 
 // safeAfter and safeWindow: once safeAfter of a group's last safeWindow
-// checked files fell short in the quality check, later files of the
-// group are searched no higher than a CRF that held (see safeCRF).
+// checked files fell short in the quality check, the samples of later
+// files of the group must beat the target by the gap seen (see
+// safeMargin).
 const (
 	safeAfter  = 2
 	safeWindow = 4
@@ -194,17 +196,20 @@ func (b *batchState) recordCheck(j *EncodeJob) {
 	if b.checks == nil {
 		b.checks = map[string][]groupCheck{}
 	}
-	b.checks[j.Group] = append(b.checks[j.Group], groupCheck{firstPassed: j.Redos == 0 && !j.CheckShort, crf: j.CRF, passed: !j.CheckShort})
+	b.checks[j.Group] = append(b.checks[j.Group], groupCheck{firstPassed: j.Redos == 0 && !j.CheckShort, gap: j.firstGap, lowGap: j.firstLowGap})
 }
 
-// safeCRF is the highest CRF a file's search may pick because its group
-// keeps falling short in the quality check: once safeAfter of the group's
-// last safeWindow checked files fell short at first, the lowest CRF that
-// held among them. 0 means no limit. The file's group is worked out the
-// way chooseQuality does, and set on j.
-func (b *batchState) safeCRF(j *EncodeJob, root string) (int, string) {
+// safeMargin is how much a file's samples must beat the target by,
+// because its group keeps falling short in the quality check: once
+// safeAfter of the group's last safeWindow checked files fell short at
+// first, the largest gap between those files' samples and their whole
+// file, plus redoGapMargin, on the mean (gap) and on the worst 5%
+// (lowGap). Each file still searches its own CRF; only the bar rises.
+// 0, 0 means no margin. The file's group is worked out the way
+// chooseQuality does, and set on j.
+func (b *batchState) safeMargin(j *EncodeJob, root string) (gap, lowGap float64, why string) {
 	if len(b.checks) == 0 || j.Info == nil {
-		return 0, ""
+		return 0, 0, ""
 	}
 	group := j.Group
 	if group == "" {
@@ -215,19 +220,19 @@ func (b *batchState) safeCRF(j *EncodeJob, root string) (int, string) {
 	if len(last) > safeWindow {
 		last = last[len(last)-safeWindow:]
 	}
-	fails, limit := 0, 0
+	fails := 0
 	for _, c := range last {
 		if !c.firstPassed {
 			fails++
-		}
-		if c.passed && (limit == 0 || c.crf < limit) {
-			limit = c.crf
+			gap, lowGap = max(gap, c.gap), max(lowGap, c.lowGap)
 		}
 	}
-	if fails < safeAfter || limit == 0 {
-		return 0, ""
+	if fails < safeAfter {
+		return 0, 0, ""
 	}
-	return limit, fmt.Sprintf("%d of the last %d checked files of this batch group fell short on the whole file: searching no higher than CRF %d, which held", fails, len(last), limit)
+	gap, lowGap = gap+redoGapMargin, lowGap+redoGapMargin
+	return gap, lowGap, fmt.Sprintf("%d of the last %d checked files of this batch group fell short on the whole file, their samples overrating it by up to %.2f (worst 5%%: %.2f): the samples must beat the target by %.2f (worst 5%% by %.2f)",
+		fails, len(last), gap-redoGapMargin, lowGap-redoGapMargin, gap, lowGap)
 }
 
 // remember records the CRF and speed a group's file settled on, for
@@ -255,7 +260,7 @@ type groupChoice struct {
 func (o EncodeOptions) fingerprint() string {
 	return fmt.Sprintf("v9 vmaf=%g low=%g crf=%d-%d speed=%d grain=%d kf=%g samples=%dx%g close=%g ratio=%g pergb=%g",
 		o.TargetVMAF, o.LowVMAFMargin, o.MinCRF, o.MaxCRF, o.Preset, o.FilmGrain, o.KeyframeSeconds, o.Samples, o.SampleSeconds,
-		o.CloseEnoughVMAF, o.MaxEncodeRatio, o.EncodeRatioPerGB) + fmt.Sprintf(" fixed=%v", o.FixedSpeed)
+		o.CloseEnoughVMAF, o.MaxEncodeRatio, o.EncodeRatioPerGB) + fmt.Sprintf(" fixed=%v share=%g", o.FixedSpeed, o.MaxSampleShare)
 }
 
 func loadBatchState(plan *EncodePlan) *batchState {
@@ -462,7 +467,7 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 	if o.Preset != origSpeed {
 		emit(EncodeEvent{Kind: EncodeSearchNote, Stage: speedPredictionNote(origSpeed, o.Preset, baseRatio, o.EncodeRatioLimit(j.Source.Size))})
 	}
-	efp := o.encoderFingerprint(j.FilmGrain)
+	efp := o.encoderFingerprint(j.FilmGrain, j.Info)
 	s := &searcher{o: o, info: j.Info, work: work, grain: j.FilmGrain, emit: emit, tried: map[int]sampleResult{}, why: why,
 		loadSamples: func() ([]sample, error) { return extractSamples(ctx, o, j.Source.Path, j.Info, work) },
 		known:       func(speed, crf int) (sampleResult, bool) { return b.knownPoint(j, efp, speed, crf) },

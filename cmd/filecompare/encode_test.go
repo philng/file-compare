@@ -540,3 +540,33 @@ func TestCompareUsesSavedSettings(t *testing.T) {
 		t.Errorf("flag didn't override:\n%s", s)
 	}
 }
+
+// Samples are capped at a share of the running time; -max-sample-share
+// changes it, 0 turns it off.
+func TestEncodeMaxSampleShare(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{nil, "-t 18.000"}, // the fake runs 10 minutes: 12% is 4 × 18 s
+		{[]string{"-max-sample-share", "0"}, "-t 20.000"},
+		{[]string{"-max-sample-share", "0.1"}, "-t 15.000"},
+	} {
+		base := t.TempDir()
+		o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+		mk(t, filepath.Join(o, "a.mp4"), 100000)
+		ff, log := fakeFF(t)
+		var stdout, stderr bytes.Buffer
+		args := append(append(append([]string{"encode", o, n}, tiny...), ff...), tc.args...)
+		if code := run(args, &stdout, &stderr); code != 0 {
+			t.Fatalf("%v: exit %d: %s", tc.args, code, stderr.String())
+		}
+		if l := log(); !strings.Contains(l, tc.want) {
+			t.Errorf("%v: no %q in the ffmpeg runs", tc.args, tc.want)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"encode", "-max-sample-share", "2", t.TempDir(), t.TempDir()}, &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "share of the running time") {
+		t.Errorf("share 2: exit %d, %s", code, stderr.String())
+	}
+}
