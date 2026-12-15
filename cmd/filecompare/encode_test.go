@@ -330,8 +330,11 @@ func TestEstimateColours(t *testing.T) {
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	mk(t, filepath.Join(o, "a.mkv"), 100000)
 	ff, _ := fakeFF(t)
-	orig := interactive
-	defer func() { interactive = orig }()
+	orig, origColor := interactive, enableColor
+	defer func() { interactive, enableColor = orig, origColor }()
+	// The tests' output is never a console; on Windows it would refuse
+	// colours, so stand in for one that takes them.
+	enableColor = func() bool { return true }
 	for _, tc := range []struct {
 		terminal bool
 		noColor  string

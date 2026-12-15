@@ -18,6 +18,10 @@ import (
 	"github.com/philng/file-compare/internal/tablestyle"
 )
 
+// enableColor turns on colours in the console if it can (a variable so
+// tests can stand in for a console).
+var enableColor = enableConsoleColor
+
 const encodeUsage = `Usage: filecompare encode [options] ORIGINAL NEW [OUTPUT]
 
 Encodes each video in ORIGINAL to AV1 (SVT-AV1, 10-bit, MKV) with ffmpeg and
