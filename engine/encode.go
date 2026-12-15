@@ -179,7 +179,7 @@ func DefaultEncodeOptions() EncodeOptions {
 func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 	o := EncodeOptions{
 		FFmpeg: "ffmpeg", FFprobe: "ffprobe",
-		Preset: 4, TargetVMAF: 93, LowVMAFMargin: 5, CRF: 30, MinCRF: 10, MaxCRF: 55,
+		Preset: 4, TargetVMAF: 93, LowVMAFMargin: 5, CRF: 30, MinCRF: 10, MaxCRF: 34,
 		KneePercent: 10, CloseEnoughVMAF: 0.25, MaxEncodeRatio: 4, EncodeRatioPerGB: 2,
 		MinSizeBytes: 50 << 20, LeanBitsPerPixel: 0.05,
 		FilmGrain: 8, KeyframeSeconds: 10,
@@ -1486,6 +1486,20 @@ func (s *searcher) slack(r sampleResult) float64 {
 	return min(r.vmaf-s.o.TargetVMAF, r.low-(s.o.TargetVMAF-s.o.LowVMAFMargin))
 }
 
+// upscaleBox is the frame a source smaller than 1080p is scaled up into
+// for scoring, "1920:1080" (or "1080:1920" for portrait); ok is false
+// for 1080p and larger. A letterboxed 1920×800 film fills the width
+// already, so it isn't upscaled.
+func upscaleBox(w, h int) (string, bool) {
+	if w <= 0 || h <= 0 {
+		return "", false
+	}
+	if w >= h {
+		return "1920:1080", w < 1920 && h < 1080
+	}
+	return "1080:1920", h < 1920 && w < 1080
+}
+
 // SearchStartCRF is the CRF the quality search tries first for a video
 // of this size: about where SVT-AV1 reaches VMAF 94–95 on typical
 // material. Sources under 1080p are scored upscaled to 1080p, which
@@ -1764,11 +1778,12 @@ func (s *searcher) vmaf(ctx context.Context, encoded string, smp sample, subsamp
 		opts += ":model=version=vmaf_4k_v0.6.1"
 	}
 	// The 1080p model assumes a 1080p picture on a TV. Smaller sources are
-	// watched upscaled, so score them that way: both sides are scaled to
-	// 1080 lines (bicubic, like a typical player) before comparing.
+	// watched upscaled, so score them that way: both sides are scaled
+	// (bicubic, like a typical player) to fill a 1920×1080 frame, or
+	// 1080×1920 for portrait video, keeping the shape.
 	prep := "setpts=PTS-STARTPTS,format=yuv420p10le"
-	if s.info.Height > 0 && s.info.Height < 1080 && s.info.Width <= 2560 {
-		prep += ",scale=-2:1080:flags=bicubic"
+	if box, ok := upscaleBox(s.info.Width, s.info.Height); ok {
+		prep += ",scale=" + box + ":force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic"
 	}
 	filter := "[0:v]" + prep + "[dis];[1:v]" + prep + "[ref];[dis][ref]libvmaf=" + opts
 	args := []string{"-hide_banner", "-nostdin"}

@@ -27,7 +27,7 @@ func TestSearchFindsHighestPassingCRFQuickly(t *testing.T) {
 			before := len(cmds())
 			res, err := ComparePresets(context.Background(), []string{f}, PresetCompareOptions{
 				FFmpeg: opts.FFmpeg, FFprobe: opts.FFprobe, Presets: []EncodePreset{PresetSmall},
-				Adjust: func(o *EncodeOptions) { o.MaxVMAFDrop = 0 }}) // the target search alone
+				Adjust: func(o *EncodeOptions) { o.MaxVMAFDrop, o.MaxCRF = 0, 55 }}) // the target search alone, over 10–55 (past the default cap of 34)
 			if err != nil {
 				t.Fatal(err)
 			}

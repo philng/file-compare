@@ -35,9 +35,10 @@ func TestComparePresets(t *testing.T) {
 	}{
 		// 4 samples × 20 s of a 600 s, 600000-byte file: 80000 bytes;
 		// the fake shrinks them to (60 - CRF) / 50. Strict's VMAF 94
-		// needs a CRF 2 lower than small's 93.
+		// needs a CRF 2 lower than small's 93. The cartoon would pass at
+		// 38 and 36, but CRF 34 is the cap.
 		{a, PresetSmall, 34, 41600}, {a, PresetStrict, 32, 44800},
-		{b, PresetSmall, 38, 35200}, {b, PresetStrict, 36, 38400},
+		{b, PresetSmall, 34, 41600}, {b, PresetStrict, 34, 41600},
 	}
 	for i, w := range want {
 		r := res[i]

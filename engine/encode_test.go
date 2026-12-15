@@ -79,7 +79,7 @@ func fixedCRF(crf int) EncodeOptions {
 func TestPresets(t *testing.T) {
 	c, err := EncodeOptionsFor(PresetSmall)
 	if err != nil || c.Preset != 4 || c.TargetVMAF != 93 || c.FilmGrain != 8 || c.KeyframeSeconds != 10 || c.MaxVMAFDrop != 0 ||
-		c.MaxEncodeRatio != 4 || c.EncodeRatioPerGB != 2 || !reflect.DeepEqual(c, DefaultEncodeOptions()) {
+		c.MaxEncodeRatio != 4 || c.EncodeRatioPerGB != 2 || c.MinCRF != 10 || c.MaxCRF != 34 || !reflect.DeepEqual(c, DefaultEncodeOptions()) {
 		t.Errorf("small = %+v, %v", c, err)
 	}
 	if d, err := EncodeOptionsFor(""); err != nil || !reflect.DeepEqual(d, c) {
