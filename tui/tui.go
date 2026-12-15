@@ -294,9 +294,7 @@ func (m Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.step == stepEncoding {
-			if m.enc.cancel != nil {
-				m.enc.cancel()
-			}
+			m.stopKeyPressed(key)
 			return m, nil
 		}
 		m.quitting = true

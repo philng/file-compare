@@ -45,7 +45,11 @@ type encodeState struct {
 	plan    *engine.EncodePlan
 	planErr error
 	confirm bool
-	cancel  context.CancelFunc
+	cancel  context.CancelCauseFunc
+	// stopKey is the key that asked to stop a running encode, waiting for
+	// y; stopped says what stopped it, for the done screen.
+	stopKey string
+	stopped string
 	events  chan tea.Msg
 	// current file: search steps so far and the latest progress
 	current *engine.EncodeJob
@@ -119,8 +123,8 @@ func (m Model) buildEncodePlan() tea.Cmd {
 }
 
 func (m *Model) startEncode() tea.Cmd {
-	ctx, cancel := context.WithCancel(context.Background())
-	m.enc.cancel, m.step = cancel, stepEncoding
+	ctx, cancel := context.WithCancelCause(context.Background())
+	m.enc.cancel, m.step, m.enc.stopKey, m.enc.stopped = cancel, stepEncoding, "", ""
 	m.enc.current, m.enc.steps, m.enc.prog, m.enc.index, m.enc.runErr = nil, nil, engine.EncodeEvent{}, 0, nil
 	m.enc.total = len(m.enc.plan.Queued())
 	m.enc.started = m.now()
@@ -148,8 +152,8 @@ func (m *Model) startEncode() tea.Cmd {
 // startEstimate tests one typical file of each batch group in the
 // background, showing its progress on the encoding screen.
 func (m *Model) startEstimate() tea.Cmd {
-	ctx, cancel := context.WithCancel(context.Background())
-	m.enc.cancel, m.step, m.enc.estimating = cancel, stepEncoding, true
+	ctx, cancel := context.WithCancelCause(context.Background())
+	m.enc.cancel, m.step, m.enc.estimating, m.enc.stopKey, m.enc.stopped = cancel, stepEncoding, true, "", ""
 	m.enc.current, m.enc.steps, m.enc.prog, m.enc.index, m.enc.total = nil, nil, engine.EncodeEvent{}, 0, 0
 	m.enc.estimate, m.enc.estimateErr = nil, nil
 	m.enc.started = m.now()
@@ -258,9 +262,7 @@ func (m Model) handleEncodeKey(key string) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case stepEncoding:
-		if key == "esc" && m.enc.cancel != nil {
-			m.enc.cancel()
-		}
+		m.stopKeyPressed(key)
 		return m, nil
 
 	case stepEncodeDone:
@@ -403,7 +405,9 @@ func (m Model) renderEncode(b *strings.Builder) {
 		frac := done / float64(max(1, m.enc.total))
 		b.WriteString("\nOverall " + dimStyle.Render(fmt.Sprintf("%d files", m.enc.total)+etaText(m.now().Sub(m.enc.started), frac)) + "\n")
 		b.WriteString(m.bar.ViewAs(frac) + "\n\n")
-		if m.enc.estimating {
+		if m.enc.stopKey != "" {
+			b.WriteString(warnStyle.Render(fmt.Sprintf("Stop encoding (%s pressed)? The file in progress is discarded; finished files are kept. y/n", m.enc.stopKey)) + "\n")
+		} else if m.enc.estimating {
 			b.WriteString(help("esc", "stop the estimate (tested files stay in the cache)"))
 		} else {
 			b.WriteString(help("esc", "stop (the file in progress is discarded; finished files are kept)"))
@@ -414,6 +418,9 @@ func (m Model) renderEncode(b *strings.Builder) {
 		if m.enc.runErr != nil {
 			if m.enc.runErr == context.Canceled {
 				heading = warnStyle.Render("Stopped. Run it again to continue where it left off.")
+				if m.enc.stopped != "" {
+					heading = warnStyle.Render("Stopped (" + m.enc.stopped + "). Run it again to continue where it left off.")
+				}
 			} else {
 				heading = errStyle.Render("Error: " + m.enc.runErr.Error())
 				if errors.Is(m.enc.runErr, engine.ErrTools) {
@@ -568,4 +575,28 @@ func closeSearchLog(l *engine.SearchLog) string {
 		return ""
 	}
 	return l.Path()
+}
+
+// stopKeyPressed handles a key on the running encode screen. An estimate
+// stops at once on esc or ctrl+c. An encode, which can run for hours, asks
+// first: esc or ctrl+c asks "Stop encoding? y/n", y stops it, and any
+// other key carries on, so one stray key can't end a run.
+func (m *Model) stopKeyPressed(key string) {
+	if m.enc.cancel == nil {
+		return
+	}
+	stopKey := key == "esc" || key == "ctrl+c"
+	switch {
+	case m.enc.estimating && stopKey:
+		m.enc.stopped = key + " pressed"
+		m.enc.cancel(errors.New("stopped in the app: " + m.enc.stopped))
+	case m.enc.stopKey != "" && (key == "y" || key == "Y"):
+		m.enc.stopped = fmt.Sprintf("%s, then y, at %s", m.enc.stopKey, m.now().Format("15:04"))
+		m.enc.cancel(errors.New("stopped in the app: " + m.enc.stopped))
+		m.enc.stopKey = ""
+	case m.enc.stopKey != "":
+		m.enc.stopKey = "" // anything else: carry on
+	case stopKey:
+		m.enc.stopKey = key
+	}
 }

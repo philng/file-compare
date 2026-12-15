@@ -693,7 +693,7 @@ func RunEncode(ctx context.Context, plan *EncodePlan, opts EncodeRunOptions) err
 		case err == nil:
 		case ctx.Err() != nil:
 			j.Status = EncodeCancelled
-			j.addNote("Encode cancelled; partial file removed")
+			j.addNote("Encode cancelled" + causeText(ctx) + "; partial file removed")
 		default:
 			j.Status = EncodeFailed
 			j.addNote(err.Error())
@@ -701,6 +701,7 @@ func RunEncode(ctx context.Context, plan *EncodePlan, opts EncodeRunOptions) err
 		ev.Kind = EncodeJobFinished
 		emit(ev)
 		if j.Status == EncodeCancelled {
+			log.Event("cancelled", j.Source.Rel, "Run cancelled"+causeText(ctx), nil)
 			cancelRest(todo[i+1:])
 			return ctx.Err()
 		}
@@ -716,6 +717,16 @@ func cancelRest(jobs []*EncodeJob) {
 		j.Status = EncodeCancelled
 		j.addNote("Run cancelled before this file")
 	}
+}
+
+// causeText says why ctx was cancelled, e.g. " (stopped in the app:
+// esc, then y)", when the canceller gave a reason (context.WithCancelCause);
+// else "".
+func causeText(ctx context.Context) string {
+	if c := context.Cause(ctx); c != nil && !errors.Is(c, context.Canceled) && !errors.Is(c, context.DeadlineExceeded) {
+		return " (" + c.Error() + ")"
+	}
+	return ""
 }
 
 // prepareJob reads the file's settings and video, and skips it (setting
