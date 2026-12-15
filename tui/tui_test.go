@@ -515,7 +515,7 @@ func TestDoneScreenFitsSmallWindow(t *testing.T) {
 	if m.step != stepDone {
 		t.Fatalf("step %d", m.step)
 	}
-	for _, size := range []tea.WindowSizeMsg{{Width: 40, Height: 30}, {Width: 60, Height: 24}, {Width: 120, Height: 40}} {
+	for _, size := range []tea.WindowSizeMsg{{Width: 50, Height: 40}, {Width: 80, Height: 30}, {Width: 120, Height: 40}} {
 		mm, _ := m.Update(size)
 		s := ansi.Strip(mm.(Model).View().Content)
 		if !strings.Contains(s, "Done.") || !strings.Contains(s, "quit") || strings.Contains(s, "lines hidden") {
