@@ -123,7 +123,8 @@ type EncodeOptions struct {
 	// AlwaysEncode turns that check off, and the two below.
 	AlwaysEncode bool
 	// MinSizeBytes skips files smaller than this: the space they could
-	// save isn't worth the encode. 0 turns this off.
+	// save isn't worth the encode. 0 (the default) turns this off: small
+	// files are judged like any other, by bitrate and by the search.
 	MinSizeBytes int64
 	// LeanBitsPerPixel skips files whose bitrate is already low for their
 	// codec, before any samples are encoded: bits per pixel per frame,
@@ -160,7 +161,7 @@ func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 		FFmpeg: "ffmpeg", FFprobe: "ffprobe",
 		Preset: 4, TargetVMAF: 93, LowVMAFMargin: 5, CRF: 30, MinCRF: 10, MaxCRF: 45,
 		CloseEnoughVMAF: 0.5, MaxEncodeRatio: 4, EncodeRatioPerGB: 2,
-		MinSizeBytes: 50 << 20, LeanBitsPerPixel: 0.05,
+		LeanBitsPerPixel: 0.05,
 		FilmGrain: 8, KeyframeSeconds: 10,
 		Samples: 4, SampleSeconds: 20, MaxSampleShare: DefaultMaxSampleShare, ThresholdPercent: DefaultThresholdPercent, Batch: true,
 		CheckEvery: DefaultCheckEvery,
