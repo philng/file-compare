@@ -162,7 +162,7 @@ func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 		Preset: 4, TargetVMAF: 93, LowVMAFMargin: 5, CRF: 30, MinCRF: 10, MaxCRF: 45,
 		CloseEnoughVMAF: 0.5, MaxEncodeRatio: 4, EncodeRatioPerGB: 2,
 		LeanBitsPerPixel: 0.05,
-		FilmGrain: 8, KeyframeSeconds: 10,
+		FilmGrain:        8, KeyframeSeconds: 10,
 		Samples: 4, SampleSeconds: 20, MaxSampleShare: DefaultMaxSampleShare, ThresholdPercent: DefaultThresholdPercent, Batch: true,
 		CheckEvery: DefaultCheckEvery,
 	}
