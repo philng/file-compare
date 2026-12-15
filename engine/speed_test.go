@@ -58,7 +58,7 @@ func TestSearchFindsHighestPassingCRFQuickly(t *testing.T) {
 					t.Errorf("slope %g base %g: want unreachable, got %s %s", slope, vbase, r.Status, r.Note)
 				}
 			} else if got := vbase - slope*float64(r.CRF) - opts.TargetVMAF; r.Status != EncodeQueued ||
-				(r.CRF != want && (got < -1e-9 || got >= opts.CloseEnoughVMAF)) {
+				(r.CRF != want && (got < -1e-9 || got > opts.CloseEnoughVMAF+1e-9)) {
 				// The highest passing CRF, or one that passes by less
 				// than the close-enough margin.
 				t.Errorf("slope %g base %g: CRF %d, want %d (%s)", slope, vbase, r.CRF, want, r.Note)

@@ -25,8 +25,8 @@ func curveSearcher(o EncodeOptions, mean func(c int) float64, size func(c int) i
 		}}, &tries
 }
 
-// The search stops at a CRF that passes by less than the close-enough
-// margin instead of testing its neighbours.
+// The search stops at a CRF that passes by at most the close-enough
+// margin (0.5 by default) instead of testing its neighbours.
 func TestCloseEnoughStopsEarly(t *testing.T) {
 	o := DefaultEncodeOptions()
 	o.FixedSpeed = true                                              // one speed: counting tries
@@ -40,6 +40,22 @@ func TestCloseEnoughStopsEarly(t *testing.T) {
 	s, tries = curveSearcher(o, mean, func(c int) int64 { return int64(1000 * (70 - c)) }, func(int) float64 { return 1 })
 	if crf, _, _, err := s.quality(context.Background(), o.MinCRF, o.MaxCRF, 22); err != nil || crf != 22 || len(*tries) < 2 {
 		t.Errorf("off: CRF %d, tries %v, %v", crf, *tries, err)
+	}
+	// 0.5 is the default: 93.45 at the first try stops there, 93.6 doesn't.
+	o = DefaultEncodeOptions()
+	o.FixedSpeed = true
+	if o.CloseEnoughVMAF != 0.5 {
+		t.Fatalf("default close enough %g", o.CloseEnoughVMAF)
+	}
+	for _, tc := range []struct {
+		first float64
+		tries int
+	}{{93.45, 1}, {93.5, 1}, {93.6, 2}} {
+		mean := func(c int) float64 { return tc.first - 0.35*float64(c-22) }
+		s, tries = curveSearcher(o, mean, func(c int) int64 { return int64(1000 * (70 - c)) }, func(int) float64 { return 1 })
+		if crf, _, _, err := s.quality(context.Background(), o.MinCRF, o.MaxCRF, 22); err != nil || (tc.tries == 1) != (len(*tries) == 1) || (tc.tries == 1 && crf != 22) {
+			t.Errorf("first try %g: CRF %d, tries %v, %v", tc.first, crf, *tries, err)
+		}
 	}
 }
 
@@ -273,6 +289,7 @@ func TestFullRescoreStepsDown(t *testing.T) {
 // target, the worst 5% against the target minus the margin.
 func TestSearchStepsSayPassOrFail(t *testing.T) {
 	o := DefaultEncodeOptions()                                   // 93, worst 5% ≥ 88
+	o.CloseEnoughVMAF = 0.25                                      // so the first try (93.5) isn't the last
 	mean := func(c int) float64 { return 100.1 - 0.3*float64(c) } // 93 at CRF 23.7: 24 fails
 	s, _ := curveSearcher(o, mean, func(c int) int64 { return int64(1000 * (70 - c)) }, func(int) float64 { return 1 })
 	var steps []EncodeEvent
@@ -327,6 +344,7 @@ func TestPickIsSmallestPassingFile(t *testing.T) {
 func TestBudgetJudgedAtThePick(t *testing.T) {
 	o, _ := EncodeOptionsFor(PresetSmall)
 	o.EncodeRatioPerGB, o.MaxEncodeRatio, o.Preset = 0, 2.5, 6
+	o.CloseEnoughVMAF = 0.25                                     // the search goes on past 26 (0.5 above)
 	mean := func(c int) float64 { return 100 - 0.25*float64(c) } // passes up to 28
 	run := func(ratioAt func(speed, crf int) float64) (*searcher, []int, string) {
 		var tries []int
@@ -365,6 +383,7 @@ func TestBudgetJudgedAtThePick(t *testing.T) {
 func TestTimeToSpareGoesSlower(t *testing.T) {
 	o, _ := EncodeOptionsFor(PresetSmall)
 	o.EncodeRatioPerGB, o.MaxEncodeRatio, o.Preset = 0, 2.5, 6
+	o.CloseEnoughVMAF = 0.25 // the search goes on past 26 (0.5 above)
 	mean := func(c int) float64 { return 100 - 0.25*float64(c) }
 	// Slower is smaller: 5% less per 2 speed steps.
 	size := func(c int) int64 { return int64(1000 * (70 - c)) }
