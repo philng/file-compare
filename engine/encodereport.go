@@ -202,6 +202,7 @@ func RenderEncodeHTML(p *EncodePlan, when time.Time) string {
 		{"Not worth encoding", strconv.Itoa(s.NotWorth)},
 		{"Skipped otherwise", strconv.Itoa(s.Skipped - s.NotWorth)},
 		{"Failed", strconv.Itoa(s.Failed)},
+		{"Redone after the quality check", strconv.Itoa(s.Redone)},
 		{"Short in the quality check", strconv.Itoa(s.CheckShort)},
 		{"Cancelled", strconv.Itoa(s.Cancelled)},
 		{"Originals encoded", HumanSize(s.SourceBytes)},

@@ -101,7 +101,7 @@ func EstimateEncode(ctx context.Context, plan *EncodePlan, opts EstimateOptions)
 		ev := EncodeEvent{Index: i + 1, Total: len(keys), Job: pick}
 		ev.Kind = EncodeJobStarted
 		started := ev
-		started.Tested = true
+		started.Tested = TestedFileLine(pick)
 		emit(started)
 		err := encodeOne(ctx, plan, batch, pick, nil, func(e EncodeEvent) {
 			e.Index, e.Total, e.Job = ev.Index, ev.Total, pick

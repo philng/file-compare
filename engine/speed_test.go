@@ -367,11 +367,11 @@ func TestSearchExplainsEachTry(t *testing.T) {
 func TestTestedFileLine(t *testing.T) {
 	j := &EncodeJob{Source: &FileEntry{Rel: "a.mkv", Size: 4500 << 20},
 		Info: &MediaInfo{Codec: "hevc", Width: 3840, Height: 2160, FrameRate: 24000.0 / 1001, Duration: 3600, ColorTransfer: "smpte2084"}}
-	got := TestedFileLine(EncodeEvent{Kind: EncodeJobStarted, Job: j, Tested: true})
+	got := TestedFileLine(j)
 	if want := "tested file: hevc, 3840×2160, 23.976 fps, HDR, 10.5 Mb/s, 0.053 bits per pixel, 1h00m"; got != want {
 		t.Errorf("%q\nwant %q", got, want)
 	}
-	if TestedFileLine(EncodeEvent{Kind: EncodeJobStarted, Job: j}) != "" {
-		t.Error("an encode's file got the line")
+	if TestedFileLine(&EncodeJob{Source: j.Source}) != "" {
+		t.Error("a file not probed got a line")
 	}
 }

@@ -31,6 +31,7 @@ const (
 	FromBatch  = "batch" // searched from its batch group's CRF and speed
 	FromCache  = "cache"
 	FromFixed  = "fixed"
+	FromRedo   = "redo" // searched again after falling short in the quality check
 )
 
 type cacheEntry struct {
@@ -68,6 +69,69 @@ type batchState struct {
 	cache     crfCache
 	groups    map[string]groupChoice
 	grouping  *Grouper
+	// checks are each group's quality-check results this run, oldest
+	// first (see safeCRF).
+	checks map[string][]groupCheck
+}
+
+// groupCheck is one file's quality-check result: whether its first encode
+// passed, and the CRF it ended at and whether that passed.
+type groupCheck struct {
+	firstPassed bool
+	crf         int
+	passed      bool
+}
+
+// safeAfter and safeWindow: once safeAfter of a group's last safeWindow
+// checked files fell short in the quality check, later files of the
+// group are searched no higher than a CRF that held (see safeCRF).
+const (
+	safeAfter  = 2
+	safeWindow = 4
+)
+
+// recordCheck remembers a checked file's result for its group.
+func (b *batchState) recordCheck(j *EncodeJob) {
+	if j.Group == "" || j.CheckedEvery <= 0 {
+		return
+	}
+	if b.checks == nil {
+		b.checks = map[string][]groupCheck{}
+	}
+	b.checks[j.Group] = append(b.checks[j.Group], groupCheck{firstPassed: j.Redos == 0 && !j.CheckShort, crf: j.CRF, passed: !j.CheckShort})
+}
+
+// safeCRF is the highest CRF a file's search may pick because its group
+// keeps falling short in the quality check: once safeAfter of the group's
+// last safeWindow checked files fell short at first, the lowest CRF that
+// held among them. 0 means no limit. The file's group is worked out the
+// way chooseQuality does, and set on j.
+func (b *batchState) safeCRF(j *EncodeJob, root string) (int, string) {
+	if len(b.checks) == 0 || j.Info == nil {
+		return 0, ""
+	}
+	group := j.Group
+	if group == "" {
+		group = b.grouper(root).Key(j.Source, j.Info)
+		j.Group = group
+	}
+	last := b.checks[group]
+	if len(last) > safeWindow {
+		last = last[len(last)-safeWindow:]
+	}
+	fails, limit := 0, 0
+	for _, c := range last {
+		if !c.firstPassed {
+			fails++
+		}
+		if c.passed && (limit == 0 || c.crf < limit) {
+			limit = c.crf
+		}
+	}
+	if fails < safeAfter || limit == 0 {
+		return 0, ""
+	}
+	return limit, fmt.Sprintf("%d of the last %d checked files of this batch group fell short on the whole file: searching no higher than CRF %d, which held", fails, len(last), limit)
 }
 
 // remember records the CRF and speed a group's file settled on, for
@@ -246,7 +310,9 @@ func (g *Grouper) Key(src *FileEntry, info *MediaInfo) string {
 // when the target can't be reached. Work is a folder for the samples; when
 // a file is short enough to be sampled whole, the encode at the chosen CRF
 // is left there as j.reuse for the full encode.
-func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *batchState, j *EncodeJob, work string, emit func(EncodeEvent)) (int, error) {
+//
+// startAt, above 0, starts the search there instead (a redo).
+func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *batchState, j *EncodeJob, work string, emit func(EncodeEvent), startAt int) (int, error) {
 	fp := o.fingerprint()
 	group := b.grouper(plan.OriginalRoot).Key(j.Source, j.Info)
 	j.Group = group
@@ -267,6 +333,9 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 	if g, known := b.groups[group]; o.Batch && known {
 		start, from = g.CRF, FromBatch
 		why = "start (the CRF its batch group landed on)"
+	}
+	if startAt > 0 {
+		start, why = startAt, "start, one below the CRF that fell short"
 	}
 	// Speed costs measured on earlier files can tell, without a try, that
 	// this file would go well over its time budget at the speed asked for.

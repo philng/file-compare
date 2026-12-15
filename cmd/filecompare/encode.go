@@ -262,8 +262,8 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 				name = st(engine.ColFile, name, false, false)
 			}
 			fmt.Fprintf(stdout, "%s %s (%s)\n", prefix, name, engine.HumanSize(e.Job.Source.Size))
-			if g := engine.TestedFileLine(e); g != "" {
-				fmt.Fprintf(stdout, "      %s\n", g)
+			if e.Tested != "" {
+				fmt.Fprintf(stdout, "      %s\n", e.Tested)
 			}
 		case engine.EncodeStage:
 			if live {
@@ -354,6 +354,9 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintln(stdout)
 	fmt.Fprintf(stdout, "Failed:         %d\n", s.Failed)
+	if s.Redone > 0 {
+		fmt.Fprintf(stdout, "Redone:         %d  (fell short in the quality check, searched and encoded again at a lower CRF)\n", s.Redone)
+	}
 	if s.CheckShort > 0 {
 		fmt.Fprintf(stdout, "Short in check: %d  (encoded, but the whole file scored under the target; see the report)\n", s.CheckShort)
 	}

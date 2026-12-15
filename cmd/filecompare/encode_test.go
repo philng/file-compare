@@ -393,15 +393,17 @@ func TestSearchLog(t *testing.T) {
 	}
 }
 
-// The quality check of finished encodes: flagged in the summary when a
-// file falls short, and turned off with -check-every 0.
+// The quality check of finished encodes: a file that falls short is
+// redone at a lower CRF, flagged in the summary when no redo helps, and
+// the check is turned off with -check-every 0.
 func TestEncodeQualityCheck(t *testing.T) {
 	for _, tc := range []struct {
 		args       []string
 		drop       string
 		want, lack []string
 	}{
-		{nil, "2", []string{"checked on every 5th frame: VMAF 91.00", "SHORT OF THE TARGET", "Short in check: 1"}, nil},
+		{nil, "2", []string{"↳ CRF 30 fell short on the whole file (VMAF 91.00", "Redo 1: CRF 30 scored VMAF 91.00", "Redone:         1"}, []string{"SHORT OF THE TARGET", "Short in check"}},
+		{nil, "40", []string{"checked on every 5th frame: VMAF 53.00", "SHORT OF THE TARGET", "Short in check: 1"}, []string{"Redone:"}},
 		{[]string{"-check-every", "0"}, "2", nil, []string{"checked on", "Short in check"}},
 		{[]string{"-check-every", "1"}, "0", []string{"checked on every frame: VMAF 93.00"}, []string{"Short in check"}},
 	} {

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -66,14 +67,15 @@ func TestQualityCheckScoresWholeFile(t *testing.T) {
 	}
 }
 
-// A file whose whole-file score comes in under the target is kept but
+// A file whose whole-file score comes in under the target, even after
+// the redos (here no CRF can make up a 40-point gap), is kept but
 // flagged, in the note, the summary and the reports.
 func TestQualityCheckFlagsShortFile(t *testing.T) {
 	base := t.TempDir()
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000)
 	opts, _ := fakeOptions(t, fakeDefaults())
-	t.Setenv(fakeff.EnvFullVMAFDrop, "3")
+	t.Setenv(fakeff.EnvFullVMAFDrop, "40")
 	plan := runFake(t, o, n, opts)
 	j := plan.Jobs[0]
 	if j.Status != EncodeDone {
@@ -95,7 +97,7 @@ func TestQualityCheckFlagsShortFile(t *testing.T) {
 		t.Errorf("check text %q", CheckText(j))
 	}
 	page := RenderEncodeHTML(plan, time.Now())
-	if !strings.Contains(page, "Short in the quality check (1)") || !strings.Contains(page, "<span class='bad'>") {
+	if !strings.Contains(page, "Short in the quality check (1)") || !strings.Contains(page, "Redone after the quality check") || !strings.Contains(page, "<span class='bad'>") {
 		t.Error("HTML report doesn't flag the file")
 	}
 	htmlPath, csvPath, err := WriteEncodeReports(plan, t.TempDir(), time.Now())
@@ -166,5 +168,124 @@ func TestOrdinal(t *testing.T) {
 	}
 	if CheckStage(1) != "every frame" || CheckStage(10) != "every 10th frame" {
 		t.Error(CheckStage(1), CheckStage(10))
+	}
+}
+
+// A file that falls short in the quality check is searched again, with
+// the samples needing the target plus the gap the check showed, at a
+// lower CRF, and encoded again; the search log tells the story.
+func TestShortFileIsRedone(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000)
+	opts, cmds := fakeOptions(t, fakeDefaults())
+	// Fake VMAF = 110 - 0.5 × CRF on samples, 3 lower on the whole file:
+	// the samples pass up to CRF 30 (95), the whole file only up to 24.
+	t.Setenv(fakeff.EnvFullVMAFDrop, "3")
+	plan, err := BuildEncodePlan(o, n, "", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var notes []string
+	if err := RunEncode(context.Background(), plan, EncodeRunOptions{OnEvent: func(e EncodeEvent) {
+		if e.Kind == EncodeSearchNote {
+			notes = append(notes, e.Stage)
+		}
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	j := plan.Jobs[0]
+	if j.Status != EncodeDone || j.Redos != 1 || j.CheckShort || j.CRF > 24 || j.CRFFrom != FromRedo {
+		t.Fatalf("%s, redos %d, short %v, CRF %d (%s): %s", j.Status, j.Redos, j.CheckShort, j.CRF, j.CRFFrom, j.Note)
+	}
+	if j.CheckVMAF < opts.TargetVMAF {
+		t.Errorf("check VMAF %.2f", j.CheckVMAF)
+	}
+	if !strings.HasPrefix(j.Note, "Redo 1: CRF 30 scored VMAF 92.00") || strings.Contains(j.Note, "fell short:") {
+		t.Errorf("note %q", j.Note)
+	}
+	if full := fullEncodes(cmds()); len(full) != 2 || argValue(full[0], "-crf") != "30" || argValue(full[1], "-crf") != fmt.Sprint(j.CRF) {
+		t.Errorf("%d full encodes", len(full))
+	}
+	if len(checkCmds(cmds())) != 2 {
+		t.Errorf("%d checks", len(checkCmds(cmds())))
+	}
+	joined := strings.Join(notes, "\n")
+	if !strings.Contains(joined, "CRF 30 fell short on the whole file (VMAF 92.00") || !strings.Contains(joined, "samples needing VMAF 98.10") {
+		t.Errorf("notes:\n%s", joined)
+	}
+	if s := SummarizeEncode(plan); s.CheckShort != 0 || s.Encoded != 1 || s.Redone != 1 {
+		t.Errorf("summary %+v", s)
+	}
+	// The cache keeps the CRF that held, for a rerun.
+	b := loadBatchState(plan)
+	if e := b.cache.Entries["a.mkv"]; e.CRF != j.CRF || e.Settings != plan.Options.fingerprint() {
+		t.Errorf("cache %+v", e)
+	}
+}
+
+// At most maxRedos redos: a file that keeps falling short is then kept
+// and flagged.
+func TestRedosAreCapped(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000)
+	opts, cmds := fakeOptions(t, fakeDefaults())
+	opts.CloseEnoughVMAF = 0
+	// The whole file falls further short the lower the CRF: no redo can
+	// help (CRF 30, then 17, then 2).
+	t.Setenv(fakeff.EnvFullVMAFGrow, "0.6")
+	opts.MinCRF = 1
+	j := runFake(t, o, n, opts).Jobs[0]
+	if j.Status != EncodeDone || j.Redos != maxRedos || len(fullEncodes(cmds())) != maxRedos+1 || !j.CheckShort {
+		t.Fatalf("%s, redos %d, %d encodes, short %v: %s", j.Status, j.Redos, len(fullEncodes(cmds())), j.CheckShort, j.Note)
+	}
+	if !strings.Contains(j.Note, "Redo 2:") || !strings.Contains(j.Note, "Quality check (every 5th frame) fell short") {
+		t.Errorf("note %q", j.Note)
+	}
+}
+
+// Once 2 of a batch group's last 4 files fell short at first, later
+// files of the group are searched no higher than a CRF that held.
+func TestGroupFallsBackToASafeCRF(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	for _, ep := range []string{"e1", "e2", "e3", "e4"} {
+		makeVideoFile(t, filepath.Join(o, "s1", ep+".mkv"), 110, 100000)
+	}
+	opts, _ := fakeOptions(t, fakeDefaults())
+	t.Setenv(fakeff.EnvFullVMAFDrop, "3")
+	plan, err := BuildEncodePlan(o, n, "", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var notes []string
+	if err := RunEncode(context.Background(), plan, EncodeRunOptions{OnEvent: func(e EncodeEvent) {
+		if e.Kind == EncodeSearchNote && strings.Contains(e.Stage, "of the last") {
+			notes = append(notes, e.Job.Name()+": "+e.Stage)
+		}
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]*EncodeJob{}
+	for _, j := range plan.Jobs {
+		byName[j.Source.Rel] = j
+		if j.Status != EncodeDone || j.CheckShort {
+			t.Errorf("%s: %s, short %v: %s", j.Source.Rel, j.Status, j.CheckShort, j.Note)
+		}
+	}
+	held := byName["s1/e1.mkv"].CRF
+	for _, ep := range []string{"s1/e1.mkv", "s1/e2.mkv"} {
+		if j := byName[ep]; j.Redos != 1 {
+			t.Errorf("%s: %d redos, CRF %d", ep, j.Redos, j.CRF)
+		}
+	}
+	for _, ep := range []string{"s1/e3.mkv", "s1/e4.mkv"} {
+		if j := byName[ep]; j.Redos != 0 || j.CRF > held {
+			t.Errorf("%s: %d redos, CRF %d (held at %d)", ep, j.Redos, j.CRF, held)
+		}
+	}
+	if len(notes) != 2 || !strings.Contains(notes[0], fmt.Sprintf("2 of the last 2 checked files of this batch group fell short on the whole file: searching no higher than CRF %d", held)) {
+		t.Errorf("notes %q", notes)
 	}
 }

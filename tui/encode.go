@@ -184,7 +184,7 @@ func (m Model) updateEncode(msg tea.Msg) (Model, tea.Cmd, bool) {
 		switch e.Kind {
 		case engine.EncodeJobStarted:
 			m.enc.current, m.enc.index, m.enc.steps, m.enc.prog = e.Job, e.Index, nil, engine.EncodeEvent{}
-			m.enc.group = engine.TestedFileLine(e)
+			m.enc.group = e.Tested
 			if m.enc.estimating {
 				m.enc.total = e.Total
 			}
@@ -430,6 +430,9 @@ func (m Model) renderEncode(b *strings.Builder) {
 		}
 		if s.NotWorth > 0 {
 			fmt.Fprintf(b, "\n%s", dimStyle.Render(fmt.Sprintf("%d not worth encoding: predicted to lose the comparison at the %g%% threshold", s.NotWorth, m.enc.plan.Options.ThresholdPercent)))
+		}
+		if s.Redone > 0 {
+			fmt.Fprintf(b, "\n%s", dimStyle.Render(fmt.Sprintf("%d redone: fell short in the quality check, searched and encoded again at a lower CRF", s.Redone)))
 		}
 		if s.CheckShort > 0 {
 			fmt.Fprintf(b, "\n%s", warnStyle.Render(fmt.Sprintf("%d encoded but short of the target in the quality check: see the report", s.CheckShort)))

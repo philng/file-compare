@@ -55,6 +55,9 @@ const (
 	EnvExtraScale    = "FAKEFF_EXTRA_SCALE"    // encodes of extra (re-check) samples are this times the usual size (1)
 	EnvFullVMAFDrop  = "FAKEFF_FULL_VMAF_DROP" // full encodes (not samples) score this much lower (0)
 	EnvFullVMAFFail  = "FAKEFF_FULL_VMAF_FAIL" // "1": scoring a full encode fails
+	// EnvFullVMAFGrow adds this much to a full encode's drop per CRF below
+	// 40, so a lower CRF can't make up for it (0).
+	EnvFullVMAFGrow = "FAKEFF_FULL_VMAF_GROW"
 )
 
 // Enabled reports whether this process should act as the fake.
@@ -122,7 +125,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintln(stderr, "fakeff: libvmaf failed")
 				return 1
 			}
-			score -= envFloat(EnvFullVMAFDrop, 0)
+			score -= envFloat(EnvFullVMAFDrop, 0) + envFloat(EnvFullVMAFGrow, 0)*float64(40-crf)
 		}
 		// 20 frames averaging score: one dips by FAKEFF_VMAF_DIP (2), one
 		// rises by as much.

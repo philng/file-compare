@@ -56,8 +56,8 @@ func (l *SearchLog) Event(e EncodeEvent) {
 	switch e.Kind {
 	case EncodeJobStarted:
 		fmt.Fprintf(l.w, "\n[%d/%d] %s (%s)\n", e.Index, e.Total, e.Job.Name(), HumanSize(e.Job.Source.Size))
-		if g := TestedFileLine(e); g != "" {
-			fmt.Fprintf(l.w, "  %s\n", g)
+		if e.Tested != "" {
+			fmt.Fprintf(l.w, "  %s\n", e.Tested)
 		}
 		l.cur = nil
 	case EncodeSearchStep, EncodeSearchDone:
@@ -141,13 +141,13 @@ func settledSuffix(j *EncodeJob) string {
 }
 
 // TestedFileLine describes the file an estimate tests for its batch
-// group, from its EncodeJobStarted event: codec, picture size, frame
-// rate, HDR and bitrate; "" for other events.
-func TestedFileLine(e EncodeEvent) string {
-	if !e.Tested || e.Job == nil || e.Job.Info == nil {
+// group: codec, picture size, frame rate, HDR, bitrate, bits per pixel
+// and running time; "" when it hasn't been probed.
+func TestedFileLine(j *EncodeJob) string {
+	if j == nil || j.Info == nil || j.Source == nil {
 		return ""
 	}
-	in := e.Job.Info
+	in := j.Info
 	parts := []string{in.Codec, fmt.Sprintf("%d×%d", in.Width, in.Height)}
 	if in.FrameRate > 0 {
 		parts = append(parts, strconv.FormatFloat(math.Round(in.FrameRate*1000)/1000, 'f', -1, 64)+" fps")
@@ -157,10 +157,10 @@ func TestedFileLine(e EncodeEvent) string {
 	} else {
 		parts = append(parts, "SDR")
 	}
-	if in.Duration > 0 && e.Job.Source != nil {
-		parts = append(parts, fmt.Sprintf("%.1f Mb/s", float64(e.Job.Source.Size)*8/in.Duration/1e6))
+	if in.Duration > 0 {
+		parts = append(parts, fmt.Sprintf("%.1f Mb/s", float64(j.Source.Size)*8/in.Duration/1e6))
 	}
-	if bpp := BitsPerPixel(e.Job.Source.Size, in); bpp > 0 {
+	if bpp := BitsPerPixel(j.Source.Size, in); bpp > 0 {
 		parts = append(parts, fmt.Sprintf("%.3f bits per pixel", bpp))
 	}
 	if in.Duration > 0 {

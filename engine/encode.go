@@ -298,6 +298,9 @@ type EncodeJob struct {
 	CheckVMAF, CheckLowVMAF float64
 	CheckedEvery            int
 	CheckShort              bool
+	// Redos counts the times the file was searched and encoded again
+	// after falling short in the quality check (at most maxRedos).
+	Redos int
 	// EncodeTime is the time spent on the file: search and full encode.
 	EncodeTime time.Duration
 
@@ -510,9 +513,10 @@ type EncodeEvent struct {
 	// Stage describes an EncodeStage, e.g. "encoding sample 2 of 4", or
 	// why an EncodeSearchDone picked its CRF.
 	Stage string
-	// Tested marks an estimate's EncodeJobStarted: the file is tested
-	// for its batch group (see TestedFileLine).
-	Tested bool
+	// Tested, on an estimate's EncodeJobStarted, describes the file
+	// tested for its batch group (see TestedFileLine). It is set where
+	// the job is worked on, so a UI on another goroutine can show it.
+	Tested string
 	// Why says, for an EncodeSearchStep, why the search tried this CRF,
 	// e.g. "start (start CRF 30)" or "between CRF 30 ✓ and 42 ✗".
 	Why string
@@ -805,7 +809,11 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 		}
 		defer func() { _ = os.RemoveAll(work) }()
 		fp := o.fingerprint()
-		crf, err := chooseQuality(ctx, o, plan, batch, j, work, emit)
+		if limit, why := batch.safeCRF(j, plan.OriginalRoot); limit > 0 && limit < o.MaxCRF {
+			o.MaxCRF, o.MinCRF = limit, min(o.MinCRF, limit)
+			emit(EncodeEvent{Kind: EncodeSearchNote, Stage: why})
+		}
+		crf, err := chooseQuality(ctx, o, plan, batch, j, work, emit, 0)
 		if err != nil {
 			return err
 		}
@@ -868,6 +876,60 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 		_ = log.Step(step)
 	}()
 	_ = os.Remove(tmp) // a partial left by an interrupted earlier run
+	note := j.Note
+	var out os.FileInfo
+	for {
+		if out, err = encodeAndCheck(ctx, o, j, tmp, emit); err != nil {
+			return err
+		}
+		if !j.CheckShort || j.Redos == maxRedos || j.CRF <= o.MinCRF {
+			break
+		}
+		crf, err := redoSearch(ctx, o, plan, batch, j, emit)
+		if err != nil {
+			_ = os.Remove(tmp)
+			return err
+		}
+		if crf < 0 {
+			break
+		}
+		_ = os.Remove(tmp)
+		j.Redos++
+		redo := fmt.Sprintf("Redo %d: CRF %d scored VMAF %.2f, worst 5%% %.2f on the whole file; searched again needing more from the samples: CRF %d",
+			j.Redos, j.CRF, j.CheckVMAF, j.CheckLowVMAF, crf)
+		note = joinNotes(note, redo)
+		j.Note, j.CRF, j.CheckShort = note, crf, false
+		emit(EncodeEvent{Kind: EncodeSearchNote, Stage: redo})
+	}
+	if o.TargetVMAF > 0 && j.CheckedEvery > 0 {
+		batch.recordCheck(j)
+	}
+	if j.Redos > 0 { // later files of the group start from the CRF that held
+		if err := batch.store(j, o.fingerprint(), j.Group, j.CRF); err != nil {
+			_ = os.Remove(tmp)
+			return fmt.Errorf("saving the search cache: %w", err)
+		}
+	}
+	if _, err := os.Lstat(j.Dest); err == nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("%s appeared during the encode; not overwritten", j.Dest)
+	}
+	if err := os.Rename(tmp, j.Dest); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	j.OutputSize = out.Size()
+	j.Status = EncodeDone
+	if info.DolbyVision > 0 {
+		j.addNote(fmt.Sprintf("Dolby Vision (profile %d) layer dropped; the HDR base layer is kept", info.DolbyVision))
+	}
+	return nil
+}
+
+// encodeAndCheck encodes j at j.CRF into tmp, verifies it and, in target
+// mode, checks its quality. On an error tmp is removed.
+func encodeAndCheck(ctx context.Context, o EncodeOptions, j *EncodeJob, tmp string, emit func(EncodeEvent)) (os.FileInfo, error) {
+	info := j.Info
 	args := []string{"-hide_banner", "-nostdin", "-y", "-i", j.Source.Path,
 		"-map", fmt.Sprintf("0:v:%d", info.VideoIndex), "-map", "0:a?", "-map", "0:s?", "-map", "0:t?",
 		"-map_metadata", "0", "-map_chapters", "0"}
@@ -888,7 +950,7 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 	args = append(args, "-progress", "pipe:1", "-nostats", "-f", "matroska", tmp)
 	var percent float64
 	var speed string
-	err = runFFmpeg(ctx, o.FFmpeg, args, func(line string) {
+	err := runFFmpeg(ctx, o.FFmpeg, args, func(line string) {
 		key, val, _ := strings.Cut(line, "=")
 		switch key {
 		case "out_time_us":
@@ -903,37 +965,66 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 	})
 	if err != nil {
 		_ = os.Remove(tmp)
-		return err
+		return nil, err
 	}
 	out, err := os.Stat(tmp)
 	if err != nil || out.Size() == 0 {
 		_ = os.Remove(tmp)
-		return errors.New("ffmpeg produced no output")
+		return nil, errors.New("ffmpeg produced no output")
 	}
 	if err := verifyEncode(ctx, o.FFprobe, info, tmp); err != nil {
 		_ = os.Remove(tmp)
-		return err
+		return nil, err
 	}
 	if o.TargetVMAF > 0 && o.CheckEvery > 0 {
 		if err := checkQuality(ctx, o, j, tmp, emit); err != nil {
 			_ = os.Remove(tmp)
-			return err
+			return nil, err
 		}
 	}
-	if _, err := os.Lstat(j.Dest); err == nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("%s appeared during the encode; not overwritten", j.Dest)
+	return out, nil
+}
+
+// maxRedos is how many times a file that falls short in the quality
+// check is searched and encoded again.
+const maxRedos = 2
+
+// redoGapMargin is added to the gap between the samples' and the whole
+// file's scores when a redo raises what the samples must reach.
+const redoGapMargin = 0.1
+
+// redoSearch searches j again after its encode at j.CRF fell short in the
+// quality check: the samples overrated the whole file by the gap between
+// their scores and the check's, so they must now reach the target plus
+// that gap, at a CRF below j.CRF. It returns the new CRF, or -1 when none
+// below j.CRF reaches it.
+func redoSearch(ctx context.Context, o EncodeOptions, plan *EncodePlan, batch *batchState, j *EncodeJob, emit func(EncodeEvent)) (int, error) {
+	work, err := os.MkdirTemp("", "filecompare-redo-")
+	if err != nil {
+		return 0, err
 	}
-	if err := os.Rename(tmp, j.Dest); err != nil {
-		_ = os.Remove(tmp)
-		return err
+	defer func() { _ = os.RemoveAll(work) }()
+	gap := max(0, j.VMAF-j.CheckVMAF) + redoGapMargin
+	lowGap := max(0, j.LowVMAF-j.CheckLowVMAF) + redoGapMargin
+	r := o
+	r.TargetVMAF = o.TargetVMAF + gap
+	r.LowVMAFMargin = max(0, o.LowVMAFMargin+gap-lowGap) // the floor rises by lowGap
+	r.MaxCRF = j.CRF - 1
+	r.MinCRF = min(o.MinCRF, r.MaxCRF)
+	r.FixedSpeed, r.Batch, r.AlwaysEncode = true, false, true
+	emit(EncodeEvent{Kind: EncodeSearchNote, Stage: fmt.Sprintf(
+		"CRF %d fell short on the whole file (VMAF %.2f, worst 5%% %.2f; the samples said %.2f and %.2f): searching below it, with the samples needing VMAF %.2f and worst 5%% %.2f",
+		j.CRF, j.CheckVMAF, j.CheckLowVMAF, j.VMAF, j.LowVMAF, r.TargetVMAF, r.TargetVMAF-r.LowVMAFMargin)})
+	failed := *j
+	crf, err := chooseQuality(ctx, r, plan, batch, j, work, emit, j.CRF-1)
+	if err != nil || crf < 0 {
+		// Keep what the failed encode had: its scores and prediction.
+		j.VMAF, j.LowVMAF, j.PredictedPercent, j.CRFFrom = failed.VMAF, failed.LowVMAF, failed.PredictedPercent, failed.CRFFrom
+		return crf, err
 	}
-	j.OutputSize = out.Size()
-	j.Status = EncodeDone
-	if info.DolbyVision > 0 {
-		j.addNote(fmt.Sprintf("Dolby Vision (profile %d) layer dropped; the HDR base layer is kept", info.DolbyVision))
-	}
-	return nil
+	j.reuse = "" // in the redo's work folder: the full encode runs again
+	j.CRFFrom = FromRedo
+	return crf, nil
 }
 
 // checkQuality scores the finished encode against its original on every
@@ -2121,6 +2212,7 @@ type EncodeSummary struct {
 	Total, Queued, Encoded, Skipped, Failed, Cancelled int
 	NotWorth                                           int   // of Skipped: predicted to lose the comparison
 	CheckShort                                         int   // of Encoded: short of the target in the quality check
+	Redone                                             int   // of Encoded: searched and encoded again after falling short
 	SourceBytes, OutputBytes                           int64 // encoded files only
 	Time                                               time.Duration
 }
@@ -2135,6 +2227,9 @@ func SummarizeEncode(p *EncodePlan) EncodeSummary {
 			s.Queued++
 		case EncodeDone:
 			s.Encoded++
+			if j.Redos > 0 {
+				s.Redone++
+			}
 			if j.CheckShort {
 				s.CheckShort++
 			}
