@@ -327,7 +327,10 @@ func (m Model) renderEncode(b *strings.Builder) {
 			size += j.Source.Size
 		}
 		fmt.Fprintf(b, "To encode: %s (%s) · already done or skipped: %d\n\n", okStyle.Render(itoa(len(queued))), engine.HumanSize(size), s.Skipped)
-		rows := max(3, m.height-16)
+		// The question or key help goes below the list; size the list so
+		// it fits on screen with everything above it, wrapped.
+		footer := m.encodeSetupFooter(len(queued))
+		rows := max(3, m.height-linesTall(b.String(), m.width)-linesTall(footer, m.width)-1)
 		// Two columns: what happens and the size, then the file (and why
 		// it's skipped).
 		var lines []string
@@ -343,19 +346,7 @@ func (m Model) renderEncode(b *strings.Builder) {
 			lines = append(lines[:rows-1], dimStyle.Render(fmt.Sprintf("  … %d more", len(lines)-rows+1)))
 		}
 		b.WriteString(strings.Join(lines, "\n") + "\n\n")
-		if m.enc.confirm {
-			b.WriteString(warnStyle.Render(fmt.Sprintf("Encode %d files into %s? This can take hours; esc stops safely and a rerun continues. y/n", len(queued), m.dirs[1])))
-			return
-		}
-		var pairs []string
-		if len(queued) > 0 {
-			pairs = append(pairs, "enter", "start")
-			if m.enc.opts.TargetVMAF > 0 {
-				pairs = append(pairs, "t", "estimate", "v", "clips")
-			}
-		}
-		pairs = append(pairs, "s", "settings", "esc", "back", "q", "quit")
-		b.WriteString(help(pairs...))
+		b.WriteString(footer)
 
 	case stepEncoding:
 		if m.enc.estimating {
@@ -456,6 +447,23 @@ func (m Model) renderEncode(b *strings.Builder) {
 		}
 		b.WriteString(help("↑↓", "scroll", "enter", "compare now", "q", "quit"))
 	}
+}
+
+// encodeSetupFooter is the encode screen's last line: the start question,
+// or the key help.
+func (m Model) encodeSetupFooter(queued int) string {
+	if m.enc.confirm {
+		return warnStyle.Render(fmt.Sprintf("Encode %d files into %s? This can take hours; esc asks before stopping and a rerun continues. y/n", queued, m.dirs[1]))
+	}
+	var pairs []string
+	if queued > 0 {
+		pairs = append(pairs, "enter", "start")
+		if m.enc.opts.TargetVMAF > 0 {
+			pairs = append(pairs, "t", "estimate", "v", "clips")
+		}
+	}
+	pairs = append(pairs, "s", "settings", "esc", "back", "q", "quit")
+	return help(pairs...)
 }
 
 func (m Model) encodeReportText() string {

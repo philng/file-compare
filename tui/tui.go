@@ -567,7 +567,7 @@ func errCount(n int) string {
 
 // View implements tea.Model.
 func (m Model) View() tea.View {
-	v := tea.NewView(fitWidth(m.render(), m.width))
+	v := tea.NewView(fitHeight(fitWidth(m.render(), m.width), m.height))
 	v.AltScreen = true
 	v.WindowTitle = "filecompare"
 	return v
@@ -587,6 +587,32 @@ func fitWidth(s string, width int) string {
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+// fitHeight keeps a screen taller than the terminal from pushing its
+// bottom lines (the question being asked, the key help, progress bars) off
+// screen: it keeps the first two lines (the app's title) and the last ones,
+// and drops lines from the middle, marking the cut.
+func fitHeight(s string, height int) string {
+	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	if height < 4 || len(lines) <= height {
+		return s
+	}
+	const top = 2
+	keep := height - top - 1
+	out := append([]string{}, lines[:top]...)
+	out = append(out, dimStyle.Render(fmt.Sprintf("  … %d lines hidden (make the window taller to see them)", len(lines)-top-keep)))
+	out = append(out, lines[len(lines)-keep:]...)
+	return strings.Join(out, "\n")
+}
+
+// linesTall is how many terminal rows s takes once wrapped to width.
+func linesTall(s string, width int) int {
+	s = strings.TrimRight(s, "\n")
+	if s == "" {
+		return 0
+	}
+	return strings.Count(fitWidth(s, width), "\n") + 1
 }
 
 func (m Model) render() string {
