@@ -9,15 +9,26 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+
 	"github.com/philng/file-compare/engine"
 	"github.com/philng/file-compare/internal/fakeff"
+	"github.com/philng/file-compare/internal/testenv"
 )
 
 // fakeFFmpeg is the fake ffmpeg/ffprobe (see internal/fakeff), built once.
 var fakeFFmpeg string
 
 func TestMain(m *testing.M) {
-	os.Exit(fakeff.MainWithBuild(m.Run, &fakeFFmpeg))
+	// Long temp paths everywhere, as on Windows, so screens that show
+	// paths are tested with paths that wrap.
+	cleanup, err := testenv.LongTempDir()
+	if err != nil {
+		panic(err)
+	}
+	code := fakeff.MainWithBuild(m.Run, &fakeFFmpeg)
+	cleanup()
+	os.Exit(code)
 }
 
 func (f fixture) encodeModel(t *testing.T) Model {
@@ -399,12 +410,17 @@ func TestFitHeightKeepsTheBottom(t *testing.T) {
 	for i := range 50 {
 		lines = append(lines, fmt.Sprintf("line %d", i))
 	}
-	got := strings.Split(fitHeight(strings.Join(lines, "\n"), 10), "\n")
+	got := strings.Split(fitHeight(strings.Join(lines, "\n"), 0, 10), "\n")
 	if len(got) != 10 || got[0] != "line 0" || got[1] != "line 1" || got[9] != "line 49" || !strings.Contains(got[2], "41 lines hidden") {
 		t.Errorf("got %q", got)
 	}
-	if s := "a\nb"; fitHeight(s, 10) != s {
+	if s := "a\nb"; fitHeight(s, 0, 10) != s {
 		t.Error("short screen changed")
+	}
+	// In a narrow window the mark is cut to fit on one row.
+	narrow := strings.Split(fitHeight(strings.Join(lines, "\n"), 30, 10), "\n")
+	if len(narrow) != 10 || ansi.StringWidth(narrow[2]) > 30 || !strings.Contains(narrow[2], "41 lines hidden") {
+		t.Errorf("narrow: %q", narrow)
 	}
 }
 
