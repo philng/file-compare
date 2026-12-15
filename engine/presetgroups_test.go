@@ -97,24 +97,24 @@ func TestEstimateFolder(t *testing.T) {
 			SampleBytes: size, Bytes: int64(float64(size) * ratio), SampleEncodeTime: t}
 	}
 	results := []PresetResult{
-		res("/o/a1", PresetFast, 100, 10, 0.5, time.Minute),
-		res("/o/a1", PresetSmall, 100, 10, 0.4, 2*time.Minute),
-		res("/o/b1", PresetFast, 1000, 100, 0.6, 10*time.Minute),
-		{File: "/o/b1", Preset: PresetSmall, Note: "VMAF 94 not reached"},
+		res("/o/a1", PresetSmall, 100, 10, 0.5, time.Minute),
+		res("/o/a1", PresetStrict, 100, 10, 0.4, 2*time.Minute),
+		res("/o/b1", PresetSmall, 1000, 100, 0.6, 10*time.Minute),
+		{File: "/o/b1", Preset: PresetStrict, Note: "VMAF 94 not reached"},
 	}
 	est := EstimateFolder([]*PresetGroup{g1, g2, g3}, results)
-	if len(est) != 2 || est[0].Preset != PresetFast || est[1].Preset != PresetSmall {
+	if len(est) != 2 || est[0].Preset != PresetSmall || est[1].Preset != PresetStrict {
 		t.Fatalf("%+v", est)
 	}
 	q, c := est[0], est[1]
-	// Fast: group a 400 bytes at 50% = 200 over 40 s at 1 min per 10 s;
+	// Small: group a 400 bytes at 50% = 200 over 40 s at 1 min per 10 s;
 	// group b 1000 at 60% = 600, 10 min.
 	if q.Files != 3 || q.SourceBytes != 1400 || q.Bytes != 800 || q.Time != 14*time.Minute || q.UntestedFiles != 1 || q.UntestedBytes != 50 {
-		t.Errorf("fast %+v", q)
+		t.Errorf("small %+v", q)
 	}
-	// Small has no result for group b.
+	// Strict has no result for group b.
 	if c.Files != 2 || c.Bytes != 160 || c.Time != 8*time.Minute || c.UntestedFiles != 2 || c.UntestedBytes != 1050 {
-		t.Errorf("small %+v", c)
+		t.Errorf("strict %+v", c)
 	}
 }
 

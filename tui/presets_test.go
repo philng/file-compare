@@ -44,16 +44,17 @@ func TestComparePresetsScreen(t *testing.T) {
 	if !strings.Contains(screen(m), "not tested") {
 		t.Errorf("untested groups not shown:\n%s", screen(m))
 	}
-	// Presets: fast and small by default; add strict, then take small out.
-	if !strings.Contains(screen(m), "[x] fast") || !strings.Contains(screen(m), "[ ] strict") {
+	// Presets: small and strict by default; take small out and back in,
+	// then out again.
+	if !strings.Contains(screen(m), "[x] small") || !strings.Contains(screen(m), "[x] strict") {
 		t.Errorf("presets:\n%s", screen(m))
 	}
-	m, _ = press(t, m, "3", "2")
-	if got := m.pre.presets; len(got) != 2 || got[0] != engine.PresetFast || got[1] != engine.PresetStrict {
+	m, _ = press(t, m, "1", "1", "1")
+	if got := m.pre.presets; len(got) != 1 || got[0] != engine.PresetStrict {
 		t.Errorf("presets %v", got)
 	}
 	m, _ = press(t, m, "enter")
-	if !strings.Contains(screen(m), "Test 2 presets") {
+	if !strings.Contains(screen(m), "Test 1 preset") {
 		t.Fatal("no confirmation")
 	}
 	m, _ = press(t, m, "y")
@@ -66,7 +67,7 @@ func TestComparePresetsScreen(t *testing.T) {
 			t.Errorf("done screen missing %q:\n%s", want, screen(m))
 		}
 	}
-	for _, want := range []string{"show/e3.mkv", "fast", "strict", "Whole folder", "not included", m.clipsDir()} {
+	for _, want := range []string{"show/e3.mkv", "strict", "Whole folder", "not included", m.clipsDir()} {
 		if !strings.Contains(r, want) {
 			t.Errorf("results missing %q:\n%s", want, r)
 		}
@@ -81,9 +82,9 @@ func TestComparePresetsScreen(t *testing.T) {
 	if strings.Contains(r, "small") {
 		t.Errorf("small was taken out:\n%s", r)
 	}
-	// 3 picks strict and returns to the encode setup, whose scan ignores
+	// 2 picks strict and returns to the encode setup, whose scan ignores
 	// the clips in New.
-	m, _ = press(t, m, "3")
+	m, _ = press(t, m, "2")
 	if m.step != stepEncodeSetup || m.enc.preset != engine.PresetStrict || m.enc.plan == nil {
 		t.Fatalf("step %d, preset %s", m.step, m.enc.preset)
 	}
@@ -92,11 +93,7 @@ func TestComparePresetsScreen(t *testing.T) {
 	if s := screen(m); !strings.Contains(s, "Estimated for the whole folder: about") || !strings.Contains(s, "of encoding") {
 		t.Errorf("no folder estimate on the encode screen:\n%s", s)
 	}
-	m, _ = press(t, m, "p") // fast, which was compared too
-	if !strings.Contains(screen(m), "Estimated for the whole folder") {
-		t.Errorf("no estimate for fast:\n%s", screen(m))
-	}
-	m, _ = press(t, m, "p") // small, which wasn't
+	m, _ = press(t, m, "p") // small, which wasn't compared
 	if !strings.Contains(screen(m), "No estimate for small") {
 		t.Errorf("small:\n%s", screen(m))
 	}

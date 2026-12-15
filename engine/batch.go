@@ -111,9 +111,9 @@ type groupChoice struct {
 
 // fingerprint captures every setting that changes the search result.
 func (o EncodeOptions) fingerprint() string {
-	return fmt.Sprintf("v5 vmaf=%g low=%g crf=%d-%d speed=%d grain=%d kf=%g samples=%dx%g drop=%g knee=%g close=%g ratio=%g",
+	return fmt.Sprintf("v6 vmaf=%g low=%g crf=%d-%d speed=%d grain=%d kf=%g samples=%dx%g drop=%g knee=%g close=%g ratio=%g pergb=%g",
 		o.TargetVMAF, o.LowVMAFMargin, o.MinCRF, o.MaxCRF, o.Preset, o.FilmGrain, o.KeyframeSeconds, o.Samples, o.SampleSeconds,
-		o.MaxVMAFDrop, o.KneePercent, o.CloseEnoughVMAF, o.MaxEncodeRatio)
+		o.MaxVMAFDrop, o.KneePercent, o.CloseEnoughVMAF, o.MaxEncodeRatio, o.EncodeRatioPerGB)
 }
 
 func loadBatchState(plan *EncodePlan) *batchState {
@@ -234,16 +234,12 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 			return 0, err
 		}
 		check := &searcher{o: one, info: j.Info, samples: samples, work: work, grain: j.FilmGrain, emit: emit, tried: map[int]sampleResult{},
-			keep: wholeFileSample(one, j.Info)}
+			keep: wholeFileSample(one, j.Info), fileBytes: j.Source.Size}
 		r, err := check.try(ctx, g.CRF)
 		if err != nil {
 			return 0, err
 		}
-		// At least as good as the target, or as where the group settled
-		// below it (diminishing returns), and not much better than the
-		// group needed, which would waste bits.
-		lower := min(o.TargetVMAF, g.VMAF)
-		if check.passesFloor(r) && r.vmaf >= lower && r.low >= lower-o.LowVMAFMargin && r.vmaf <= max(g.VMAF, o.TargetVMAF)+batchSlackVMAF {
+		if check.fitsGroup(r, g) {
 			j.Speed = one.Preset
 			if one.Preset != o.Preset || r.vmaf < o.TargetVMAF {
 				j.Settled = fmt.Sprintf("as its batch group: speed %d, VMAF %.1f", one.Preset, r.vmaf)
@@ -257,7 +253,7 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 		return 0, err
 	}
 	s := &searcher{o: o, info: j.Info, samples: samples, work: work, grain: j.FilmGrain, emit: emit, tried: map[int]sampleResult{},
-		keep: wholeFileSample(o, j.Info), subsample: searchSubsample,
+		keep: wholeFileSample(o, j.Info), subsample: searchSubsample, fileBytes: j.Source.Size,
 		hints: func(speed int) map[int]sampleResult { return b.hints(j, o.pointsKey(speed, j.FilmGrain)) }}
 	if o.Batch && known {
 		lo, hi := max(o.MinCRF, g.CRF-narrowRange), min(o.MaxCRF, g.CRF+narrowRange)
@@ -345,4 +341,14 @@ func applyBatchSettings(o EncodeOptions, originalRoot, rel string) (EncodeOption
 		}
 	}
 	return o, nil
+}
+
+// fitsGroup reports whether a file's sample at its batch group's CRF and
+// speed can be used as it is: within this file's time budget, at least
+// as good as the target (or as where the group settled below it), and
+// not much better than the group needed, which would waste bits.
+func (s *searcher) fitsGroup(r sampleResult, g groupChoice) bool {
+	lower := min(s.o.TargetVMAF, g.VMAF)
+	return !s.tooSlow(r) && s.passesFloor(r) && r.vmaf >= lower && r.low >= lower-s.o.LowVMAFMargin &&
+		r.vmaf <= max(g.VMAF, s.o.TargetVMAF)+batchSlackVMAF
 }

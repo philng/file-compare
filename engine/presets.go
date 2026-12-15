@@ -276,7 +276,7 @@ func comparePresetsOne(ctx context.Context, file string, presets []EncodePreset,
 			r.SampleBytes += smp.size
 		}
 		start := time.Now()
-		s := &searcher{o: o, info: info, samples: samples, work: work, grain: r.FilmGrain, tried: map[int]sampleResult{}, keep: true, subsample: searchSubsample,
+		s := &searcher{o: o, info: info, samples: samples, work: work, grain: r.FilmGrain, tried: map[int]sampleResult{}, keep: true, subsample: searchSubsample, fileBytes: st.Size(),
 			emit: func(e EncodeEvent) {
 				p := PresetProgress{CRF: e.CRF, Done: done(searchShare * e.Done)}
 				switch e.Kind {

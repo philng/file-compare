@@ -37,7 +37,6 @@ also saves the darkest and the busiest 10 seconds of each file, as the
 original and as each preset encodes them, into -clips to watch on your TV.
 
 Presets:
-  fast      %s
   small     %s
   strict    %s
 
@@ -48,13 +47,13 @@ func runComparePresets(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("filecompare compare-presets", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		fmt.Fprintf(stderr, presetsUsage, engine.PresetFast.Describe(), engine.PresetSmall.Describe(), engine.PresetStrict.Describe())
+		fmt.Fprintf(stderr, presetsUsage, engine.PresetSmall.Describe(), engine.PresetStrict.Describe())
 		fs.PrintDefaults()
 	}
 	clipsDir := fs.String("clips", "filecompare-clips", "`folder` for the dark- and busy-scene clips to watch (empty: don't save any)")
 	ffmpeg := fs.String("ffmpeg", "", "ffmpeg `program` to run (default: the copy from setup-ffmpeg, else ffmpeg on PATH)")
 	ffprobe := fs.String("ffprobe", "", "ffprobe `program` to run (default: from the same place as ffmpeg)")
-	presetList := fs.String("presets", joinPresets(engine.DefaultComparePresets), "comma-separated `presets` to compare, e.g. fast,strict, or all")
+	presetList := fs.String("presets", joinPresets(engine.DefaultComparePresets), "comma-separated `presets` to compare, e.g. small,strict, or all")
 	perGroup := fs.Int("per-group", 1, "with a folder: how many typical files of each batch group to test")
 	var exts extList
 	fs.Var(&exts, "ext", "with a folder: only consider this `extension` (repeatable or comma-separated)")

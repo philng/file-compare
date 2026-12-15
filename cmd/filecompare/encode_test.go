@@ -84,11 +84,12 @@ func TestEncodeToggleAndPresets(t *testing.T) {
 		want []string
 		not  []string
 	}{
-		{"fixed crf turns search off", []string{"-crf", "27"}, []string{"-crf 27", "film-grain=8", "-preset 6"}, []string{"libvmaf"}},
+		{"fixed crf turns search off", []string{"-crf", "27"}, []string{"-crf 27", "film-grain=8", "-preset 4"}, []string{"libvmaf"}},
 		{"target 0 uses preset crf", []string{"-target-vmaf", "0"}, []string{"-crf 30"}, []string{"libvmaf"}},
 		{"small preset", []string{"-preset", "small", "-crf", "30"}, []string{"-preset 4", "film-grain=8"}, []string{"libvmaf"}},
 		{"override speed and grain", []string{"-preset", "small", "-speed", "8", "-film-grain", "0", "-crf", "30"}, []string{"-preset 8", "enable-variance-boost=1 "}, []string{"film-grain"}},
-		{"search", nil, []string{"libvmaf", "-preset 6"}, nil},
+		{"search", nil, []string{"libvmaf", "-preset 4"}, nil},
+		{"speed 6", []string{"-speed", "6", "-crf", "30"}, []string{"-preset 6"}, nil},
 		{"keep real grain", []string{"-film-grain", "keep", "-crf", "30"}, []string{"enable-tf=0"}, []string{"film-grain="}},
 		{"batch off", []string{"-batch=false"}, []string{"libvmaf"}, nil},
 	} {
@@ -166,21 +167,21 @@ func TestComparePresetsCommand(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, stderr.String())
 	}
 	s := stdout.String()
-	for _, want := range []string{"File", "fast", "small", "VMAF", "Est. size", "Est. time", "vs fast", "Total (1 files)", "Clips to watch"} {
+	for _, want := range []string{"File", "small", "strict", "VMAF", "Est. size", "Est. time", "vs small", "Total (1 files)", "Clips to watch"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in:\n%s", want, s)
 		}
 	}
 	// -presets chooses which to compare.
 	stdout.Reset()
-	if code := run(append([]string{"compare-presets", f, "-presets", "small,strict", "-clips", ""}, ff...), &stdout, &stderr); code != 0 {
+	if code := run(append([]string{"compare-presets", f, "-presets", "strict", "-clips", ""}, ff...), &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr.String())
 	}
-	if s := stdout.String(); !strings.Contains(s, "vs small") || !strings.Contains(s, "strict") || strings.Contains(s, "fast") {
-		t.Errorf("-presets small,strict:\n%s", s)
+	if s := stdout.String(); !strings.Contains(s, "strict") || strings.Contains(s, "small") {
+		t.Errorf("-presets strict:\n%s", s)
 	}
 	for _, args := range [][]string{{"compare-presets"}, {"compare-presets", base, f}, {"compare-presets", filepath.Join(base, "nope.mkv")},
-		{"compare-presets", "-presets", "fast,tiny", f}} {
+		{"compare-presets", "-presets", "small,tiny", f}, {"compare-presets", "-presets", "fast", f}, {"encode", "-preset", "fast", f, base}} {
 		if code := run(args, &stdout, &stderr); code != 2 {
 			t.Errorf("%v: exit %d", args, code)
 		}

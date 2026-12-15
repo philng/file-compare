@@ -34,10 +34,10 @@ func TestComparePresets(t *testing.T) {
 		bytes  int64
 	}{
 		// 4 samples × 20 s of a 600 s, 600000-byte file: 80000 bytes;
-		// the fake shrinks them to (60 - CRF) / 50. Both presets aim at
-		// the same VMAF, and the fake's speed doesn't change the score.
-		{a, PresetFast, 34, 41600}, {a, PresetSmall, 34, 41600},
-		{b, PresetFast, 38, 35200}, {b, PresetSmall, 38, 35200},
+		// the fake shrinks them to (60 - CRF) / 50. Strict's VMAF 94
+		// needs a CRF 2 lower than small's 93.
+		{a, PresetSmall, 34, 41600}, {a, PresetStrict, 32, 44800},
+		{b, PresetSmall, 38, 35200}, {b, PresetStrict, 36, 38400},
 	}
 	for i, w := range want {
 		r := res[i]
@@ -55,7 +55,7 @@ func TestComparePresets(t *testing.T) {
 			t.Errorf("%d: time %s", i, r.EstimatedTime())
 		}
 	}
-	// The same spread-out 20 s samples the encode uses, and small at speed 4.
+	// The same spread-out 20 s samples the encode uses, at speed 4.
 	var samples, speed4 int
 	for _, c := range cmds() {
 		if argValue(c, "-c:v") == "copy" {
@@ -68,7 +68,7 @@ func TestComparePresets(t *testing.T) {
 			speed4++
 		}
 	}
-	if samples != 2*2*4 || speed4 == 0 {
+	if samples != 2*2*4 || speed4 == 0 || speed4 != encodes(cmds()) {
 		t.Errorf("samples %d, speed-4 encodes %d", samples, speed4)
 	}
 }
@@ -133,7 +133,7 @@ func TestComparePresetsSavesClipsToWatch(t *testing.T) {
 	}
 	// The fake's windows are all alike, so the darkest is also the
 	// busiest: one scene, saved once and named for both.
-	for _, name := range []string{"dark+busy-original", "dark+busy-fast", "dark+busy-small"} {
+	for _, name := range []string{"dark+busy-original", "dark+busy-small", "dark+busy-strict"} {
 		if st, err := os.Stat(filepath.Join(clips, "My Film-"+name+".mkv")); err != nil || st.Size() == 0 {
 			t.Errorf("missing clip %s", name)
 		}
@@ -152,4 +152,15 @@ func TestComparePresetsSavesClipsToWatch(t *testing.T) {
 	if windows != 10 {
 		t.Errorf("windows %d", windows)
 	}
+}
+
+// encodes counts the SVT-AV1 encodes.
+func encodes(cmds [][]string) int {
+	n := 0
+	for _, c := range cmds {
+		if argValue(c, "-c:v") == "libsvtav1" {
+			n++
+		}
+	}
+	return n
 }

@@ -261,10 +261,10 @@ func TestSearchStartsFromEarlierScores(t *testing.T) {
 	}
 	// Scores at another speed aren't used.
 	_ = os.Remove(filepath.Join(n, "a.mkv"))
-	opts.Preset, opts.TargetVMAF = 4, 94
+	opts.Preset, opts.TargetVMAF = 6, 94
 	before = len(cmds())
 	runFake(t, o, n, opts)
 	if got := countSearchVMAF(cmds()[before:]); got < first-1 {
-		t.Errorf("speed 4 used speed 6 scores: %d runs", got)
+		t.Errorf("speed 6 used speed 4 scores: %d runs", got)
 	}
 }

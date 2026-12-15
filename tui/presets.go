@@ -61,7 +61,7 @@ func (m Model) clipsDir() string { return filepath.Join(m.dirs[1], engine.ClipsF
 // startGrouping probes Original in the background.
 func (m *Model) startGrouping() tea.Cmd {
 	ctx, cancel := context.WithCancel(context.Background())
-	m.pre = presetsState{cancel: cancel, presets: []engine.EncodePreset{engine.PresetFast, engine.PresetSmall}}
+	m.pre = presetsState{cancel: cancel, presets: slices.Clone(engine.DefaultComparePresets)}
 	m.step = stepPresetsSetup
 	ch := make(chan tea.Msg, 64)
 	m.pre.events = ch
@@ -301,7 +301,7 @@ func (m Model) renderPresets(b *strings.Builder) {
 		}
 		b.WriteString("\n")
 		if m.pre.confirm {
-			b.WriteString(warnStyle.Render(fmt.Sprintf("Test %d presets on %d files? It takes a few minutes per file and preset. Clips go to %s. y/n", len(m.pre.presets), picked, m.clipsDir())))
+			b.WriteString(warnStyle.Render(fmt.Sprintf("Test %s on %d files? It takes a few minutes per file and preset. Clips go to %s. y/n", plural(len(m.pre.presets), "preset"), picked, m.clipsDir())))
 			return
 		}
 		b.WriteString(help("↑↓", "group", "space", "test on/off", "←→", "other file", "1-3", "presets", "enter", "start", "esc", "back", "q", "quit"))
@@ -353,7 +353,7 @@ func (m Model) renderPresets(b *strings.Builder) {
 			b.WriteString(okStyle.Render("Presets compared.") + "\n\n")
 		}
 		b.WriteString(m.report.View() + "\n")
-		b.WriteString(help("↑↓", "scroll", "1", "encode with fast", "2", "small", "3", "strict", "enter", "back", "q", "quit"))
+		b.WriteString(help("↑↓", "scroll", "1", "encode with small", "2", "strict", "enter", "back", "q", "quit"))
 	}
 }
 
@@ -376,4 +376,12 @@ func togglePreset(list []engine.EncodePreset, p engine.EncodePreset) []engine.En
 		}
 	}
 	return out
+}
+
+// plural is "1 preset" or "2 presets".
+func plural(n int, word string) string {
+	if n == 1 {
+		return "1 " + word
+	}
+	return fmt.Sprintf("%d %ss", n, word)
 }

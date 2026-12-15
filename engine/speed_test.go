@@ -26,7 +26,7 @@ func TestSearchFindsHighestPassingCRFQuickly(t *testing.T) {
 			makeVideoFile(t, f, vbase, 60000)
 			before := len(cmds())
 			res, err := ComparePresets(context.Background(), []string{f}, PresetCompareOptions{
-				FFmpeg: opts.FFmpeg, FFprobe: opts.FFprobe, Presets: []EncodePreset{PresetFast},
+				FFmpeg: opts.FFmpeg, FFprobe: opts.FFprobe, Presets: []EncodePreset{PresetSmall},
 				Adjust: func(o *EncodeOptions) { o.MaxVMAFDrop = 0 }}) // the target search alone
 			if err != nil {
 				t.Fatal(err)
@@ -78,8 +78,13 @@ func TestComparePresetsReusesSearchEncodes(t *testing.T) {
 		t.Fatal(err)
 	}
 	encodes, vmafs := 0, countSearchVMAF(cmds())
-	var firstSmall string
+	// Strict's first encode follows small's full-frame scores.
+	var firstStrict string
+	scored := false
 	for _, c := range cmds() {
+		if l := argValue(c, "-lavfi"); strings.Contains(l, "libvmaf") && !strings.Contains(l, "n_subsample") {
+			scored = true
+		}
 		if argValue(c, "-c:v") != "libsvtav1" {
 			continue
 		}
@@ -87,8 +92,8 @@ func TestComparePresetsReusesSearchEncodes(t *testing.T) {
 		if strings.Contains(c[len(c)-1], "final") {
 			t.Errorf("extra encode of the samples: %v", c)
 		}
-		if argValue(c, "-preset") == "4" && firstSmall == "" {
-			firstSmall = argValue(c, "-crf")
+		if scored && firstStrict == "" {
+			firstStrict = argValue(c, "-crf")
 		}
 	}
 	if encodes != vmafs {
@@ -98,8 +103,8 @@ func TestComparePresetsReusesSearchEncodes(t *testing.T) {
 	if full := countVMAF(cmds()) - vmafs; full != 2*4 {
 		t.Errorf("%d full-frame VMAF scores, want 8", full)
 	}
-	if firstSmall != strconv.Itoa(res[0].CRF) {
-		t.Errorf("small started at CRF %s, fast chose %d", firstSmall, res[0].CRF)
+	if firstStrict != strconv.Itoa(res[0].CRF) {
+		t.Errorf("strict started at CRF %s, small chose %d", firstStrict, res[0].CRF)
 	}
 	for _, r := range res {
 		if r.SampleEncodeTime <= 0 || r.SampleEncodeTime > r.SearchTime || r.WholeFile {
@@ -362,7 +367,7 @@ func TestSearchStartCRFByResolution(t *testing.T) {
 		makeVideoFile(t, f, 110, 60000)
 		before := len(cmds())
 		if _, err := ComparePresets(context.Background(), []string{f}, PresetCompareOptions{
-			FFmpeg: opts.FFmpeg, FFprobe: opts.FFprobe, Presets: []EncodePreset{PresetFast}}); err != nil {
+			FFmpeg: opts.FFmpeg, FFprobe: opts.FFprobe, Presets: []EncodePreset{PresetSmall}}); err != nil {
 			t.Fatal(err)
 		}
 		first := ""

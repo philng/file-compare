@@ -61,7 +61,7 @@ type encodeState struct {
 func (m *Model) initEncode(presetName string, searchOff bool, vmaf float64, crf int) {
 	p := engine.EncodePreset(presetName)
 	if _, err := engine.EncodeOptionsFor(p); err != nil || p == "" {
-		p = engine.PresetFast
+		p = engine.PresetSmall
 	}
 	m.enc.preset, m.enc.search, m.enc.batch = p, !searchOff, true
 	m.applyPreset()

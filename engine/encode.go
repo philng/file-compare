@@ -31,26 +31,26 @@ import (
 type EncodePreset string
 
 const (
-	// PresetFast encodes faster, with bigger files.
-	PresetFast EncodePreset = "fast"
-	// PresetSmall spends about twice the encoding time for noticeably
-	// smaller files at the same VMAF target.
+	// PresetSmall is the default: the smallest file that reaches VMAF 93,
+	// at speed 4, or faster when the encode would go over its time budget.
 	PresetSmall EncodePreset = "small"
-	// PresetStrict is small with tighter quality bounds: target VMAF 94,
-	// settling no lower than 93 for size, and more patient with long
-	// encodes (6× the running time before speeding up).
+	// PresetStrict is small with a higher minimum, VMAF 94, and more
+	// patient with long encodes (up to 6× the running time).
 	PresetStrict EncodePreset = "strict"
+	// removedPresetFast was the speed 6 preset, until speed was chosen
+	// per file (0.4.1).
+	removedPresetFast EncodePreset = "fast"
 )
 
 // EncodePresets lists the presets in the order they are offered.
-var EncodePresets = []EncodePreset{PresetFast, PresetSmall, PresetStrict}
+var EncodePresets = []EncodePreset{PresetSmall, PresetStrict}
 
 // DefaultComparePresets are the presets compare-presets tries unless
 // told otherwise.
-var DefaultComparePresets = []EncodePreset{PresetFast, PresetSmall}
+var DefaultComparePresets = []EncodePreset{PresetSmall, PresetStrict}
 
 // ParsePresets reads a comma-separated list of preset names, e.g.
-// "fast,strict"; "all" means every preset.
+// "small,strict"; "all" means every preset.
 func ParsePresets(list string) ([]EncodePreset, error) {
 	if strings.TrimSpace(list) == "all" {
 		return EncodePresets, nil
@@ -77,12 +77,10 @@ func ParsePresets(list string) ([]EncodePreset, error) {
 // Describe is a one-line explanation of the preset.
 func (p EncodePreset) Describe() string {
 	switch p {
-	case PresetSmall:
-		return "smaller files, about twice as slow: speed 4, VMAF 93, film grain 8"
 	case PresetStrict:
-		return "small with tighter bounds: speed 4, VMAF 94, never below 93 for size, faster only past 6× the running time"
+		return "small with a higher bar: VMAF 94 minimum, encode time up to 6× the running time"
 	default:
-		return "faster, bigger files: speed 6, VMAF 93, film grain 8"
+		return "smallest file at VMAF 93 or better: speed 4, faster when a file would go over its time budget (1× its running time at 500 MB, up to 4× from 2 GB), film grain 8"
 	}
 }
 
@@ -115,7 +113,7 @@ type EncodeOptions struct {
 	// that reaches the target, the CRF is raised 2 at a time while each
 	// VMAF point lost still saves at least KneePercent of the size, and
 	// the mean (and the worst 5% against LowVMAFMargin) stay at or above
-	// TargetVMAF - MaxVMAFDrop. 0 turns this off.
+	// TargetVMAF - MaxVMAFDrop. 0 (the default) turns this off.
 	MaxVMAFDrop float64
 	KneePercent float64
 	// CloseEnoughVMAF ends the search at the first CRF that passes the
@@ -126,6 +124,11 @@ type EncodeOptions struct {
 	// longer is encoded 2 speed steps faster, up to speed maxAutoSpeed.
 	// 0 turns this off.
 	MaxEncodeRatio float64
+	// EncodeRatioPerGB scales that cap with the original's size, since a
+	// small file has little to save: EncodeRatioPerGB × its size in GiB,
+	// at least 1× and at most MaxEncodeRatio. 0 uses MaxEncodeRatio for
+	// every file.
+	EncodeRatioPerGB float64
 	// FilmGrain is SVT-AV1's film-grain synthesis level (0 off, up to 50),
 	// or FilmGrainKeep. The source is not denoised first (SVT-AV1's
 	// film-grain-denoise is off by default): the real grain is encoded as
@@ -166,9 +169,9 @@ type EncodeOptions struct {
 	AllFiles   bool
 }
 
-// DefaultEncodeOptions returns the fast preset.
+// DefaultEncodeOptions returns the small preset.
 func DefaultEncodeOptions() EncodeOptions {
-	o, _ := EncodeOptionsFor(PresetFast)
+	o, _ := EncodeOptionsFor(PresetSmall)
 	return o
 }
 
@@ -176,20 +179,20 @@ func DefaultEncodeOptions() EncodeOptions {
 func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 	o := EncodeOptions{
 		FFmpeg: "ffmpeg", FFprobe: "ffprobe",
-		Preset: 6, TargetVMAF: 93, LowVMAFMargin: 5, CRF: 30, MinCRF: 10, MaxCRF: 55,
-		MaxVMAFDrop: 2, KneePercent: 10, CloseEnoughVMAF: 0.5, MaxEncodeRatio: 4,
+		Preset: 4, TargetVMAF: 93, LowVMAFMargin: 5, CRF: 30, MinCRF: 10, MaxCRF: 55,
+		KneePercent: 10, CloseEnoughVMAF: 0.25, MaxEncodeRatio: 4, EncodeRatioPerGB: 2,
 		MinSizeBytes: 50 << 20, LeanBitsPerPixel: 0.05,
 		FilmGrain: 8, KeyframeSeconds: 10,
 		Samples: 4, SampleSeconds: 20, ThresholdPercent: DefaultThresholdPercent, Batch: true,
 	}
 	switch p {
-	case PresetFast, "":
-	case PresetSmall:
-		o.Preset = 4
+	case PresetSmall, "":
 	case PresetStrict:
-		o.Preset, o.TargetVMAF, o.MaxVMAFDrop, o.MaxEncodeRatio = 4, 94, 1, 6
+		o.TargetVMAF, o.MaxEncodeRatio = 94, 6
+	case removedPresetFast:
+		return o, errors.New("the fast preset was removed in 0.4.1: small now encodes faster on its own when a file would go over its time budget (use small, or -speed 6)")
 	default:
-		return o, fmt.Errorf("unknown preset %q (choose fast, small or strict)", p)
+		return o, fmt.Errorf("unknown preset %q (choose small or strict)", p)
 	}
 	return o, nil
 }
@@ -218,7 +221,7 @@ func (o EncodeOptions) validate() error {
 		return errors.New("the VMAF drop, knee percent and close-enough margin must be zero or positive")
 	case o.MinSizeBytes < 0 || o.LeanBitsPerPixel < 0:
 		return errors.New("the minimum size and lean bits per pixel must be zero (off) or positive")
-	case o.MaxEncodeRatio < 0:
+	case o.MaxEncodeRatio < 0 || o.EncodeRatioPerGB < 0:
 		return errors.New("the encode-time ratio must be zero (off) or positive")
 	}
 	return nil
@@ -246,7 +249,11 @@ func (o EncodeOptions) Mode() string {
 			m += fmt.Sprintf(", down to VMAF %g when each point lost saves ≥ %g%% of the size", o.floorVMAF(), o.KneePercent)
 		}
 		if o.MaxEncodeRatio > 0 {
-			m += fmt.Sprintf(", faster speed past %g× the running time", o.MaxEncodeRatio)
+			if o.EncodeRatioPerGB > 0 {
+				m += fmt.Sprintf(", faster speed past %g× the running time per GiB of original (1×–%g×)", o.EncodeRatioPerGB, o.MaxEncodeRatio)
+			} else {
+				m += fmt.Sprintf(", faster speed past %g× the running time", o.MaxEncodeRatio)
+			}
 		}
 		return m
 	}
@@ -1129,6 +1136,8 @@ type searcher struct {
 	// targetCRF is the CRF quality found for the target, before the
 	// diminishing-returns walk.
 	targetCRF int
+	// fileBytes is the original's size, for EncodeRatioLimit.
+	fileBytes int64
 	// subsample, above 1, scores only every subsample-th frame while
 	// searching, which is about that much faster; quality then scores
 	// its final pick on every frame.
@@ -1284,10 +1293,22 @@ func encodeRatio(r sampleResult) float64 {
 	return r.encodeTime.Seconds() / r.sizes.Seconds
 }
 
+// minEncodeRatio is the lowest encode-time cap EncodeRatioPerGB gives.
+const minEncodeRatio = 1
+
+// EncodeRatioLimit is the encode-time cap, as a multiple of the running
+// time, for an original of size bytes (0: not known, MaxEncodeRatio).
+func (o EncodeOptions) EncodeRatioLimit(size int64) float64 {
+	if o.EncodeRatioPerGB <= 0 || size <= 0 {
+		return o.MaxEncodeRatio
+	}
+	return min(o.MaxEncodeRatio, max(minEncodeRatio, o.EncodeRatioPerGB*float64(size)/(1<<30)))
+}
+
 // tooSlow reports whether an encode at this speed would take longer than
 // MaxEncodeRatio allows, and a faster speed is left to try.
 func (s *searcher) tooSlow(r sampleResult) bool {
-	return s.o.MaxEncodeRatio > 0 && s.o.Preset < maxAutoSpeed && encodeRatio(r) > s.o.MaxEncodeRatio
+	return s.o.MaxEncodeRatio > 0 && s.o.Preset < maxAutoSpeed && encodeRatio(r) > s.o.EncodeRatioLimit(s.fileBytes)
 }
 
 // floorVMAF is the lowest mean VMAF a file may settle at.
@@ -1308,7 +1329,7 @@ func (s *searcher) passesFloor(r sampleResult) bool {
 // out of reach, the speed used, and a note when the result isn't the
 // plain target CRF.
 func (s *searcher) quality(ctx context.Context, lo, hi, start int) (crf int, r sampleResult, note string, err error) {
-	from := s.o.Preset
+	from, fromRatio := s.o.Preset, 0.0
 	s.checkTime = s.o.MaxEncodeRatio > 0
 	for {
 		if s.seed() {
@@ -1318,12 +1339,14 @@ func (s *searcher) quality(ctx context.Context, lo, hi, start int) (crf int, r s
 		if !errors.Is(err, errTooSlow) {
 			break
 		}
-		ratio := encodeRatio(r)
+		if s.o.Preset == from {
+			fromRatio = encodeRatio(r) // reported: the speed asked for
+		}
 		s.drop(-1)
 		s.o.Preset = min(s.o.Preset+2, maxAutoSpeed)
 		s.tried = map[int]sampleResult{}
 		s.trials = 0
-		note = fmt.Sprintf("speed %d: speed %d would take about %.1f× the running time (limit %g×)", s.o.Preset, from, ratio, s.o.MaxEncodeRatio)
+		note = fmt.Sprintf("speed %d: speed %d would take about %.1f× the running time (limit %.3g×)", s.o.Preset, from, fromRatio, s.o.EncodeRatioLimit(s.fileBytes))
 	}
 	s.targetCRF = crf
 	if err != nil || crf < 0 {
