@@ -259,13 +259,12 @@ func TestCachedLossRechecked(t *testing.T) {
 	makeVideoFile(t, filepath.Join(o, "a.mkv"), 80, 100000)
 	opts, cmds := fakeOptions(t, fakeDefaults())
 	runFake(t, o, n, opts)
-	before := len(cmds())
+	_ = cmds
 	opts.AlwaysEncode = true
-	if j := runFake(t, o, n, opts).Jobs[0]; j.CRFFrom == FromCache || !strings.Contains(j.Note, "not reached") {
-		t.Errorf("%s %s", j.CRFFrom, j.Note)
-	}
-	if countVMAF(cmds()[before:]) == 0 {
-		t.Error("cached loss reused")
+	// Searched again, not taken from the cache (its CRFs come from the
+	// measurements the first search saved).
+	if j := runFake(t, o, n, opts).Jobs[0]; j.CRFFrom == FromCache || !strings.Contains(j.Note, "not reached") || j.ReusedTries+j.NewTries == 0 {
+		t.Errorf("cached loss reused: %s, %d reused, %d new: %s", j.CRFFrom, j.ReusedTries, j.NewTries, j.Note)
 	}
 }
 
