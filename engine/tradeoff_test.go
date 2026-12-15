@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -39,23 +40,70 @@ func TestCloseEnoughStopsEarly(t *testing.T) {
 	}
 }
 
-// A file that would take longer than its time budget keeps speed 6 and
-// is flagged, with the ratio and the budget.
-func TestOverBudgetFlagged(t *testing.T) {
+// halving is an encode ratio that halves every 2 speed steps from base at
+// speed 6.
+func halving(base float64) func(int) float64 {
+	return func(speed int) float64 { return base / float64(int(1)<<((speed-4)/2)) * 2 }
+}
+
+// A file that would take longer than its time budget at speed 6 is
+// searched again at speed 8, from the CRF it tried, and flagged if it is
+// still over.
+func TestOverBudgetGoesFaster(t *testing.T) {
 	o, _ := EncodeOptionsFor(PresetSmall) // speed 6, budget up to 4×
 	mean := func(c int) float64 { return 100 - 0.3*float64(c) }
 	size := func(c int) int64 { return int64(1000 * (70 - c)) }
-	s, _ := curveSearcher(o, mean, size, func(int) float64 { return 9 })
+	// 6× at speed 6, 3× at 8: fits after one step.
+	s, tries := curveSearcher(o, mean, size, halving(6))
 	crf, _, note, err := s.quality(context.Background(), o.MinCRF, o.MaxCRF, 22)
-	if err != nil || crf < 0 || s.o.Preset != 6 || note != "over the time budget: about 9.0× the running time to encode (budget 4×)" {
-		t.Errorf("CRF %d, speed %d, note %q, %v", crf, s.o.Preset, note, err)
+	if err != nil || crf < 0 || s.o.Preset != 8 || note != "speed 8: speed 6 would take about 6.0× the running time (budget 4×)" || (*tries)[1] != 22 {
+		t.Errorf("CRF %d, speed %d, note %q, tries %v, %v", crf, s.o.Preset, note, *tries, err)
 	}
-	// Within the budget, or with the budget off: no note.
+	// 18× at 6, 9× at 8: still over at the fastest speed, and flagged.
+	s, _ = curveSearcher(o, mean, size, halving(18))
+	if _, _, note, err := s.quality(context.Background(), o.MinCRF, o.MaxCRF, 22); err != nil || s.o.Preset != 8 ||
+		note != "speed 8: speed 6 would take about 18.0× the running time (budget 4×); over the time budget: about 9.0× the running time to encode (budget 4×)" {
+		t.Errorf("still over: speed %d, note %q, %v", s.o.Preset, note, err)
+	}
+	// Within the budget, or with the budget off: speed 6, no note.
 	for _, max := range []float64{10, 0} {
 		o.MaxEncodeRatio = max
-		s, _ = curveSearcher(o, mean, size, func(int) float64 { return 9 })
+		s, _ = curveSearcher(o, mean, size, halving(9))
 		if _, _, note, err := s.quality(context.Background(), o.MinCRF, o.MaxCRF, 22); err != nil || s.o.Preset != 6 || note != "" {
 			t.Errorf("budget %g: speed %d, note %q, %v", max, s.o.Preset, note, err)
+		}
+	}
+}
+
+// Once speed costs are measured, a file they put well over its budget
+// starts its search at the faster speed, without a try at speed 6.
+func TestPredictedOverBudgetStartsFaster(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000)
+	makeVideoFile(t, filepath.Join(o, "b.mkv"), 110, 100000)
+	opts, cmds := fakeOptions(t, fakeDefaults())
+	opts.MaxEncodeRatio, opts.EncodeRatioPerGB = 1e-9, 0 // every fake encode is over
+	opts.Batch = false
+	plan := runFake(t, o, n, opts)
+	var speeds []string
+	for _, c := range cmds() {
+		if argValue(c, "-c:v") == "libsvtav1" && argValue(c, "-map_chapters") == "" {
+			speeds = append(speeds, argValue(c, "-preset"))
+		}
+	}
+	// a: one try at 6, then 8; b: 8 from the start.
+	if strings.Count(strings.Join(speeds, " "), "6") != 4 { // 4 samples
+		t.Errorf("sample encode speeds %v", speeds)
+	}
+	for _, j := range plan.Jobs {
+		if j.Speed != 8 || j.Status != EncodeDone || !strings.Contains(j.Settled, "speed 8: speed 6 would take") {
+			t.Errorf("%s: speed %d, %s, %q", j.Source.Rel, j.Speed, j.Status, j.Settled)
+		}
+	}
+	for _, c := range fullEncodes(cmds()) {
+		if argValue(c, "-preset") != "8" {
+			t.Errorf("full encode at speed %s", argValue(c, "-preset"))
 		}
 	}
 }
@@ -82,20 +130,20 @@ func TestSearchStopsWhenSkipIsCertain(t *testing.T) {
 }
 
 // The encode-time cap grows with the original's size: 2× per GiB, at
-// least 1×, at most MaxEncodeRatio.
+// least 2.5×, at most MaxEncodeRatio.
 func TestEncodeRatioScalesWithSize(t *testing.T) {
 	const gib = 1 << 30
-	fast, _ := EncodeOptionsFor(PresetSmall)
+	small, _ := EncodeOptionsFor(PresetSmall)
 	strict, _ := EncodeOptionsFor(PresetStrict)
-	flat := fast
+	flat := small
 	flat.EncodeRatioPerGB = 0
 	for _, tc := range []struct {
 		o    EncodeOptions
 		size int64
 		want float64
 	}{
-		{fast, 200 << 20, 1}, {fast, gib / 2, 1}, {fast, gib, 2}, {fast, 3 * gib / 2, 3}, {fast, 2 * gib, 4}, {fast, 20 * gib, 4},
-		{fast, 0, 4}, // size unknown
+		{small, 200 << 20, 2.5}, {small, gib, 2.5}, {small, 5 * gib / 4, 2.5}, {small, 3 * gib / 2, 3}, {small, 2 * gib, 4}, {small, 20 * gib, 4},
+		{small, 0, 4}, // size unknown
 		{strict, 2 * gib, 4}, {strict, 3 * gib, 6}, {strict, 10 * gib, 6},
 		{flat, 200 << 20, 4},
 	} {
@@ -105,22 +153,21 @@ func TestEncodeRatioScalesWithSize(t *testing.T) {
 	}
 
 	// At speed 6 the encode takes 3× the running time: within a 2 GiB
-	// file's budget (4×), over a 1 GiB file's (2×) and a 300 MB file's (1×).
-	o, _ := EncodeOptionsFor(PresetSmall)
+	// file's budget (4×); a 1 GiB file's (2.5×) goes to speed 8 (1.5×).
 	mean := func(c int) float64 { return 100 - 0.3*float64(c) }
 	size := func(c int) int64 { return int64(1000 * (70 - c)) }
 	for _, tc := range []struct {
 		bytes int64
+		speed int
 		note  string
 	}{
-		{2 * gib, ""},
-		{gib, "over the time budget: about 3.0× the running time to encode (budget 2×)"},
-		{300 << 20, "over the time budget: about 3.0× the running time to encode (budget 1×)"},
+		{2 * gib, 6, ""},
+		{gib, 8, "speed 8: speed 6 would take about 3.0× the running time (budget 2.5×)"},
 	} {
-		s, _ := curveSearcher(o, mean, size, func(int) float64 { return 3 })
+		s, _ := curveSearcher(small, mean, size, halving(3))
 		s.fileBytes = tc.bytes
-		_, _, note, err := s.quality(context.Background(), o.MinCRF, o.MaxCRF, 22)
-		if err != nil || s.o.Preset != 6 || note != tc.note {
+		_, _, note, err := s.quality(context.Background(), small.MinCRF, small.MaxCRF, 22)
+		if err != nil || s.o.Preset != tc.speed || note != tc.note {
 			t.Errorf("%d bytes: speed %d, note %q, %v", tc.bytes, s.o.Preset, note, err)
 		}
 	}

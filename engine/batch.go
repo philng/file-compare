@@ -93,7 +93,7 @@ type groupChoice struct {
 
 // fingerprint captures every setting that changes the search result.
 func (o EncodeOptions) fingerprint() string {
-	return fmt.Sprintf("v7 vmaf=%g low=%g crf=%d-%d speed=%d grain=%d kf=%g samples=%dx%g close=%g ratio=%g pergb=%g",
+	return fmt.Sprintf("v8 vmaf=%g low=%g crf=%d-%d speed=%d grain=%d kf=%g samples=%dx%g close=%g ratio=%g pergb=%g",
 		o.TargetVMAF, o.LowVMAFMargin, o.MinCRF, o.MaxCRF, o.Preset, o.FilmGrain, o.KeyframeSeconds, o.Samples, o.SampleSeconds,
 		o.CloseEnoughVMAF, o.MaxEncodeRatio, o.EncodeRatioPerGB)
 }
@@ -265,14 +265,31 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 	if g, known := b.groups[group]; o.Batch && known {
 		start, from = g.CRF, FromBatch
 	}
+	// Speed costs measured on earlier files can tell, without a try, that
+	// this file would go well over its time budget at the speed asked for.
+	baseSpeed, baseRatio := o.Preset, 0.0
+	if o.MaxEncodeRatio > 0 {
+		limit := o.EncodeRatioLimit(j.Source.Size)
+		for o.Preset < maxAutoSpeed {
+			r, ok := b.predictRatio(o.Preset, j.Info)
+			if !ok || r <= limit*predictMargin {
+				break
+			}
+			if o.Preset == baseSpeed {
+				baseRatio = r
+			}
+			o.Preset = min(o.Preset+2, maxAutoSpeed)
+		}
+	}
 	samples, err := extractSamples(ctx, o, j.Source.Path, j.Info, work)
 	if err != nil {
 		return 0, err
 	}
 	s := &searcher{o: o, info: j.Info, samples: samples, work: work, grain: j.FilmGrain, emit: emit, tried: map[int]sampleResult{},
 		keep: wholeFileSample(o, j.Info), subsample: searchSubsample, fileBytes: j.Source.Size,
-		measured: func(speed int, r sampleResult) { b.measured(speed, r, j.Info) },
-		loses:    func(r sampleResult) bool { return clearLoss(o, j.Source.Size, r.sizes, j.Info) }}
+		measured:  func(speed int, r sampleResult) { b.measured(speed, r, j.Info) },
+		loses:     func(r sampleResult) bool { return clearLoss(o, j.Source.Size, r.sizes, j.Info) },
+		baseSpeed: baseSpeed, baseRatio: baseRatio}
 	crf, r, note, err := s.quality(ctx, o.MinCRF, o.MaxCRF, start)
 	if err != nil {
 		return 0, err
@@ -306,6 +323,11 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 	}
 	return crf, nil
 }
+
+// predictMargin is how far over the budget the measured speed costs must
+// put a file before its search starts faster without trying the speed
+// asked for: costs vary with the content, so a near miss is tried.
+const predictMargin = 1.25
 
 // joinNotes joins two notes with "; ", either of which may be empty.
 func joinNotes(a, b string) string {
