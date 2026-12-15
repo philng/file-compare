@@ -6,7 +6,10 @@
 //
 //   - ffprobe ... -show_streams FILE: prints JSON describing FILE.
 //   - ffmpeg -version: prints a version line.
-//   - ffmpeg -f lavfi -i ...: succeeds (fails for libvmaf with FAKEFF_NO_VMAF).
+//   - ffmpeg -f lavfi -i ...: succeeds (fails for libvmaf with FAKEFF_NO_VMAF),
+//     printing an SVT-AV1 version line for libsvtav1.
+//   - ffmpeg -i SAMPLE -filter_complex ...siti...: prints SI, TI and noise
+//     metadata for 5 frames, larger for bigger samples.
 //   - ffmpeg -encoders / -filters: lists libsvtav1 and libvmaf.
 //   - ffmpeg ... -c:v copy ... OUT: copies the input (sample extraction).
 //   - ffmpeg ... -c:v libsvtav1 -crf N ... OUT: writes a fake AV1 file whose
@@ -108,6 +111,9 @@ func Main(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "No such filter: 'libvmaf'")
 			return 1
 		}
+		if value(args, "-c:v") == "libsvtav1" && os.Getenv(EnvNoSVT) != "1" {
+			fmt.Fprintln(stderr, "Svt[info]: SVT [version]:\tSVT-AV1 Encoder Lib v9.9.9")
+		}
 		return 0
 	}
 	inputs := values(args, "-i")
@@ -131,7 +137,14 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		// rises by as much.
 		dip := envFloat(EnvVMAFDip, 2)
 		type frame struct {
-			Metrics map[string]float64 `json:"metrics"`
+			FrameNum int                `json:"frameNum"`
+			Metrics  map[string]float64 `json:"metrics"`
+		}
+		step := 1
+		for _, opt := range strings.Split(lavfi, ":") {
+			if v, ok := strings.CutPrefix(opt, "n_subsample="); ok {
+				step, _ = strconv.Atoi(v)
+			}
 		}
 		var frames []frame
 		for i := 0; i < 20; i++ {
@@ -142,7 +155,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 			case 13:
 				v += dip
 			}
-			frames = append(frames, frame{map[string]float64{"vmaf": v}})
+			frames = append(frames, frame{i * max(step, 1), map[string]float64{"vmaf": v}})
 		}
 		logPath := ""
 		for _, opt := range strings.Split(lavfi[strings.Index(lavfi, "libvmaf=")+len("libvmaf="):], ":") {
@@ -156,6 +169,20 @@ func Main(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		return write(logPath, data, stderr)
+	}
+	if fc := value(args, "-filter_complex"); strings.Contains(fc, "siti") {
+		info, err := os.Stat(inputs[0])
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		k := float64(info.Size()%50) / 10
+		for i := 0; i < 5; i++ {
+			fmt.Fprintf(stderr, "[Parsed_metadata_3 @ 0x1] lavfi.siti.si=%.2f\n", 40+k+float64(i))
+			fmt.Fprintf(stderr, "[Parsed_metadata_3 @ 0x1] lavfi.siti.ti=%.2f\n", 10+k*float64(min(i, 1))+float64(i))
+		}
+		fmt.Fprintf(stderr, "[Parsed_metadata_9 @ 0x2] lavfi.signalstats.YAVG=%.3f\n", 2+k)
+		return 0
 	}
 	if vf := value(args, "-vf"); strings.Contains(vf, "signalstats") {
 		// Brightness depends on the window's size so tests can tell them apart.

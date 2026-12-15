@@ -335,13 +335,20 @@ func TestWindowResize(t *testing.T) {
 	if s := mm.(Model).render(); !strings.Contains(s, "a.mp4") {
 		t.Errorf("small window lost rows:\n%s", s)
 	}
-	narrow, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
-	if s := narrow.(Model).render(); !strings.Contains(s, "Compression") || strings.Contains(s, "Kept") {
-		t.Errorf("80 columns should show Compression and drop Kept:\n%s", s)
+	if s := mm.(Model).render(); strings.Contains(s, "Compression") {
+		t.Errorf("60 columns should drop Compression:\n%s", s)
 	}
-	wide, _ := narrow.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
-	if s := wide.(Model).render(); !strings.Contains(s, "Compression") || !strings.Contains(s, "Kept") || !strings.Contains(s, "a.mp4") {
-		t.Errorf("140 columns should show every column:\n%s", s)
+	// Keep says which copy stays, so there's no column repeating its size
+	// (Kept) or the saving (Saved), at any width.
+	for _, w := range []int{80, 140} {
+		mm, _ := m.Update(tea.WindowSizeMsg{Width: w, Height: 30})
+		s := mm.(Model).render()
+		if !strings.Contains(s, "Compression") || !strings.Contains(s, "a.mp4") || !strings.Contains(s, "80.0%") {
+			t.Errorf("%d columns should show Compression:\n%s", w, s)
+		}
+		if strings.Contains(s, "Kept") || strings.Contains(s, "Saved") {
+			t.Errorf("%d columns should have no Kept or Saved column:\n%s", w, s)
+		}
 	}
 }
 

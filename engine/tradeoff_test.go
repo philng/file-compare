@@ -196,7 +196,17 @@ func TestEncodeRatioScalesWithSize(t *testing.T) {
 }
 
 func TestTooLeanToEncode(t *testing.T) {
-	o := DefaultEncodeOptions() // 50 MB, 0.05 bits per pixel for H.264
+	o := DefaultEncodeOptions() // no size cut-off, 0.05 bits per pixel for H.264
+	if o.MinSizeBytes != 0 {
+		t.Fatalf("small files should be encoded by default, not skipped under %d bytes", o.MinSizeBytes)
+	}
+	// By default a small file is judged by its bitrate alone: 40 MB of
+	// 1080p24 for a minute is about 0.11 bits per pixel, so it's encoded.
+	short := &MediaInfo{Codec: "h264", Width: 1920, Height: 1080, FrameRate: 24, Duration: 60}
+	if got := tooLeanToEncode(o, 40<<20, short); got != "" {
+		t.Errorf("small file skipped by default: %q", got)
+	}
+	o.MinSizeBytes = 50 << 20
 	hd := func(codec string) *MediaInfo {
 		return &MediaInfo{Codec: codec, Width: 1920, Height: 1080, FrameRate: 24, Duration: 3600}
 	}

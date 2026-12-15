@@ -470,9 +470,17 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 	efp := o.encoderFingerprint(j.FilmGrain, j.Info)
 	s := &searcher{o: o, info: j.Info, work: work, grain: j.FilmGrain, emit: emit, tried: map[int]sampleResult{}, why: why,
 		loadSamples: func() ([]sample, error) { return extractSamples(ctx, o, j.Source.Path, j.Info, work) },
-		known:       func(speed, crf int) (sampleResult, bool) { return b.knownPoint(j, efp, speed, crf) },
-		record:      func(speed, crf int, r sampleResult) { b.recordPoint(j, efp, speed, crf, r) },
-		keep:        wholeFileSample(o, j.Info), subsample: searchSubsample, fileBytes: j.Source.Size,
+		analyzed: func(smp []sample) {
+			if j.Traits != nil {
+				return
+			}
+			start := time.Now()
+			j.Traits, _ = analyzeContent(ctx, o.FFmpeg, smp) // only for the telemetry: a failure leaves it out
+			j.Stages.Analyze += time.Since(start)
+		},
+		known:  func(speed, crf int) (sampleResult, bool) { return b.knownPoint(j, efp, speed, crf) },
+		record: func(speed, crf int, r sampleResult) { b.recordPoint(j, efp, speed, crf, r) },
+		keep:   wholeFileSample(o, j.Info), subsample: searchSubsample, fileBytes: j.Source.Size,
 		measured: func(speed int, r sampleResult) {
 			b.measured(speed, r, j.Info)
 			j.SampleEncodeTime += r.encodeTime

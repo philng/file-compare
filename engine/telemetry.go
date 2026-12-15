@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,6 +31,11 @@ type TelemetryRecord struct {
 	File     *FileTelemetry     `json:"file,omitempty"`
 	Try      *TryTelemetry      `json:"try,omitempty"`
 	Estimate *EstimateTelemetry `json:"estimate,omitempty"`
+	// Version is the filecompare release that wrote the record ("" for a
+	// development build), on every record. Machine is the computer and
+	// tools, on run and file records.
+	Version string            `json:"version,omitempty"`
+	Machine *MachineTelemetry `json:"machine,omitempty"`
 }
 
 // RunTelemetry is a finished (or stopped) encode or estimate run.
@@ -68,10 +74,19 @@ type FileTelemetry struct {
 	Height      int     `json:"height,omitempty"`
 	HDR         bool    `json:"hdr,omitempty"`
 	DurationSec float64 `json:"duration_seconds,omitempty"`
-	SourceBytes int64   `json:"source_bytes"`
-	Status      string  `json:"status"`
-	NotWorth    bool    `json:"not_worth,omitempty"`
-	Note        string  `json:"note,omitempty"`
+	// What the original is like: its pixel format and bits per sample,
+	// frame rate, overall bitrate and bits per pixel per frame (all
+	// streams counted), and its picture (Traits, from the samples).
+	PixFmt       string         `json:"pix_fmt,omitempty"`
+	BitDepth     int            `json:"bit_depth,omitempty"`
+	FrameRate    float64        `json:"frame_rate,omitempty"`
+	BitrateKbps  float64        `json:"bitrate_kbps,omitempty"`
+	BitsPerPixel float64        `json:"bits_per_pixel,omitempty"`
+	Traits       *ContentTraits `json:"traits,omitempty"`
+	SourceBytes  int64          `json:"source_bytes"`
+	Status       string         `json:"status"`
+	NotWorth     bool           `json:"not_worth,omitempty"`
+	Note         string         `json:"note,omitempty"`
 
 	CRF       int    `json:"crf"`
 	CRFFrom   string `json:"crf_from,omitempty"`
@@ -88,7 +103,10 @@ type FileTelemetry struct {
 	CheckLowVMAF float64 `json:"check_low_vmaf,omitempty"`
 	CheckEvery   int     `json:"check_every,omitempty"`
 	CheckShort   bool    `json:"check_short,omitempty"`
-	OutputBytes  int64   `json:"output_bytes,omitempty"`
+	// CheckSpread is how the check's frame scores spread: the worst frames
+	// and the worst stretches, and whether the samples covered them.
+	CheckSpread *VMAFSpread `json:"check_spread,omitempty"`
+	OutputBytes int64       `json:"output_bytes,omitempty"`
 
 	// The search's starting point (see EncodeJob.StartCRF).
 	StartCRF    int     `json:"start_crf,omitempty"`
@@ -112,6 +130,7 @@ type FileTelemetry struct {
 	SampleEncodeSec float64 `json:"sample_encode_seconds"`
 	SampleVMAFSec   float64 `json:"sample_vmaf_seconds"`
 	RecheckSec      float64 `json:"recheck_seconds"`
+	AnalyzeSec      float64 `json:"analyze_seconds,omitempty"`
 	EncodeSec       float64 `json:"encode_seconds"`
 	VerifySec       float64 `json:"verify_seconds"`
 	CheckSec        float64 `json:"check_seconds"`
@@ -174,14 +193,19 @@ type telemetryLog struct {
 	runID   string
 	runKind string
 	started time.Time
+	version string
+	machine *MachineTelemetry
 }
 
-func openTelemetry(newRoot, runKind string, started time.Time) *telemetryLog {
+// openTelemetry starts a run's telemetry; version is the release, and
+// ffmpeg the program whose versions are recorded.
+func openTelemetry(ctx context.Context, newRoot, runKind, version, ffmpeg string, started time.Time) *telemetryLog {
 	if newRoot == "" {
 		return nil
 	}
 	return &telemetryLog{path: filepath.Join(newRoot, TelemetryFile),
-		runID: runKind + "-" + started.Format("20060102-150405.000"), runKind: runKind, started: started}
+		runID: runKind + "-" + started.Format("20060102-150405.000"), runKind: runKind, started: started,
+		version: version, machine: machineInfo(ctx, ffmpeg)}
 }
 
 func (t *telemetryLog) write(r TelemetryRecord) {
@@ -190,7 +214,10 @@ func (t *telemetryLog) write(r TelemetryRecord) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	r.RunID, r.RunKind = t.runID, t.runKind
+	r.RunID, r.RunKind, r.Version = t.runID, t.runKind, t.version
+	if r.Kind == "run" || r.Kind == "file" {
+		r.Machine = t.machine
+	}
 	if r.When.IsZero() {
 		r.When = time.Now()
 	}
@@ -241,13 +268,21 @@ func fileTelemetry(j *EncodeJob) *FileTelemetry {
 		StartPassed: j.StartPassed, TriesNew: j.NewTries, TriesReused: j.ReusedTries, ExtraSamples: j.ExtraSamples, Redos: j.Redos,
 		Remuxed: j.Remuxed, SearchSec: j.SearchTime.Seconds(), SampleEncodeSec: j.SampleEncodeTime.Seconds(),
 		ProbeSec: j.Stages.Probe.Seconds(), ExtractSec: j.Stages.Extract.Seconds(), SampleVMAFSec: j.Stages.SampleVMAF.Seconds(),
-		RecheckSec: j.Stages.Recheck.Seconds(), VerifySec: j.Stages.Verify.Seconds(),
+		RecheckSec: j.Stages.Recheck.Seconds(), VerifySec: j.Stages.Verify.Seconds(), AnalyzeSec: j.Stages.Analyze.Seconds(),
+		Traits: j.Traits, CheckSpread: j.Spread,
 		EncodeSec: j.FullEncodeTime.Seconds(), CheckSec: j.CheckTime.Seconds(), TotalSec: j.EncodeTime.Seconds()}
 	if j.Status == EncodeDone {
 		f.OutputBytes = j.OutputSize
 	}
 	if in := j.Info; in != nil {
 		f.Codec, f.Width, f.Height, f.HDR, f.DurationSec = in.Codec, in.Width, in.Height, in.HDR(), in.Duration
+		f.PixFmt, f.BitDepth, f.FrameRate = in.PixFmt, bitDepth(in.PixFmt), in.FrameRate
+		if in.Duration > 0 {
+			f.BitrateKbps = round2(float64(j.Source.Size) * 8 / in.Duration / 1000)
+			if px := float64(in.Width*in.Height) * in.FrameRate; px > 0 {
+				f.BitsPerPixel = math.Round(float64(j.Source.Size)*8/in.Duration/px*1e6) / 1e6
+			}
+		}
 		if j.TimeRatio > 0 {
 			f.PredictedEncodeSec = j.TimeRatio * in.Duration
 		}

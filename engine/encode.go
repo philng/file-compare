@@ -123,7 +123,8 @@ type EncodeOptions struct {
 	// AlwaysEncode turns that check off, and the two below.
 	AlwaysEncode bool
 	// MinSizeBytes skips files smaller than this: the space they could
-	// save isn't worth the encode. 0 turns this off.
+	// save isn't worth the encode. 0 (the default) turns this off: small
+	// files are judged like any other, by bitrate and by the search.
 	MinSizeBytes int64
 	// LeanBitsPerPixel skips files whose bitrate is already low for their
 	// codec, before any samples are encoded: bits per pixel per frame,
@@ -160,8 +161,8 @@ func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 		FFmpeg: "ffmpeg", FFprobe: "ffprobe",
 		Preset: 4, TargetVMAF: 93, LowVMAFMargin: 5, CRF: 30, MinCRF: 10, MaxCRF: 45,
 		CloseEnoughVMAF: 0.5, MaxEncodeRatio: 4, EncodeRatioPerGB: 2,
-		MinSizeBytes: 50 << 20, LeanBitsPerPixel: 0.05,
-		FilmGrain: 8, KeyframeSeconds: 10,
+		LeanBitsPerPixel: 0.05,
+		FilmGrain:        8, KeyframeSeconds: 10,
 		Samples: 4, SampleSeconds: 20, MaxSampleShare: DefaultMaxSampleShare, ThresholdPercent: DefaultThresholdPercent, Batch: true,
 		CheckEvery: DefaultCheckEvery,
 	}
@@ -321,6 +322,12 @@ type EncodeJob struct {
 	PredictedBytes int64
 	// ExtraSamples is how many extra samples re-checked a close call.
 	ExtraSamples int
+	// Traits describe the original's picture, measured on the search's
+	// samples (nil when no samples were taken, e.g. a search answered from
+	// the cache). Spread is how the finished file's frame scores spread in
+	// the quality check (nil without one).
+	Traits *ContentTraits
+	Spread *VMAFSpread
 	// NotWorth marks a file skipped because its predicted AV1 size would
 	// lose the comparison.
 	NotWorth bool
@@ -712,7 +719,7 @@ func RunEncode(ctx context.Context, plan *EncodePlan, opts EncodeRunOptions) (ru
 	if opts.DryRun || len(todo) == 0 {
 		return nil
 	}
-	tel = openTelemetry(plan.NewRoot, "encode", time.Now())
+	tel = openTelemetry(ctx, plan.NewRoot, "encode", opts.Version, plan.Options.FFmpeg, time.Now())
 	defer func() { tel.run(plan.Options, opts.Version, todo, ctx, runErr) }()
 	stop := func(reason string, err error) error {
 		for _, j := range todo {
@@ -1159,9 +1166,10 @@ func checkQuality(ctx context.Context, o EncodeOptions, j *EncodeJob, encoded st
 	defer func() { _ = os.RemoveAll(work) }()
 	stage := CheckStage(o.CheckEvery)
 	emit(EncodeEvent{Kind: EncodeCheck, CRF: j.CRF, Stage: stage})
+	var frames []int
 	scores, err := scoreVMAF(ctx, vmafRun{o: o, info: j.Info, work: work, grain: j.FilmGrain, log: "check.json",
 		encoded: encoded, ref: j.Source.Path, refStream: j.Info.VideoIndex, seconds: j.Info.Duration, subsample: o.CheckEvery,
-		report: func(pct float64) { emit(EncodeEvent{Kind: EncodeCheck, CRF: j.CRF, Stage: stage, Percent: pct}) }})
+		report: func(pct float64) { emit(EncodeEvent{Kind: EncodeCheck, CRF: j.CRF, Stage: stage, Percent: pct}) }, frames: &frames})
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -1171,6 +1179,7 @@ func checkQuality(ctx context.Context, o EncodeOptions, j *EncodeJob, encoded st
 	}
 	emit(EncodeEvent{Kind: EncodeCheck, CRF: j.CRF, Stage: stage, Percent: 100})
 	j.CheckVMAF, j.CheckLowVMAF, j.CheckedEvery = mean(scores), percentile(scores, 5), o.CheckEvery
+	j.Spread = vmafSpread(scores, frames, j.Info.FrameRate, sampleSpans(o, j.Info))
 	lowTarget := o.TargetVMAF - o.LowVMAFMargin
 	j.CheckShort = j.CheckVMAF < o.TargetVMAF || j.CheckLowVMAF < lowTarget
 	if j.CheckShort {
@@ -1459,6 +1468,8 @@ type sampleResult struct {
 // EncodeJob.SampleEncodeTime, FullEncodeTime and CheckTime.
 type StageTimes struct {
 	Probe, Extract, SampleVMAF, Recheck, Verify time.Duration
+	// Analyze is measuring the samples' picture (ContentTraits).
+	Analyze time.Duration
 }
 
 // SampleScore is one sample's result at one CRF, for the telemetry: how
@@ -1519,6 +1530,9 @@ type searcher struct {
 	// must really be encoded: a search that finds every point it needs
 	// among the saved measurements (known) extracts none.
 	loadSamples func() ([]sample, error)
+	// analyzed, if set, gets the samples once they are extracted, to
+	// measure the picture.
+	analyzed func([]sample)
 	// known returns a measurement saved by an earlier search of this file
 	// with the same encoder settings, at this speed and CRF; record saves
 	// a new one. Either may be nil.
@@ -2102,6 +2116,9 @@ func (s *searcher) ensureSamples() error {
 		return err
 	}
 	s.samples = smp
+	if s.analyzed != nil {
+		s.analyzed(smp)
+	}
 	return nil
 }
 
@@ -2296,6 +2313,8 @@ type vmafRun struct {
 	seconds   float64 // the length, for report
 	subsample int     // score every subsample-th frame (0 or 1: all)
 	report    func(pct float64)
+	// frames, if set, gets each score's frame number.
+	frames *[]int
 }
 
 // scoreVMAF runs a VMAF measurement and returns the frame scores.
@@ -2353,7 +2372,8 @@ func scoreVMAF(ctx context.Context, v vmafRun) ([]float64, error) {
 	}
 	var log struct {
 		Frames []struct {
-			Metrics struct {
+			FrameNum int `json:"frameNum"`
+			Metrics  struct {
 				VMAF *float64 `json:"vmaf"`
 			} `json:"metrics"`
 		} `json:"frames"`
@@ -2365,6 +2385,9 @@ func scoreVMAF(ctx context.Context, v vmafRun) ([]float64, error) {
 	for _, f := range log.Frames {
 		if f.Metrics.VMAF != nil {
 			scores = append(scores, *f.Metrics.VMAF)
+			if v.frames != nil {
+				*v.frames = append(*v.frames, f.FrameNum)
+			}
 		}
 	}
 	if len(scores) == 0 {

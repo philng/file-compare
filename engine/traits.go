@@ -1,0 +1,303 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"os"
+	"os/exec"
+	"regexp"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// ContentTraits describe what the original's picture is like, measured on
+// the search's samples, so the telemetry can show which kinds of video need
+// which CRF. All are on 8-bit luma (a 10-bit source is scaled down first),
+// so sources of any bit depth compare.
+type ContentTraits struct {
+	// SI is spatial information (ITU-T P.910): how much detail and edges
+	// a frame has. TI is temporal information: how much changes from one
+	// frame to the next, i.e. motion. Mean over the frames, and the most.
+	SI    float64 `json:"spatial_info"`
+	SIMax float64 `json:"spatial_info_max"`
+	TI    float64 `json:"temporal_info"`
+	TIMax float64 `json:"temporal_info_max"`
+	// Noise is the mean luma difference between a frame and a lightly
+	// smoothed copy (3×3 median), on every 12th frame: grain and noise
+	// show up as a high value, clean animation near 0. Sharp edges add a
+	// little, so compare it among similar sources.
+	Noise float64 `json:"noise"`
+	// Frames is how many frames SI and TI were measured on.
+	Frames int `json:"frames"`
+}
+
+// contentFilter measures SI and TI on every frame, and the noise on every
+// 12th, printing them as frame metadata.
+const contentFilter = "[0:v]format=gray,split[a][b];[a]siti,metadata=print[o];" +
+	"[b]framestep=12,split[c][d];[d]median=radius=1[m];[c][m]blend=all_mode=difference,signalstats," +
+	"metadata=print:key=lavfi.signalstats.YAVG,nullsink"
+
+var (
+	siRe    = regexp.MustCompile(`lavfi\.siti\.si=([0-9.]+)`)
+	tiRe    = regexp.MustCompile(`lavfi\.siti\.ti=([0-9.]+)`)
+	noiseRe = regexp.MustCompile(`lavfi\.signalstats\.YAVG=([0-9.]+)`)
+)
+
+// analyzeContent measures the samples' ContentTraits: one decode of each
+// sample, a few seconds per file.
+func analyzeContent(ctx context.Context, ffmpeg string, samples []sample) (*ContentTraits, error) {
+	var si, ti, noise []float64
+	for _, s := range samples {
+		var stderr strings.Builder
+		if err := runFFmpegCapture(ctx, ffmpeg, []string{"-hide_banner", "-nostdin", "-i", s.path,
+			"-filter_complex", contentFilter, "-map", "[o]", "-f", "null", "-"}, nil, &stderr); err != nil {
+			return nil, fmt.Errorf("measuring the picture: %w", err)
+		}
+		out := stderr.String()
+		si = append(si, floats(siRe, out)...)
+		// The first frame of each sample has nothing before it: TI 0.
+		if t := floats(tiRe, out); len(t) > 1 {
+			ti = append(ti, t[1:]...)
+		}
+		noise = append(noise, floats(noiseRe, out)...)
+	}
+	if len(si) == 0 {
+		return nil, fmt.Errorf("measuring the picture: no frames measured")
+	}
+	return &ContentTraits{SI: round2(mean(si)), SIMax: round2(maxOf(si)), TI: round2(mean(ti)), TIMax: round2(maxOf(ti)),
+		Noise: round2(mean(noise)), Frames: len(si)}, nil
+}
+
+func floats(re *regexp.Regexp, s string) []float64 {
+	var out []float64
+	for _, m := range re.FindAllStringSubmatch(s, -1) {
+		if v, err := strconv.ParseFloat(m[1], 64); err == nil {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func maxOf(v []float64) float64 {
+	m := 0.0
+	for _, x := range v {
+		m = math.Max(m, x)
+	}
+	return m
+}
+
+func round2(v float64) float64 { return math.Round(v*100) / 100 }
+
+// bitDepth reads the bits per sample from a pixel format name, e.g. 10
+// for yuv420p10le; 8 when it names none.
+func bitDepth(pixFmt string) int {
+	for _, d := range []string{"16", "14", "12", "10", "9"} {
+		if strings.Contains(pixFmt, "p"+d) {
+			n, _ := strconv.Atoi(d)
+			return n
+		}
+	}
+	if pixFmt == "" {
+		return 0
+	}
+	return 8
+}
+
+// MachineTelemetry is the computer and the tools a run used, so timings
+// from different machines or after an upgrade aren't compared as if they
+// were the same.
+type MachineTelemetry struct {
+	Host string `json:"host,omitempty"`
+	OS   string `json:"os"`
+	Arch string `json:"arch"`
+	CPU  string `json:"cpu,omitempty"`
+	// CPUs is how many logical CPUs the machine has: SVT-AV1 and VMAF use
+	// all of them.
+	CPUs   int    `json:"cpus"`
+	FFmpeg string `json:"ffmpeg,omitempty"`
+	SVTAV1 string `json:"svt_av1,omitempty"`
+}
+
+// machineProbeInput is the tiny generated picture encoded to read
+// SVT-AV1's version.
+const machineProbeInput = "color=s=64x64:d=0.1"
+
+var svtVersionRe = regexp.MustCompile(`SVT-AV1 Encoder Lib (v?[0-9][^\s]*)`)
+
+// machineInfo describes this computer and its ffmpeg: one tiny encode to
+// read SVT-AV1's version, well under a second.
+func machineInfo(ctx context.Context, ffmpeg string) *MachineTelemetry {
+	m := &MachineTelemetry{OS: runtime.GOOS, Arch: runtime.GOARCH, CPUs: runtime.NumCPU(), CPU: cpuName(ctx)}
+	m.Host, _ = os.Hostname()
+	if ffmpeg == "" {
+		return m
+	}
+	if v := ffmpegVersion(ctx, ffmpeg); v != "version unknown" {
+		m.FFmpeg = strings.TrimPrefix(strings.SplitN(v, " Copyright", 2)[0], "ffmpeg version ")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	var stderr strings.Builder
+	_ = runFFmpegCapture(ctx, ffmpeg, []string{"-hide_banner", "-nostdin", "-f", "lavfi", "-i", machineProbeInput,
+		"-frames:v", "1", "-c:v", "libsvtav1", "-f", "null", "-"}, nil, &stderr)
+	if s := svtVersionRe.FindStringSubmatch(stderr.String()); s != nil {
+		m.SVTAV1 = s[1]
+	}
+	return m
+}
+
+// cpuName is the processor's model name, or "" where it can't be read.
+func cpuName(ctx context.Context) string {
+	switch runtime.GOOS {
+	case "linux":
+		b, err := os.ReadFile("/proc/cpuinfo")
+		if err != nil {
+			return ""
+		}
+		for _, line := range strings.Split(string(b), "\n") {
+			if k, v, ok := strings.Cut(line, ":"); ok && strings.TrimSpace(k) == "model name" {
+				return strings.TrimSpace(v)
+			}
+		}
+	case "windows":
+		return strings.TrimSpace(os.Getenv("PROCESSOR_IDENTIFIER"))
+	case "darwin":
+		out, err := exec.CommandContext(ctx, "sysctl", "-n", "machdep.cpu.brand_string").Output()
+		if err == nil {
+			return strings.TrimSpace(string(out))
+		}
+	}
+	return ""
+}
+
+// VMAFSpread is how the finished file's frame scores are spread, from the
+// quality check: whether a miss comes from one bad scene, and whether the
+// samples saw the hardest parts.
+type VMAFSpread struct {
+	Min    float64 `json:"min"`
+	P1     float64 `json:"p1"`
+	P5     float64 `json:"p5"`
+	Median float64 `json:"median"`
+	// Worst are the worst stretches of the file, worst first.
+	Worst []WorstSpot `json:"worst,omitempty"`
+}
+
+// WorstSpot is a stretch of WorstSpotSeconds where the finished file
+// scores worst.
+type WorstSpot struct {
+	Start float64 `json:"start_seconds"`
+	VMAF  float64 `json:"vmaf"` // mean over the stretch
+	Min   float64 `json:"min"`
+	// InSample: a search sample covered part of this stretch.
+	InSample bool `json:"in_sample"`
+}
+
+// WorstSpotSeconds is the length of the stretches the worst spots are
+// picked from; worstSpots is how many are kept, at least worstGap seconds
+// apart so one bad scene isn't counted twice.
+const (
+	WorstSpotSeconds = 2.0
+	worstSpots       = 5
+	worstGap         = 10.0
+)
+
+// vmafSpread sums up a quality check's frame scores; frames are their
+// frame numbers, fps the frame rate, and spans the samples' [start, end)
+// in seconds.
+func vmafSpread(scores []float64, frames []int, fps float64, spans [][2]float64) *VMAFSpread {
+	if len(scores) == 0 {
+		return nil
+	}
+	sp := &VMAFSpread{Min: round2(slicesMin(scores)), P1: round2(percentile(scores, 1)), P5: round2(percentile(scores, 5)),
+		Median: round2(percentile(scores, 50))}
+	if fps <= 0 || len(frames) != len(scores) {
+		return sp
+	}
+	type win struct {
+		start    float64
+		sum, min float64
+		n        int
+	}
+	wins := map[int]*win{}
+	for i, f := range frames {
+		k := int(float64(f) / fps / WorstSpotSeconds)
+		w := wins[k]
+		if w == nil {
+			w = &win{start: float64(k) * WorstSpotSeconds, min: math.Inf(1)}
+			wins[k] = w
+		}
+		w.sum += scores[i]
+		w.min = math.Min(w.min, scores[i])
+		w.n++
+	}
+	all := make([]*win, 0, len(wins))
+	for _, w := range wins {
+		all = append(all, w)
+	}
+	sort.Slice(all, func(a, b int) bool {
+		ma, mb := all[a].sum/float64(all[a].n), all[b].sum/float64(all[b].n)
+		if ma != mb {
+			return ma < mb
+		}
+		return all[a].start < all[b].start
+	})
+	for _, w := range all {
+		if len(sp.Worst) == worstSpots {
+			break
+		}
+		near := false
+		for _, k := range sp.Worst {
+			if math.Abs(k.Start-w.start) < worstGap {
+				near = true
+				break
+			}
+		}
+		if near {
+			continue
+		}
+		in := false
+		for _, s := range spans {
+			if w.start < s[1] && w.start+WorstSpotSeconds > s[0] {
+				in = true
+				break
+			}
+		}
+		sp.Worst = append(sp.Worst, WorstSpot{Start: w.start, VMAF: round2(w.sum / float64(w.n)), Min: round2(w.min), InSample: in})
+	}
+	return sp
+}
+
+func slicesMin(v []float64) float64 {
+	m := math.Inf(1)
+	for _, x := range v {
+		m = math.Min(m, x)
+	}
+	return m
+}
+
+// sampleSpans are where the search's samples sit in the original, as
+// [start, end) in seconds (see extractSamples). The extra samples of a
+// close-call re-check are left out: they are sized, never scored.
+func sampleSpans(o EncodeOptions, info *MediaInfo) [][2]float64 {
+	if info == nil || info.Duration <= 0 {
+		return nil
+	}
+	if wholeFileSample(o, info) {
+		return [][2]float64{{0, info.Duration}}
+	}
+	n, secs := o.samplePlan(info)
+	var at []float64
+	for i := 0; i < n; i++ {
+		at = append(at, float64(i+1)/float64(n+1))
+	}
+	var out [][2]float64
+	for _, f := range at {
+		start := math.Max(0, info.Duration*f-secs/2)
+		out = append(out, [2]float64{start, math.Min(info.Duration, start+secs)})
+	}
+	return out
+}

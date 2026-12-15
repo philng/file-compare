@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -60,6 +61,38 @@ type DashboardData struct {
 	// check), for each checked file; LowGap the same for the worst 5%.
 	VMAFGap, LowGap []float64
 	CheckShort      int
+
+	// Spreads are the checked files' frame-score spreads, latest check of
+	// each file, lowest 1st percentile first.
+	Spreads []FileSpread
+	// Sources are the encoded files whose picture was measured, latest of
+	// each, highest CRF first.
+	Sources []FileTelemetry
+	// Machines are the computers and tool versions the runs used.
+	Machines []MachineSummary
+}
+
+// FileSpread is one checked file's frame-score spread.
+type FileSpread struct {
+	Rel        string
+	CRF        int
+	TargetVMAF float64
+	CheckVMAF  float64
+	Spread     VMAFSpread
+	Short      bool
+}
+
+// MachineSummary is the runs on one computer with one set of versions.
+type MachineSummary struct {
+	Machine  MachineTelemetry
+	Versions []string
+	Runs     int
+	// Encoded files: their running time, and the time their full
+	// encodes and searches took.
+	Encoded                     int
+	VideoSec, EncodeSec         float64
+	Searched                    int
+	SearchSec, SearchedVideoSec float64
 }
 
 // TimeSplit is time in seconds by stage. Search includes Extract,
@@ -67,7 +100,7 @@ type DashboardData struct {
 type TimeSplit struct {
 	Search, SampleEncode, Encode, Check, Other float64
 
-	Probe, Extract, SampleVMAF, Recheck, Verify float64
+	Probe, Extract, SampleVMAF, Recheck, Verify, Analyze float64
 }
 
 // add adds a file's times.
@@ -81,6 +114,7 @@ func (t *TimeSplit) add(f *FileTelemetry) {
 	t.SampleVMAF += f.SampleVMAFSec
 	t.Recheck += f.RecheckSec
 	t.Verify += f.VerifySec
+	t.Analyze += f.AnalyzeSec
 }
 
 // sum adds another split.
@@ -95,6 +129,7 @@ func (t *TimeSplit) sum(o TimeSplit) {
 	t.SampleVMAF += o.SampleVMAF
 	t.Recheck += o.Recheck
 	t.Verify += o.Verify
+	t.Analyze += o.Analyze
 }
 
 // Stage is one step and the seconds it took.
@@ -107,13 +142,14 @@ type Stage struct {
 
 // Stages breaks the time down step by step, most first.
 func (t TimeSplit) Stages() []Stage {
-	searchRest := math.Max(0, t.Search-t.Extract-t.SampleEncode-t.SampleVMAF-t.Recheck)
+	searchRest := math.Max(0, t.Search-t.Extract-t.SampleEncode-t.SampleVMAF-t.Recheck-t.Analyze)
 	other := math.Max(0, t.Other-t.Probe-t.Verify)
 	st := []Stage{
 		{"Sample encodes", "SVT-AV1 encoding the samples at each CRF tried", t.SampleEncode, "search"},
 		{"Sample VMAF scoring", "scoring each sample encode (every 3rd frame while searching, every frame for the pick)", t.SampleVMAF, "search"},
 		{"Sample extraction", "cutting the samples out of the original", t.Extract, "search"},
 		{"Close-call re-checks", "extra samples encoded when a file is near the size threshold", t.Recheck, "search"},
+		{"Picture analysis", "measuring detail, motion and noise on the samples, for the telemetry", t.Analyze, "search"},
 		{"Search, the rest", "between those steps: work folders, the cache, picking the next CRF", searchRest, "search"},
 		{"Full encodes", "the whole file through SVT-AV1 (or copying in the search's encode)", t.Encode, "encode"},
 		{"Quality check VMAF", "scoring the finished file against the original", t.Check, "check"},
@@ -233,6 +269,28 @@ func AnalyzeTelemetry(recs []TelemetryRecord) DashboardData {
 	}
 	d.SampleCounts = map[int]int{}
 	fewer := map[int]*FewerSamples{}
+	spreads, sources := map[string]FileSpread{}, map[string]FileTelemetry{}
+	var spreadOrder, sourceOrder []string
+	machines := map[string]*MachineSummary{}
+	var machineOrder []string
+	machineFor := func(r TelemetryRecord) *MachineSummary {
+		mt := *r.Machine
+		key := strings.Join([]string{mt.Host, mt.OS, mt.Arch, mt.CPU, fmt.Sprint(mt.CPUs), mt.FFmpeg, mt.SVTAV1}, "\x00")
+		m := machines[key]
+		if m == nil {
+			m = &MachineSummary{Machine: mt}
+			machines[key] = m
+			machineOrder = append(machineOrder, key)
+		}
+		v := r.Version
+		if v == "" {
+			v = "dev"
+		}
+		if !slices.Contains(m.Versions, v) {
+			m.Versions = append(m.Versions, v)
+		}
+		return m
+	}
 	for _, r := range recs {
 		switch r.Kind {
 		case "try":
@@ -241,6 +299,9 @@ func AnalyzeTelemetry(recs []TelemetryRecord) DashboardData {
 			}
 			sampleSpread(&d, r.Try.Samples, targets[r.RunID], fewer)
 		case "run":
+			if r.Machine != nil {
+				machineFor(r).Runs++
+			}
 			rt := runFor(r)
 			rt.Outcome, rt.Reason, rt.Files, rt.Encoded = r.Run.Outcome, r.Run.Reason, r.Run.Files, r.Run.Encoded
 			if !r.Run.Started.IsZero() {
@@ -291,8 +352,34 @@ func AnalyzeTelemetry(recs []TelemetryRecord) DashboardData {
 				}
 				savings[f.Rel] = *f
 			}
+			if r.Machine != nil {
+				m := machineFor(r)
+				if f.TriesNew > 0 {
+					m.Searched++
+					m.SearchSec += f.SearchSec
+					m.SearchedVideoSec += f.DurationSec
+				}
+				if r.RunKind == "encode" && f.Status == string(EncodeDone) && f.EncodeSec > 0 && !f.Remuxed {
+					m.Encoded++
+					m.VideoSec += f.DurationSec
+					m.EncodeSec += f.EncodeSec
+				}
+			}
 			if r.RunKind != "encode" || f.Status != string(EncodeDone) {
 				continue
+			}
+			if f.CheckSpread != nil {
+				if _, seen := spreads[f.Rel]; !seen {
+					spreadOrder = append(spreadOrder, f.Rel)
+				}
+				spreads[f.Rel] = FileSpread{Rel: f.Rel, CRF: f.CRF, TargetVMAF: targets[r.RunID], CheckVMAF: f.CheckVMAF,
+					Spread: *f.CheckSpread, Short: f.CheckShort}
+			}
+			if f.Traits != nil {
+				if _, seen := sources[f.Rel]; !seen {
+					sourceOrder = append(sourceOrder, f.Rel)
+				}
+				sources[f.Rel] = *f
 			}
 			// The search's own predictions against the finished file.
 			if f.PredictedBytes > 0 && f.OutputBytes > 0 && f.Redos == 0 {
@@ -387,6 +474,17 @@ func AnalyzeTelemetry(recs []TelemetryRecord) DashboardData {
 		if f := fewer[k]; f != nil {
 			d.Fewer = append(d.Fewer, *f)
 		}
+	}
+	for _, rel := range spreadOrder {
+		d.Spreads = append(d.Spreads, spreads[rel])
+	}
+	sort.SliceStable(d.Spreads, func(a, b int) bool { return d.Spreads[a].Spread.P1 < d.Spreads[b].Spread.P1 })
+	for _, rel := range sourceOrder {
+		d.Sources = append(d.Sources, sources[rel])
+	}
+	sort.SliceStable(d.Sources, func(a, b int) bool { return d.Sources[a].CRF > d.Sources[b].CRF })
+	for _, k := range machineOrder {
+		d.Machines = append(d.Machines, *machines[k])
 	}
 	return d
 }
@@ -517,6 +615,8 @@ details{margin:.4rem 0 0}summary{cursor:pointer;color:#9198a1;font-size:.85rem}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(26rem,1fr));gap:1rem}
 .answer{font-size:1.05rem;margin:.2rem 0 1rem}
 .empty{color:#9198a1}
+.bad{color:#f0883e;border:1px solid #f0883e;border-radius:4px;padding:0 .3rem;margin-left:.3rem;font-size:.8rem}
+.viz{overflow-x:auto}
 td.n{white-space:nowrap}
 `
 
@@ -535,6 +635,9 @@ func RenderDashboard(d DashboardData, newRoot string, when time.Time) string {
 	renderSavings(&b, d)
 	renderSamples(&b, d)
 	renderAccuracy(&b, d)
+	renderSpread(&b, d)
+	renderSources(&b, d)
+	renderMachines(&b, d)
 	b.WriteString("</body></html>\n")
 	return b.String()
 }
@@ -977,4 +1080,113 @@ func trimFloat(v float64) string {
 		return fmt.Sprintf("%.0f", v)
 	}
 	return fmt.Sprintf("%.1f", v)
+}
+
+// clock writes seconds into a file as h:mm:ss or m:ss.
+func clock(sec float64) string {
+	t := int(sec)
+	if t >= 3600 {
+		return fmt.Sprintf("%d:%02d:%02d", t/3600, t/60%60, t%60)
+	}
+	return fmt.Sprintf("%d:%02d", t/60, t%60)
+}
+
+// maxRows caps the per-file tables; the raw log has every file.
+const maxRows = 30
+
+func renderSpread(b *strings.Builder, d DashboardData) {
+	esc := html.EscapeString
+	b.WriteString("<h2>Do the samples see the hardest parts?</h2>\n")
+	fmt.Fprintf(b, "<p>The quality check scores the finished file across its whole length. Here is how its frame scores spread: the mean the target is set on, then the 5th and 1st percentiles and the single worst frame. The worst stretch is the %g seconds with the lowest mean; \"in a sample\" means one of the search's samples covered part of it, so the search saw it.</p>\n", WorstSpotSeconds)
+	if len(d.Spreads) == 0 {
+		b.WriteString("<p class='empty'>No data yet: this needs encodes with the quality check, from this version on.</p>\n")
+		return
+	}
+	in, gaps := 0, []float64{}
+	for _, f := range d.Spreads {
+		if len(f.Spread.Worst) > 0 && f.Spread.Worst[0].InSample {
+			in++
+		}
+		gaps = append(gaps, f.CheckVMAF-f.Spread.P1)
+	}
+	cards(b, [][2]string{
+		{"Files checked", fmt.Sprint(len(d.Spreads))},
+		{"Worst stretch inside a sample", fmt.Sprintf("%d of %d (%s)", in, len(d.Spreads), share(float64(in), float64(len(d.Spreads))))},
+		{"Mean minus 1st percentile, median", fmt.Sprintf("%.2f", quantile(gaps, 0.5))},
+		{"…worst file", fmt.Sprintf("%.2f", quantile(gaps, 1))},
+	})
+	b.WriteString("<div class='viz'><h3>Files with the lowest 1st percentile</h3><table><tr><th>File</th><th class='n'>CRF</th><th class='n'>Mean</th><th class='n'>5th pct</th><th class='n'>1st pct</th><th class='n'>Worst frame</th><th>Worst stretch</th><th>Other bad stretches</th></tr>")
+	for i, f := range d.Spreads {
+		if i == maxRows {
+			break
+		}
+		worst, others := "–", []string{}
+		for k, w := range f.Spread.Worst {
+			where := "not sampled"
+			if w.InSample {
+				where = "in a sample"
+			}
+			t := fmt.Sprintf("%s: %.1f (%s)", clock(w.Start), w.VMAF, where)
+			if k == 0 {
+				worst = t
+			} else {
+				others = append(others, t)
+			}
+		}
+		short := ""
+		if f.Short {
+			short = " <span class='bad'>short</span>"
+		}
+		fmt.Fprintf(b, "<tr><td>%s%s</td><td class='n'>%d</td><td class='n'>%.2f</td><td class='n'>%.2f</td><td class='n'>%.2f</td><td class='n'>%.2f</td><td>%s</td><td>%s</td></tr>",
+			esc(f.Rel), short, f.CRF, f.CheckVMAF, f.Spread.P5, f.Spread.P1, f.Spread.Min, esc(worst), esc(strings.Join(others, " · ")))
+	}
+	b.WriteString("</table></div>\n")
+}
+
+func renderSources(b *strings.Builder, d DashboardData) {
+	esc := html.EscapeString
+	b.WriteString("<h2>What the sources are like</h2>\n")
+	b.WriteString("<p>Each encoded file's picture, measured on its samples: detail (spatial information, SI), motion (temporal information, TI) and noise or grain, on 8-bit luma so every bit depth compares. Next to them, the CRF the search started at and the one it picked: if busy or grainy sources keep landing far from where their group started, the start CRF could take these into account. Highest CRF first.</p>\n")
+	if len(d.Sources) == 0 {
+		b.WriteString("<p class='empty'>No data yet: this needs encodes that took samples, from this version on.</p>\n")
+		return
+	}
+	b.WriteString("<div class='viz'><table><tr><th>File</th><th>Codec</th><th class='n'>Bit depth</th><th class='n'>Bits per pixel</th><th class='n'>Detail (SI)</th><th class='n'>Motion (TI)</th><th class='n'>Noise</th><th class='n'>Start CRF</th><th class='n'>CRF</th></tr>")
+	for i, f := range d.Sources {
+		if i == maxRows {
+			break
+		}
+		start := "–"
+		if f.StartCRF > 0 {
+			start = fmt.Sprint(f.StartCRF)
+		}
+		fmt.Fprintf(b, "<tr><td>%s</td><td>%s</td><td class='n'>%d</td><td class='n'>%.3f</td><td class='n'>%.1f</td><td class='n'>%.1f</td><td class='n'>%.2f</td><td class='n'>%s</td><td class='n'>%d</td></tr>",
+			esc(f.Rel), esc(f.Codec), f.BitDepth, f.BitsPerPixel, f.Traits.SI, f.Traits.TI, f.Traits.Noise, start, f.CRF)
+	}
+	b.WriteString("</table></div>\n")
+}
+
+func renderMachines(b *strings.Builder, d DashboardData) {
+	esc := html.EscapeString
+	b.WriteString("<h2>Machines and versions</h2>\n")
+	b.WriteString("<p>Timings only compare on the same computer and the same ffmpeg and SVT-AV1. Encode speed is minutes of video per minute of full encoding; search time is per minute of video searched.</p>\n")
+	if len(d.Machines) == 0 {
+		b.WriteString("<p class='empty'>No data yet: runs record this from this version on.</p>\n")
+		return
+	}
+	b.WriteString("<div class='viz'><table><tr><th>Computer</th><th>CPU</th><th>ffmpeg</th><th>SVT-AV1</th><th>filecompare</th><th class='n'>Runs</th><th class='n'>Files encoded</th><th class='n'>Encode speed</th><th class='n'>Search per video minute</th></tr>")
+	for _, m := range d.Machines {
+		mt := m.Machine
+		speed, search := "–", "–"
+		if m.EncodeSec > 0 {
+			speed = fmt.Sprintf("%.2f×", m.VideoSec/m.EncodeSec)
+		}
+		if m.SearchedVideoSec > 0 {
+			search = secs(m.SearchSec / (m.SearchedVideoSec / 60))
+		}
+		fmt.Fprintf(b, "<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td class='n'>%d</td><td class='n'>%d</td><td class='n'>%s</td><td class='n'>%s</td></tr>",
+			esc(strings.TrimSpace(mt.Host+" ("+mt.OS+"/"+mt.Arch+")")), esc(fmt.Sprintf("%s, %d threads", mt.CPU, mt.CPUs)), esc(mt.FFmpeg), esc(mt.SVTAV1),
+			esc(strings.Join(m.Versions, ", ")), m.Runs, m.Encoded, speed, search)
+	}
+	b.WriteString("</table></div>\n")
 }
