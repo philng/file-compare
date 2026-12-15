@@ -59,7 +59,7 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	preset := fs.String("preset", string(engine.PresetSmall), "`name` of the defaults to start from: small or strict")
 	targetVMAF := fs.Float64("target-vmaf", def.TargetVMAF, "VMAF `score` each file should reach (0 turns the search off)")
 	crf := fs.Int("crf", def.CRF, "fixed CRF for every file; turns the search off (lower = better quality, bigger)")
-	speed := fs.Int("speed", def.Preset, "SVT-AV1 preset `0-13` for every file (lower is slower and smaller); without it each file gets the slowest of 4, 6 and 8 that fits its time budget")
+	speed := fs.Int("speed", def.Preset, "SVT-AV1 preset `0-13` for every file (lower is slower and smaller); without it each file starts at 4 and goes to 6 or 8 if it would go over its time budget")
 	grain := fs.String("film-grain", "", "film-grain synthesis `level` 0-50, or keep (no synthesis, keep the real grain; bigger files)")
 	lowMargin := fs.Float64("low-vmaf-margin", def.LowVMAFMargin, "the worst 5% of frames must score at least -target-vmaf minus this")
 	minCRF := fs.Int("min-crf", def.MinCRF, "lowest CRF the search may choose")
@@ -262,6 +262,9 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 				name = st(engine.ColFile, name, false, false)
 			}
 			fmt.Fprintf(stdout, "%s %s (%s)\n", prefix, name, engine.HumanSize(e.Job.Source.Size))
+			if e.Tested != "" {
+				fmt.Fprintf(stdout, "      %s\n", e.Tested)
+			}
 		case engine.EncodeStage:
 			if live {
 				fmt.Fprintf(stdout, "\r\033[K        trying CRF %d: %s %3.0f%%%s", e.CRF, e.Stage, e.Percent, eta)
@@ -275,6 +278,15 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintf(stdout, "      %s\n", engine.StyledSearchHeader(st))
 			}
 			fmt.Fprintf(stdout, "      %s\n", engine.StyledSearchRow(e, st))
+		case engine.EncodeSearchNote:
+			if live {
+				fmt.Fprint(stdout, "\r\033[K")
+			}
+			if tableFor != e.Job {
+				tableFor = e.Job
+				fmt.Fprintf(stdout, "      %s\n", engine.StyledSearchHeader(st))
+			}
+			fmt.Fprintf(stdout, "      %s\n", engine.SearchNoteLine(e, st))
 		case engine.EncodeRecheck:
 			if live {
 				fmt.Fprint(stdout, "\r\033[K")
@@ -342,6 +354,9 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintln(stdout)
 	fmt.Fprintf(stdout, "Failed:         %d\n", s.Failed)
+	if s.Redone > 0 {
+		fmt.Fprintf(stdout, "Redone:         %d  (fell short in the quality check, searched and encoded again at a lower CRF)\n", s.Redone)
+	}
 	if s.CheckShort > 0 {
 		fmt.Fprintf(stdout, "Short in check: %d  (encoded, but the whole file scored under the target; see the report)\n", s.CheckShort)
 	}

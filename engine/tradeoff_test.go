@@ -53,7 +53,8 @@ func halving(base float64) func(int) float64 {
 // searched again at speed 8, from the CRF it tried, and flagged if it is
 // still over.
 func TestOverBudgetGoesFaster(t *testing.T) {
-	o, _ := EncodeOptionsFor(PresetSmall) // speed 6, budget up to 4×
+	o, _ := EncodeOptionsFor(PresetSmall) // budget up to 4×
+	o.Preset = 6                          // the steps from a middle speed
 	mean := func(c int) float64 { return 100 - 0.3*float64(c) }
 	size := func(c int) int64 { return int64(1000 * (70 - c)) }
 	// 6× at speed 6, 3× at 8: fits after one step.
@@ -87,6 +88,7 @@ func TestPredictedOverBudgetStartsFaster(t *testing.T) {
 	makeVideoFile(t, filepath.Join(o, "b.mkv"), 110, 100000)
 	opts, cmds := fakeOptions(t, fakeDefaults())
 	opts.MaxEncodeRatio, opts.EncodeRatioPerGB = 1e-9, 0 // every fake encode is over
+	opts.Preset = 6
 	opts.Batch = false
 	plan := runFake(t, o, n, opts)
 	var speeds []string
@@ -138,6 +140,7 @@ func TestEncodeRatioScalesWithSize(t *testing.T) {
 	const gib = 1 << 30
 	small, _ := EncodeOptionsFor(PresetSmall)
 	strict, _ := EncodeOptionsFor(PresetStrict)
+	small.Preset = 6 // the steps from a middle speed
 	flat := small
 	flat.EncodeRatioPerGB = 0
 	for _, tc := range []struct {
@@ -323,7 +326,7 @@ func TestPickIsSmallestPassingFile(t *testing.T) {
 // a pick still over does; a first try far over switches at once.
 func TestBudgetJudgedAtThePick(t *testing.T) {
 	o, _ := EncodeOptionsFor(PresetSmall)
-	o.EncodeRatioPerGB, o.MaxEncodeRatio = 0, 2.5
+	o.EncodeRatioPerGB, o.MaxEncodeRatio, o.Preset = 0, 2.5, 6
 	mean := func(c int) float64 { return 100 - 0.25*float64(c) } // passes up to 28
 	run := func(ratioAt func(speed, crf int) float64) (*searcher, []int, string) {
 		var tries []int
@@ -361,7 +364,7 @@ func TestBudgetJudgedAtThePick(t *testing.T) {
 // does; a fixed speed stays put.
 func TestTimeToSpareGoesSlower(t *testing.T) {
 	o, _ := EncodeOptionsFor(PresetSmall)
-	o.EncodeRatioPerGB, o.MaxEncodeRatio = 0, 2.5
+	o.EncodeRatioPerGB, o.MaxEncodeRatio, o.Preset = 0, 2.5, 6
 	mean := func(c int) float64 { return 100 - 0.25*float64(c) }
 	// Slower is smaller: 5% less per 2 speed steps.
 	size := func(c int) int64 { return int64(1000 * (70 - c)) }
@@ -409,7 +412,7 @@ func TestPredictedSpareStartsSlower(t *testing.T) {
 	makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000)
 	makeVideoFile(t, filepath.Join(o, "b.mkv"), 110, 100000)
 	opts, cmds := fakeOptions(t, fakeDefaults()) // fake encodes are fast: far within the budget
-	opts.Batch = false
+	opts.Batch, opts.Preset = false, 6           // starting from a middle speed
 	plan := runFake(t, o, n, opts)
 	first := map[string]string{}
 	for _, c := range cmds() {

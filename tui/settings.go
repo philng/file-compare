@@ -179,7 +179,7 @@ var settingRows = []settingRow{
 				if m.enc.opts.TargetVMAF == 0 {
 					return fmt.Sprintf("%d", m.enc.opts.Preset)
 				}
-				return "slowest of 4, 6, 8 that fits the budget"
+				return fmt.Sprintf("%d, faster (up to 8) if over the budget", m.enc.opts.Preset)
 			}
 			return fmt.Sprintf("%d for every file", m.enc.opts.Preset)
 		},

@@ -101,7 +101,7 @@ func gotoSetting(t *testing.T, m Model, label string) Model {
 func TestEncodeSettingsPage(t *testing.T) {
 	f := setup(t)
 	m, _ := press(t, f.encodeModel(t), "enter", "enter", "enter", "e")
-	if m.enc.preset != engine.PresetSmall || m.enc.opts.Preset != 6 || m.enc.opts.TargetVMAF != 93 || m.enc.opts.FilmGrain != 8 {
+	if m.enc.preset != engine.PresetSmall || m.enc.opts.Preset != 4 || m.enc.opts.TargetVMAF != 93 || m.enc.opts.FilmGrain != 8 {
 		t.Fatalf("defaults %+v", m.enc.opts)
 	}
 	s := screen(m)

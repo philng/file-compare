@@ -282,3 +282,96 @@ func TestSearchStartCRFByResolution(t *testing.T) {
 		}
 	}
 }
+
+// The default speed is 4, and a file over its time budget there still
+// goes faster.
+func TestDefaultSpeedFourGoesFasterOverBudget(t *testing.T) {
+	o := DefaultEncodeOptions()
+	if o.Preset != 4 || o.FixedSpeed {
+		t.Fatalf("default speed %d, fixed %v", o.Preset, o.FixedSpeed)
+	}
+	mean := func(c int) float64 { return 100 - 0.3*float64(c) }
+	size := func(c int) int64 { return int64(1000 * (70 - c)) }
+	// 6× at speed 4, 3× at 6: fits after one step.
+	s, _ := curveSearcher(o, mean, size, func(speed int) float64 { return 6 / float64(int(1)<<((speed-4)/2)) })
+	_, _, note, err := s.quality(context.Background(), o.MinCRF, o.MaxCRF, 22)
+	if err != nil || s.o.Preset != 6 || !strings.HasPrefix(note, "speed 6: speed 4 would take about 6.0×") {
+		t.Errorf("speed %d, note %q, %v", s.o.Preset, note, err)
+	}
+	// Within the budget: stays at 4.
+	s, _ = curveSearcher(o, mean, size, func(int) float64 { return 1 })
+	if _, _, note, err := s.quality(context.Background(), o.MinCRF, o.MaxCRF, 22); err != nil || s.o.Preset != 4 || note != "" {
+		t.Errorf("within: speed %d, note %q, %v", s.o.Preset, note, err)
+	}
+}
+
+// Every CRF the search tries says why it was tried, and every change of
+// speed is explained between the rows.
+func TestSearchExplainsEachTry(t *testing.T) {
+	o := DefaultEncodeOptions()
+	o.CloseEnoughVMAF = 0
+	mean := func(c int) float64 { return 100 - 0.25*float64(c) } // passes up to 28
+	size := func(c int) int64 { return int64(1000 * (70 - c)) }
+	// 4.4× at speed 4, 2.2× at 6: over the 4× budget at 4, but not far.
+	s, _ := curveSearcher(o, mean, size, func(speed int) float64 { return 4.4 / float64(int(1)<<((speed-4)/2)) })
+	measure := s.measure
+	s.measure = func(o EncodeOptions, c int) sampleResult { r := measure(o, c); r.subsampled = true; return r }
+	s.measureFull = func(o EncodeOptions, c int) sampleResult { return sampleResult{vmaf: mean(c), low: mean(c) - 2} }
+	var events []EncodeEvent
+	s.emit = func(e EncodeEvent) { events = append(events, e) }
+	s.why = "start (suits 1080p)"
+	if _, _, _, err := s.quality(context.Background(), o.MinCRF, o.MaxCRF, 22); err != nil {
+		t.Fatal(err)
+	}
+	var steps, notes []string
+	for _, e := range events {
+		switch e.Kind {
+		case EncodeSearchStep:
+			if e.Why == "" {
+				t.Errorf("CRF %d at speed %d has no reason", e.CRF, e.SVTSpeed)
+			}
+			steps = append(steps, e.Why)
+		case EncodeSearchNote:
+			notes = append(notes, e.Stage)
+		}
+	}
+	if len(steps) < 3 || steps[0] != "start (suits 1080p)" || !strings.HasPrefix(steps[1], "all passed so far: aiming higher") {
+		t.Errorf("reasons %q", steps)
+	}
+	if steps[len(steps)-1] != "the pick, scored again on every frame" {
+		t.Errorf("last reason %q", steps[len(steps)-1])
+	}
+	found := false
+	for _, w := range steps {
+		if strings.Contains(w, "extrapolated from CRF 22 and 26") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("no line drawn through two tries in %q", steps)
+	}
+	if len(notes) == 0 || !strings.HasPrefix(notes[0], "speed 4 → 6: CRF 28 would take about 4.4× the running time at speed 4, over the 4× budget") {
+		t.Errorf("notes %q", notes)
+	}
+	// The rows and notes print as the table shows them.
+	row := SearchRow(EncodeEvent{Kind: EncodeSearchStep, CRF: 22, SVTSpeed: 4, Why: "start (suits 1080p)", MeanPass: true, LowPass: true})
+	if !strings.HasSuffix(row, "✓ pass      start (suits 1080p)") {
+		t.Errorf("row %q", row)
+	}
+	if n := SearchNoteLine(EncodeEvent{Kind: EncodeSearchNote, Stage: notes[0]}, nil); n != "  ↳ "+notes[0] {
+		t.Errorf("note %q", n)
+	}
+}
+
+// The estimate names what it found about the file it tests for a group.
+func TestTestedFileLine(t *testing.T) {
+	j := &EncodeJob{Source: &FileEntry{Rel: "a.mkv", Size: 4500 << 20},
+		Info: &MediaInfo{Codec: "hevc", Width: 3840, Height: 2160, FrameRate: 24000.0 / 1001, Duration: 3600, ColorTransfer: "smpte2084"}}
+	got := TestedFileLine(j)
+	if want := "tested file: hevc, 3840×2160, 23.976 fps, HDR, 10.5 Mb/s, 0.053 bits per pixel, 1h00m"; got != want {
+		t.Errorf("%q\nwant %q", got, want)
+	}
+	if TestedFileLine(&EncodeJob{Source: j.Source}) != "" {
+		t.Error("a file not probed got a line")
+	}
+}
