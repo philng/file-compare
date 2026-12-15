@@ -32,7 +32,7 @@ type EncodePreset string
 
 const (
 	// PresetSmall is the default: the smallest file that reaches VMAF 93,
-	// at speed 4; files that would go over their time budget are flagged.
+	// at speed 6; files that would go over their time budget are flagged.
 	PresetSmall EncodePreset = "small"
 	// PresetStrict is small with a higher minimum, VMAF 94, and more
 	// patient with long encodes (up to 6× the running time).
@@ -51,7 +51,7 @@ func (p EncodePreset) Describe() string {
 	case PresetStrict:
 		return "small with a higher bar: VMAF 94 minimum, time budget up to 6× the running time"
 	default:
-		return "smallest file at VMAF 93 or better: speed 4, film grain 8; flags files over their time budget (1× the running time at 500 MB, up to 4× from 2 GB)"
+		return "smallest file at VMAF 93 or better: speed 6, film grain 8; flags files over their time budget (1× the running time at 500 MB, up to 4× from 2 GB)"
 	}
 }
 
@@ -142,7 +142,7 @@ func DefaultEncodeOptions() EncodeOptions {
 func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 	o := EncodeOptions{
 		FFmpeg: "ffmpeg", FFprobe: "ffprobe",
-		Preset: 4, TargetVMAF: 93, LowVMAFMargin: 5, CRF: 30, MinCRF: 10, MaxCRF: 45,
+		Preset: 6, TargetVMAF: 93, LowVMAFMargin: 5, CRF: 30, MinCRF: 10, MaxCRF: 45,
 		CloseEnoughVMAF: 0.25, MaxEncodeRatio: 4, EncodeRatioPerGB: 2,
 		MinSizeBytes: 50 << 20, LeanBitsPerPixel: 0.05,
 		FilmGrain: 8, KeyframeSeconds: 10,
@@ -153,7 +153,7 @@ func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 	case PresetStrict:
 		o.TargetVMAF, o.MaxEncodeRatio = 94, 6
 	case removedPresetFast:
-		return o, errors.New("the fast preset was removed in 0.4.1: use small (speed 4), or -speed 6 for faster encodes")
+		return o, errors.New("the fast preset was removed in 0.4.1: small now encodes at speed 6, as fast did")
 	default:
 		return o, fmt.Errorf("unknown preset %q (choose small or strict)", p)
 	}

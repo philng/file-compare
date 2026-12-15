@@ -76,7 +76,7 @@ func TestEncodeScreenEncodesMissingFiles(t *testing.T) {
 func TestEncodeSettingsKeys(t *testing.T) {
 	f := setup(t)
 	m, _ := press(t, f.encodeModel(t), "enter", "enter", "enter", "e")
-	if m.enc.preset != engine.PresetSmall || m.enc.opts.Preset != 4 || m.enc.opts.TargetVMAF != 93 || m.enc.opts.FilmGrain != 8 {
+	if m.enc.preset != engine.PresetSmall || m.enc.opts.Preset != 6 || m.enc.opts.TargetVMAF != 93 || m.enc.opts.FilmGrain != 8 {
 		t.Fatalf("defaults %+v", m.enc.opts)
 	}
 	m, _ = press(t, m, "+")
@@ -92,7 +92,7 @@ func TestEncodeSettingsKeys(t *testing.T) {
 		t.Errorf("crf %d", m.enc.opts.CRF)
 	}
 	m, _ = press(t, m, "p") // switching preset keeps the search off
-	if m.enc.preset != engine.PresetStrict || m.enc.opts.TargetVMAF != 0 || m.enc.opts.Preset != 4 {
+	if m.enc.preset != engine.PresetStrict || m.enc.opts.TargetVMAF != 0 || m.enc.opts.Preset != 6 {
 		t.Errorf("strict %+v", m.enc.opts)
 	}
 	m, _ = press(t, m, "p") // and round to small

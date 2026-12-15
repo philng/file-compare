@@ -39,22 +39,22 @@ func TestCloseEnoughStopsEarly(t *testing.T) {
 	}
 }
 
-// A file that would take longer than its time budget keeps speed 4 and
+// A file that would take longer than its time budget keeps speed 6 and
 // is flagged, with the ratio and the budget.
 func TestOverBudgetFlagged(t *testing.T) {
-	o, _ := EncodeOptionsFor(PresetSmall) // speed 4, budget up to 4×
+	o, _ := EncodeOptionsFor(PresetSmall) // speed 6, budget up to 4×
 	mean := func(c int) float64 { return 100 - 0.3*float64(c) }
 	size := func(c int) int64 { return int64(1000 * (70 - c)) }
 	s, _ := curveSearcher(o, mean, size, func(int) float64 { return 9 })
 	crf, _, note, err := s.quality(context.Background(), o.MinCRF, o.MaxCRF, 22)
-	if err != nil || crf < 0 || s.o.Preset != 4 || note != "over the time budget: about 9.0× the running time to encode (budget 4×)" {
+	if err != nil || crf < 0 || s.o.Preset != 6 || note != "over the time budget: about 9.0× the running time to encode (budget 4×)" {
 		t.Errorf("CRF %d, speed %d, note %q, %v", crf, s.o.Preset, note, err)
 	}
 	// Within the budget, or with the budget off: no note.
 	for _, max := range []float64{10, 0} {
 		o.MaxEncodeRatio = max
 		s, _ = curveSearcher(o, mean, size, func(int) float64 { return 9 })
-		if _, _, note, err := s.quality(context.Background(), o.MinCRF, o.MaxCRF, 22); err != nil || s.o.Preset != 4 || note != "" {
+		if _, _, note, err := s.quality(context.Background(), o.MinCRF, o.MaxCRF, 22); err != nil || s.o.Preset != 6 || note != "" {
 			t.Errorf("budget %g: speed %d, note %q, %v", max, s.o.Preset, note, err)
 		}
 	}
@@ -104,7 +104,7 @@ func TestEncodeRatioScalesWithSize(t *testing.T) {
 		}
 	}
 
-	// At speed 4 the encode takes 3× the running time: within a 2 GiB
+	// At speed 6 the encode takes 3× the running time: within a 2 GiB
 	// file's budget (4×), over a 1 GiB file's (2×) and a 300 MB file's (1×).
 	o, _ := EncodeOptionsFor(PresetSmall)
 	mean := func(c int) float64 { return 100 - 0.3*float64(c) }
@@ -120,7 +120,7 @@ func TestEncodeRatioScalesWithSize(t *testing.T) {
 		s, _ := curveSearcher(o, mean, size, func(int) float64 { return 3 })
 		s.fileBytes = tc.bytes
 		_, _, note, err := s.quality(context.Background(), o.MinCRF, o.MaxCRF, 22)
-		if err != nil || s.o.Preset != 4 || note != tc.note {
+		if err != nil || s.o.Preset != 6 || note != tc.note {
 			t.Errorf("%d bytes: speed %d, note %q, %v", tc.bytes, s.o.Preset, note, err)
 		}
 	}
