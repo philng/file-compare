@@ -321,13 +321,13 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	if !*dryRun && queued > 0 {
 		openSearchLog("Encode")
 	}
-	runErr := engine.RunEncode(ctx, plan, engine.EncodeRunOptions{DryRun: *dryRun, Log: runLog, OnEvent: onEvent, SearchLog: searchLog})
+	runErr := engine.RunEncode(ctx, plan, engine.EncodeRunOptions{DryRun: *dryRun, Log: runLog, OnEvent: onEvent, SearchLog: searchLog, Version: currentVersion()})
 	if *estimate && runErr == nil {
 		if !*quiet {
 			fmt.Fprintln(stdout, "\nTesting one typical file of each batch group…")
 		}
 		openSearchLog("Estimate")
-		est, err := engine.EstimateEncode(ctx, plan, engine.EstimateOptions{Clips: *clips, OnEvent: onEvent, SearchLog: searchLog})
+		est, err := engine.EstimateEncode(ctx, plan, engine.EstimateOptions{Clips: *clips, OnEvent: onEvent, SearchLog: searchLog, Version: currentVersion()})
 		if err != nil {
 			runErr = err
 		} else {
@@ -373,6 +373,13 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "warning: could not finish the run log:", err)
 		} else if p := runLog.Path(); p != "" {
 			fmt.Fprintf(stdout, "Log:            %s\n", p)
+		}
+	}
+	if !*dryRun && (queued > 0 || *estimate) {
+		if p, err := engine.WriteDashboard(plan.NewRoot, time.Now()); err != nil {
+			fmt.Fprintln(stderr, "warning: could not write the dashboard:", err)
+		} else {
+			fmt.Fprintf(stdout, "Dashboard:      %s\n", p)
 		}
 	}
 	if searchLog != nil {

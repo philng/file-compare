@@ -468,9 +468,12 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 		known:       func(speed, crf int) (sampleResult, bool) { return b.knownPoint(j, efp, speed, crf) },
 		record:      func(speed, crf int, r sampleResult) { b.recordPoint(j, efp, speed, crf, r) },
 		keep:        wholeFileSample(o, j.Info), subsample: searchSubsample, fileBytes: j.Source.Size,
-		measured:  func(speed int, r sampleResult) { b.measured(speed, r, j.Info) },
+		measured: func(speed int, r sampleResult) {
+			b.measured(speed, r, j.Info)
+			j.SampleEncodeTime += r.encodeTime
+		},
 		loses:     func(r sampleResult) bool { return clearLoss(o, j.Source.Size, r.sizes, j.Info) },
-		baseSpeed: baseSpeed, baseRatio: baseRatio,
+		baseSpeed: baseSpeed, baseRatio: baseRatio, stages: &j.Stages,
 		speedFactor: func(from, to int) (float64, bool) {
 			a, okA := b.predictRatio(from, j.Info)
 			c, okC := b.predictRatio(to, j.Info)
@@ -483,6 +486,13 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 	j.ReusedTries, j.NewTries = j.ReusedTries+s.reused, j.NewTries+s.ran
 	if err != nil {
 		return 0, err
+	}
+	if startAt == 0 { // the first search, not a redo
+		j.StartCRF, j.StartFrom, j.StartBytes, j.StartVMAF, j.StartPassed = start, from, 0, 0, false
+		if sr, ok := s.tried[start]; ok && sr.sizes.Src > 0 {
+			j.StartBytes = sr.sizes.predictBytes(j.Source.Size, j.Info.Duration)
+			j.StartVMAF, j.StartPassed = sr.vmaf, s.passes(sr)
+		}
 	}
 	if s.reused > 0 {
 		emit(EncodeEvent{Kind: EncodeSearchNote, Stage: fmt.Sprintf("%d of %d tries came from measurements saved by an earlier search; %d encoded now", s.reused, s.reused+s.ran, s.ran)})

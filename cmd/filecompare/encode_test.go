@@ -67,6 +67,9 @@ func TestEncodeCommand(t *testing.T) {
 	if r, _ := filepath.Glob(filepath.Join(n, "filecompare-encode-*")); len(r) != 0 || strings.Contains(stdout.String(), "Report:") {
 		t.Errorf("dry run wrote a report: %v", r)
 	}
+	if _, err := os.Stat(filepath.Join(n, engine.DashboardFile)); err == nil || strings.Contains(stdout.String(), "Dashboard:") {
+		t.Error("dry run wrote the dashboard")
+	}
 
 	stdout.Reset()
 	if code := run(append(append([]string{"encode", o, n, out}, tiny...), ff...), &stdout, &stderr); code != 0 {
@@ -85,6 +88,40 @@ func TestEncodeCommand(t *testing.T) {
 	if len(reports) != 3 || !strings.Contains(s, "Report:         "+filepath.Join(n, "filecompare-encode-")) ||
 		!strings.Contains(s, "Log:            "+filepath.Join(n, "filecompare-encode-")) {
 		t.Errorf("reports %v in:\n%s", reports, s)
+	}
+	// The run's telemetry is recorded and the dashboard rebuilt from it.
+	dash := filepath.Join(n, engine.DashboardFile)
+	if !strings.Contains(s, "Dashboard:      "+dash) {
+		t.Errorf("no dashboard line in:\n%s", s)
+	}
+	page, err := os.ReadFile(dash)
+	if err != nil || !strings.Contains(string(page), "Where the time goes") {
+		t.Errorf("dashboard: %v", err)
+	}
+	if recs, err := engine.ReadTelemetry(n); err != nil || len(recs) == 0 {
+		t.Errorf("telemetry: %d records, %v", len(recs), err)
+	}
+}
+
+func TestDashboardCommand(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"dashboard"}, &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "Usage: filecompare dashboard NEW") {
+		t.Errorf("no folder: exit %d, %s", code, stderr.String())
+	}
+	dir := t.TempDir()
+	stderr.Reset()
+	if code := run([]string{"dashboard", filepath.Join(dir, "missing")}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "is not a folder") {
+		t.Errorf("missing folder: exit %d, %s", code, stderr.String())
+	}
+	if code := run([]string{"dashboard", dir}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	path := filepath.Join(dir, engine.DashboardFile)
+	if !strings.Contains(stdout.String(), "Dashboard: "+path) {
+		t.Errorf("output %q", stdout.String())
+	}
+	if b, err := os.ReadFile(path); err != nil || !strings.Contains(string(b), "No telemetry yet") {
+		t.Errorf("dashboard: %v", err)
 	}
 }
 

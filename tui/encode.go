@@ -28,6 +28,7 @@ type (
 	encodeDoneMsg  struct {
 		err               error
 		htmlPath, csvPath string
+		dashboard         string
 		reportErr         error
 		searchLog         string
 	}
@@ -35,6 +36,7 @@ type (
 		est       *engine.EncodeEstimate
 		err       error
 		searchLog string
+		dashboard string
 	}
 )
 
@@ -68,6 +70,9 @@ type encodeState struct {
 	reportErr         error
 	// searchLog is the search log of the last encode or estimate.
 	searchLog string
+	// dashboard is the New folder's telemetry dashboard, rewritten after
+	// each encode and estimate.
+	dashboard string
 
 	// The whole-folder estimate (t): estimating shows its progress on the
 	// encoding screen; clips saves scenes to watch while estimating.
@@ -135,7 +140,7 @@ func (m *Model) startEncode() tea.Cmd {
 		var lastSent time.Time
 		runLog, _ := engine.OpenEncodeLog(plan, plan.NewRoot, started, version)
 		searchLog := openSearchLog(plan, "Encode", started)
-		err := engine.RunEncode(ctx, plan, engine.EncodeRunOptions{Log: runLog, SearchLog: searchLog, OnEvent: func(e engine.EncodeEvent) {
+		err := engine.RunEncode(ctx, plan, engine.EncodeRunOptions{Log: runLog, SearchLog: searchLog, Version: version, OnEvent: func(e engine.EncodeEvent) {
 			if (e.Kind == engine.EncodeProgress || e.Kind == engine.EncodeStage || e.Kind == engine.EncodeCheck) && time.Since(lastSent) < 200*time.Millisecond {
 				return
 			}
@@ -144,7 +149,8 @@ func (m *Model) startEncode() tea.Cmd {
 		}})
 		html, csv, rerr := engine.WriteEncodeReports(plan, plan.NewRoot, started)
 		_ = engine.CloseEncodeLog(runLog, plan, err)
-		ch <- encodeDoneMsg{err: err, htmlPath: html, csvPath: csv, reportErr: rerr, searchLog: closeSearchLog(searchLog)}
+		dash, _ := engine.WriteDashboard(plan.NewRoot, time.Now())
+		ch <- encodeDoneMsg{err: err, htmlPath: html, csvPath: csv, reportErr: rerr, searchLog: closeSearchLog(searchLog), dashboard: dash}
 	}()
 	return waitFor(ch)
 }
@@ -159,18 +165,19 @@ func (m *Model) startEstimate() tea.Cmd {
 	m.enc.started = m.now()
 	ch := make(chan tea.Msg, 64)
 	m.enc.events = ch
-	plan, clips, started := m.enc.plan, m.enc.clips, m.enc.started
+	plan, clips, started, version := m.enc.plan, m.enc.clips, m.enc.started, m.cfg.Version
 	go func() {
 		var lastSent time.Time
 		searchLog := openSearchLog(plan, "Estimate", started)
-		est, err := engine.EstimateEncode(ctx, plan, engine.EstimateOptions{Clips: clips, SearchLog: searchLog, OnEvent: func(e engine.EncodeEvent) {
+		est, err := engine.EstimateEncode(ctx, plan, engine.EstimateOptions{Clips: clips, SearchLog: searchLog, Version: version, OnEvent: func(e engine.EncodeEvent) {
 			if (e.Kind == engine.EncodeProgress || e.Kind == engine.EncodeStage || e.Kind == engine.EncodeCheck) && time.Since(lastSent) < 200*time.Millisecond {
 				return
 			}
 			lastSent = time.Now()
 			ch <- encodeEventMsg{e}
 		}})
-		ch <- estimateDoneMsg{est, err, closeSearchLog(searchLog)}
+		dash, _ := engine.WriteDashboard(plan.NewRoot, time.Now())
+		ch <- estimateDoneMsg{est, err, closeSearchLog(searchLog), dash}
 	}()
 	return waitFor(ch)
 }
@@ -209,12 +216,13 @@ func (m Model) updateEncode(msg tea.Msg) (Model, tea.Cmd, bool) {
 		// The estimate prepared the plan's files; a fresh plan lists them
 		// as before (the searches are in the cache now).
 		m.enc.estimate, m.enc.estimateErr, m.enc.cancel, m.enc.estimating = msg.est, msg.err, nil, false
-		m.enc.searchLog = msg.searchLog
+		m.enc.searchLog, m.enc.dashboard = msg.searchLog, msg.dashboard
 		m.step = stepEncodeSetup
 		return m, m.buildEncodePlan(), true
 	case encodeDoneMsg:
 		m.enc.runErr, m.enc.cancel, m.step = msg.err, nil, stepEncodeDone
 		m.enc.htmlPath, m.enc.csvPath, m.enc.reportErr, m.enc.searchLog = msg.htmlPath, msg.csvPath, msg.reportErr, msg.searchLog
+		m.enc.dashboard = msg.dashboard
 		m.report.SetContent(m.encodeReportText())
 		m.resize()
 		return m, nil, true
@@ -445,6 +453,9 @@ func (m Model) renderEncode(b *strings.Builder) {
 		if m.enc.searchLog != "" {
 			b.WriteString(dimStyle.Render("Search log: ") + m.enc.searchLog + "\n")
 		}
+		if m.enc.dashboard != "" {
+			b.WriteString(dimStyle.Render("Dashboard: ") + m.enc.dashboard + "\n")
+		}
 		b.WriteString(help("↑↓", "scroll", "enter", "compare now", "q", "quit"))
 	}
 }
@@ -554,6 +565,9 @@ func (m Model) folderEstimate() string {
 	}
 	if len(e.Clips) > 0 {
 		b.WriteString("\n" + dimStyle.Render("Clips to watch: ") + filepath.Dir(e.Clips[0]))
+	}
+	if m.enc.dashboard != "" {
+		b.WriteString("\n" + dimStyle.Render("Dashboard: ") + m.enc.dashboard)
 	}
 	if m.enc.searchLog != "" {
 		b.WriteString("\n" + dimStyle.Render("Search log: ") + m.enc.searchLog)
