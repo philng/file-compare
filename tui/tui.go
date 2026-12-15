@@ -619,6 +619,17 @@ func fitHeight(s string, height int) string {
 	return strings.Join(out, "\n")
 }
 
+// reportView shows the report in the rows left between above and below,
+// so the screen's heading stays in view however long the (wrapped) paths
+// above the report are.
+func (m Model) reportView(above, below string) string {
+	if m.height > 0 {
+		rows := m.height - linesTall(above, m.width) - linesTall(below, m.width) - 1
+		m.report.SetHeight(max(3, min(rows, m.report.Height())))
+	}
+	return m.report.View()
+}
+
 // linesTall is how many terminal rows s takes once wrapped to width.
 func linesTall(s string, width int) int {
 	s = strings.TrimRight(s, "\n")
@@ -742,8 +753,9 @@ func (m Model) render() string {
 		if r.logPath != "" {
 			b.WriteString(dimStyle.Render("Log:    ") + r.logPath + "\n")
 		}
-		b.WriteString("\n" + m.report.View() + "\n")
-		b.WriteString(help("↑↓", "scroll", "enter", "back to preview", "q", "quit"))
+		footer := help("↑↓", "scroll", "enter", "back to preview", "q", "quit")
+		b.WriteString("\n" + m.reportView(b.String()+"\n", footer) + "\n")
+		b.WriteString(footer)
 	case stepEncodeSetup, stepEncoding, stepEncodeDone:
 		m.renderEncode(&b)
 	case stepSettings:

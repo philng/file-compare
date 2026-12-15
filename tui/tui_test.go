@@ -506,3 +506,20 @@ func TestHeaderShowsVersion(t *testing.T) {
 		}
 	}
 }
+
+// In a narrow, short window the paths on the done screen wrap over several
+// lines; the report shrinks so the heading and the key help stay on screen.
+func TestDoneScreenFitsSmallWindow(t *testing.T) {
+	f := setup(t)
+	m, _ := press(t, f.model(), "enter", "enter", "enter", "r", "y")
+	if m.step != stepDone {
+		t.Fatalf("step %d", m.step)
+	}
+	for _, size := range []tea.WindowSizeMsg{{Width: 40, Height: 30}, {Width: 60, Height: 24}, {Width: 120, Height: 40}} {
+		mm, _ := m.Update(size)
+		s := ansi.Strip(mm.(Model).View().Content)
+		if !strings.Contains(s, "Done.") || !strings.Contains(s, "quit") || strings.Contains(s, "lines hidden") {
+			t.Errorf("%dx%d: heading or key help off screen:\n%s", size.Width, size.Height, s)
+		}
+	}
+}
