@@ -1,12 +1,14 @@
 package tui
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/philng/file-compare/engine"
 	"github.com/philng/file-compare/internal/fakeff"
 )
@@ -359,5 +361,45 @@ func TestEncodeEstimateKeys(t *testing.T) {
 	m, _ = press(t, m, "enter", "esc")
 	if m.enc.estimate != nil || strings.Contains(screen(m), "Estimated for the whole folder") {
 		t.Error("stale estimate kept")
+	}
+}
+
+// With a long list and a small window, the start question is still the
+// last line on screen, and the screen fits the window.
+func TestEncodeConfirmVisibleWithManyFiles(t *testing.T) {
+	f := setup(t)
+	for i := range 150 {
+		mk(t, filepath.Join(f.o, fmt.Sprintf("show%03d.mkv", i)), 100000)
+	}
+	m, _ := press(t, f.encodeModel(t), "enter", "enter", "enter", "e")
+	for _, size := range []tea.WindowSizeMsg{{Width: 60, Height: 24}, {Width: 120, Height: 40}} {
+		model, _ := m.Update(size)
+		m = model.(Model)
+		m, _ = press(t, m, "enter")
+		lines := strings.Split(m.View().Content, "\n")
+		if len(lines) > size.Height {
+			t.Errorf("%dx%d: %d lines on screen", size.Width, size.Height, len(lines))
+		}
+		if last := strings.Join(lines[max(0, len(lines)-3):], " "); !strings.Contains(last, "y/n") {
+			t.Errorf("%dx%d: question not at the bottom:\n%s", size.Width, size.Height, m.View().Content)
+		}
+		if !strings.Contains(m.View().Content, "more") {
+			t.Errorf("%dx%d: list not shortened", size.Width, size.Height)
+		}
+		m, _ = press(t, m, "n")
+	}
+}
+
+func TestFitHeightKeepsTheBottom(t *testing.T) {
+	var lines []string
+	for i := range 50 {
+		lines = append(lines, fmt.Sprintf("line %d", i))
+	}
+	got := strings.Split(fitHeight(strings.Join(lines, "\n"), 10), "\n")
+	if len(got) != 10 || got[0] != "line 0" || got[1] != "line 1" || got[9] != "line 49" || !strings.Contains(got[2], "41 lines hidden") {
+		t.Errorf("got %q", got)
+	}
+	if s := "a\nb"; fitHeight(s, 10) != s {
+		t.Error("short screen changed")
 	}
 }
