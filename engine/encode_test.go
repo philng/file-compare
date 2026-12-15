@@ -44,7 +44,8 @@ func fakeOptions(t *testing.T, o EncodeOptions) (EncodeOptions, func() [][]strin
 		b, _ := os.ReadFile(log)
 		var out [][]string
 		for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
-			if l != "" {
+			// The run's version probe (machineInfo) is no part of the work.
+			if l != "" && !strings.Contains(l, machineProbeInput) {
 				out = append(out, strings.Split(l, "\x1f"))
 			}
 		}
