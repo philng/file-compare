@@ -46,6 +46,16 @@ run = [
   "golangci-lint run ./...",
 ]
 
+[tasks.lint-windows]
+description = "go vet and golangci-lint for the Windows build, from any OS"
+# Files with a windows build tag are skipped by the plain lint on Linux and
+# macOS. Linting them here means CI only has to run tests on Windows.
+env = { GOOS = "windows" }
+run = [
+  "go vet ./...",
+  "golangci-lint run ./...",
+]
+
 [tasks.lint-workflows]
 description = "Check the GitHub Actions workflows with actionlint"
 # shellcheck and pyflakes are turned off so the result is the same with or
@@ -54,7 +64,7 @@ run = "go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -shellcheck= -p
 
 [tasks.check]
 description = "Lint and test (what CI runs)"
-depends = ["lint", "test"]
+depends = ["lint", "lint-windows", "test"]
 
 [tasks.run]
 description = "Open the terminal UI"
