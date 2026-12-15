@@ -176,12 +176,28 @@ Any option overrides the preset, e.g. `--preset small --speed 5`. The settings s
 | `--min-size-mb N`, `--lean-bpp B` | skip files under N MB, or already below B bits per pixel (50, 0.05) |
 | `--always-encode` | encode every file, even small, lean or predicted to lose |
 | `--estimate`, `--clips` | in the dry run, estimate the whole folder from one file per batch group; also save clips to watch |
-| `--report-dir DIR` | where to write the encode report (default: New) |
+| `--report-dir DIR` | where to write the encode report (default: New; the telemetry and dashboard always stay in New) |
 | `--defaults` | ignore the settings saved in the app (by default they're the starting point and flags override them) |
 | `--ffmpeg`, `--ffprobe` | which programs to run (see [Getting ffmpeg](#getting-ffmpeg)) |
 | `-n`, `--dry-run`, `-q`, `--ext`, `--all-files` | as for comparing |
 
 **Encode report.** Each run writes `filecompare-encode-<date>-<time>.html` and `.csv` into New, in the same dark style as the comparison report. At the top are totals: files encoded, not worth encoding, skipped, failed and short in the quality check, size before and after, space saved and time taken. Below that, every file is listed with its CRF and how it was chosen (search, batch, cache or fixed), its batch group, VMAF mean and worst 5%, the whole-file check's mean and worst 5% ("Checked", red when short of the target), film grain, speed, original and AV1 size (or the predicted size for skipped files), percent saved, encode time, and a note: why it was skipped or failed, or why it was sped up or went over its time budget. Scans ignore these report files, even with `--all-files`.
+
+**Telemetry and the dashboard.** Every encode and estimate appends what it did to `.filecompare-telemetry.jsonl` in New, beside the search cache. It's plain JSON, one record per line, kept on your machine, never sent anywhere and never rewritten, so it outlives cache resets. Each record has a `kind`:
+
+- `run`: one per encode or estimate, with its settings, how long it took, how it ended (`finished`, `cancelled` or `stopped`, and why) and its counts.
+- `file`: each file it handled. Included are the original (codec, resolution, HDR, length, size), the outcome, and the CRF, speed and film grain with how the CRF was chosen. You also get what the samples predicted (VMAF, worst 5%, size, encode time) next to what the finished file came to (size, and the quality check's whole-file VMAF and worst 5%). Then there's where its search started (`start_crf`, `start_from: batch` for the group's CRF, with the size and VMAF the samples gave there) and the time spent on each step: probe, sample extraction, sample encodes, sample VMAF scoring, close-call re-checks, the rest of the search, full encode, verifying and the quality check.
+- `try`: every CRF a search tried, with its VMAF, worst 5%, predicted size and encode time, plus each sample's own position in the file, length, VMAF, worst 5%, frames scored, sizes before and after, and encode and scoring time.
+- `estimate`: each estimate's prediction for every file it would encode (size and encode time), for comparing with the encodes that follow.
+
+From that log, each run rebuilds `filecompare-dashboard.html` in New. It's one self-contained page that works offline, and its path is printed at the end. `filecompare dashboard NEW` rebuilds it at any time. It shows:
+
+- **Where the time goes:** each step's share of all the time recorded, each run split into search, full encode, quality check and other, CRFs encoded per search, search time by batch group, and the slowest searches.
+- **Batch group CRF: hits and misses:** for files whose search started at their group's CRF, how often that CRF was the answer, how often the file could go higher (and the space that saved), and how often it would have fallen short of the target, by group, against the time spent searching.
+- **Could fewer samples do?:** how far each file's samples differ from each other, and for every smaller set of them, how far its VMAF and size land from what all of them said and how often it would flip pass/fail at the target.
+- **Estimate accuracy:** each estimate against the encodes after it (size and encode time), each file's own samples against its finished encode, and sampled VMAF against the whole file's.
+
+To make your own charts, load the log directly. DuckDB does it with `SELECT * FROM read_json('.filecompare-telemetry.jsonl')`, and pandas with `read_json(path, lines=True)`. Dry runs record nothing.
 
 It's safe to stop and restart. Each file is written under a hidden temporary name and only gets its real name when finished, `Ctrl+C` removes the half-written file, and a rerun skips everything already in New (or in Output, if you pass it).
 

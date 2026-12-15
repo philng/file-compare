@@ -63,6 +63,9 @@ func TestEncodeScreenEncodesMissingFiles(t *testing.T) {
 	if !strings.Contains(s, "Search log: ") {
 		t.Errorf("no search log on the done screen:\n%s", s)
 	}
+	if !strings.Contains(s, "Dashboard: ") {
+		t.Errorf("no dashboard on the done screen:\n%s", s)
+	}
 	if !strings.Contains(m.encodeReportText(), "checked on every 5th frame") {
 		t.Errorf("no quality check on the done screen:\n%s", m.encodeReportText())
 	}
@@ -347,7 +350,8 @@ func TestEncodeEstimateKeys(t *testing.T) {
 	if m.step != stepEncodeSetup || m.enc.estimateErr != nil || !strings.Contains(s, "Estimated for the whole folder") ||
 		!strings.Contains(s, "from 1 tested files") || !strings.Contains(s, "Clips to watch: ") ||
 		!strings.Contains(s, "time/run  file") || !strings.Contains(s, "  c.mkv") && !strings.Contains(s, "  d.mkv") ||
-		!strings.Contains(s, "Search log: "+filepath.Join(f.n, "filecompare-search-")) {
+		!strings.Contains(s, "Search log: "+filepath.Join(f.n, "filecompare-search-")) ||
+		!strings.Contains(s, "Dashboard: "+filepath.Join(f.n, engine.DashboardFile)) {
 		t.Fatalf("estimate: step %d, err %v\n%s", m.step, m.enc.estimateErr, s)
 	}
 	if m.enc.plan == nil || len(m.enc.plan.Queued()) != 2 {

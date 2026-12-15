@@ -307,6 +307,27 @@ type EncodeJob struct {
 	Redos int
 	// EncodeTime is the time spent on the file: search and full encode.
 	EncodeTime time.Duration
+	// Where EncodeTime went, for the telemetry: SearchTime is the quality
+	// search (samples, their encodes and scores, close-call re-checks and
+	// redo searches), SampleEncodeTime the part of it spent encoding
+	// samples, FullEncodeTime the ffmpeg runs of the whole file and
+	// CheckTime the quality checks of the finished file.
+	SearchTime, SampleEncodeTime, FullEncodeTime, CheckTime time.Duration
+	// Stages times the steps that SearchTime and the rest are made of.
+	Stages StageTimes
+	// Remuxed says the full encode only copied in the search's encode of
+	// the whole video (a file short enough to be sampled whole).
+	Remuxed bool
+	// StartCRF is the CRF the file's first search started from (its batch
+	// group's CRF when StartFrom is FromBatch), with the whole file its
+	// samples predicted there (StartBytes, 0 if not measured) and whether
+	// it reached the target (StartPassed). Comparing them with the pick
+	// shows what searching each file saves over reusing the group's CRF.
+	StartCRF    int
+	StartFrom   string
+	StartBytes  int64
+	StartVMAF   float64
+	StartPassed bool
 
 	sizes sampleSizes
 	// reuse is the search's encode of the whole video at the chosen CRF,
@@ -537,6 +558,9 @@ type EncodeEvent struct {
 	Time      time.Duration
 	Ratio     float64
 	AllFrames bool
+	// Samples, for an EncodeSearchStep, are each sample's own scores and
+	// sizes (nil for a saved measurement).
+	Samples []SampleScore
 	// Done estimates how much of the current file is done, 0 to 1, for
 	// EncodeStage and EncodeProgress: the search and the full encode
 	// together.
@@ -552,6 +576,8 @@ type EncodeRunOptions struct {
 	// Log, if set, records scores, decisions, errors and each encode (see
 	// OpenEncodeLog).
 	Log *safety.RunLog
+	// Version goes on the run's telemetry record (see TelemetryFile).
+	Version string
 }
 
 // ErrTools marks a CheckTools failure: ffmpeg or ffprobe is missing, can't
@@ -634,11 +660,13 @@ func CheckVMAF(ctx context.Context, ffmpeg string) error {
 // cancelled, ffmpeg is stopped, its partial file removed, the remaining
 // jobs are marked cancelled, and ctx.Err() is returned. Re-running the same
 // plan later picks up where it stopped.
-func RunEncode(ctx context.Context, plan *EncodePlan, opts EncodeRunOptions) error {
+func RunEncode(ctx context.Context, plan *EncodePlan, opts EncodeRunOptions) (runErr error) {
 	log := opts.Log
+	var tel *telemetryLog
 	emit := func(e EncodeEvent) {
 		logEncodeEvent(log, e)
 		opts.SearchLog.Event(e)
+		tel.event(e)
 		if opts.OnEvent != nil {
 			opts.OnEvent(e)
 		}
@@ -647,6 +675,8 @@ func RunEncode(ctx context.Context, plan *EncodePlan, opts EncodeRunOptions) err
 	if opts.DryRun || len(todo) == 0 {
 		return nil
 	}
+	tel = openTelemetry(plan.NewRoot, "encode", time.Now())
+	defer func() { tel.run(plan.Options, opts.Version, todo, ctx, runErr) }()
 	stop := func(reason string, err error) error {
 		for _, j := range todo {
 			if j.Status == EncodeQueued {
@@ -736,7 +766,9 @@ func prepareJob(ctx context.Context, plan *EncodePlan, j *EncodeJob) (EncodeOpti
 	if err != nil {
 		return o, err
 	}
+	probeStart := time.Now()
 	info, err := Probe(ctx, o.FFprobe, j.Source.Path)
+	defer func() { j.Stages.Probe += time.Since(probeStart) }() // with the HDR10 probe
 	if err != nil {
 		return o, err
 	}
@@ -818,6 +850,12 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 	}
 
 	if o.TargetVMAF > 0 {
+		searchStart, searching := time.Now(), true
+		defer func() {
+			if searching { // the search ended early: an error or a skip
+				j.SearchTime += time.Since(searchStart)
+			}
+		}()
 		work, err := os.MkdirTemp("", "filecompare-encode-")
 		if err != nil {
 			return err
@@ -860,6 +898,8 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 			}
 			return nil
 		}
+		j.SearchTime += time.Since(searchStart)
+		searching = false
 	}
 	if afterSearch != nil {
 		err := afterSearch(j)
@@ -900,7 +940,9 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 		if !j.CheckShort || j.Redos == maxRedos || j.CRF <= o.MinCRF {
 			break
 		}
+		redoStart := time.Now()
 		crf, err := redoSearch(ctx, o, plan, batch, j, emit)
+		j.SearchTime += time.Since(redoStart)
 		if err != nil {
 			_ = os.Remove(tmp)
 			return err
@@ -945,6 +987,7 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 // mode, checks its quality. On an error tmp is removed.
 func encodeAndCheck(ctx context.Context, o EncodeOptions, j *EncodeJob, tmp string, emit func(EncodeEvent)) (os.FileInfo, error) {
 	info := j.Info
+	var checkTime time.Duration
 	args := []string{"-hide_banner", "-nostdin", "-y", "-i", j.Source.Path,
 		"-map", fmt.Sprintf("0:v:%d", info.VideoIndex), "-map", "0:a?", "-map", "0:s?", "-map", "0:t?",
 		"-map_metadata", "0", "-map_chapters", "0"}
@@ -955,6 +998,7 @@ func encodeAndCheck(ctx context.Context, o EncodeOptions, j *EncodeJob, tmp stri
 		args = []string{"-hide_banner", "-nostdin", "-y", "-i", j.reuse, "-i", j.Source.Path,
 			"-map", "0:v:0", "-map", "1:a?", "-map", "1:s?", "-map", "1:t?",
 			"-map_metadata", "1", "-map_chapters", "1", "-c:v", "copy"}
+		j.Remuxed = true
 	}
 	args = append(args, "-c:a", "copy", "-c:s", "copy", "-c:t", "copy")
 	for i, c := range info.Subtitles {
@@ -965,6 +1009,8 @@ func encodeAndCheck(ctx context.Context, o EncodeOptions, j *EncodeJob, tmp stri
 	args = append(args, "-progress", "pipe:1", "-nostats", "-f", "matroska", tmp)
 	var percent float64
 	var speed string
+	encodeStart := time.Now()
+	defer func() { j.FullEncodeTime += time.Since(encodeStart) - checkTime }()
 	err := runFFmpeg(ctx, o.FFmpeg, args, func(line string) {
 		key, val, _ := strings.Cut(line, "=")
 		switch key {
@@ -987,12 +1033,20 @@ func encodeAndCheck(ctx context.Context, o EncodeOptions, j *EncodeJob, tmp stri
 		_ = os.Remove(tmp)
 		return nil, errors.New("ffmpeg produced no output")
 	}
-	if err := verifyEncode(ctx, o.FFprobe, info, tmp); err != nil {
+	verifyStart := time.Now()
+	err = verifyEncode(ctx, o.FFprobe, info, tmp)
+	j.Stages.Verify += time.Since(verifyStart)
+	checkTime += time.Since(verifyStart) // not part of the ffmpeg run
+	if err != nil {
 		_ = os.Remove(tmp)
 		return nil, err
 	}
 	if o.TargetVMAF > 0 && o.CheckEvery > 0 {
-		if err := checkQuality(ctx, o, j, tmp, emit); err != nil {
+		checkStart := time.Now()
+		err := checkQuality(ctx, o, j, tmp, emit)
+		checkTime = time.Since(checkStart)
+		j.CheckTime += checkTime
+		if err != nil {
 			_ = os.Remove(tmp)
 			return nil, err
 		}
@@ -1151,6 +1205,7 @@ func worthEncoding(ctx context.Context, o EncodeOptions, j *EncodeJob, emit func
 	if m < o.ThresholdPercent-closeCallPoints || wholeFileSample(o, j.Info) || j.ExtraSamples > 0 {
 		return false, nil
 	}
+	defer func(start time.Time) { j.Stages.Recheck += time.Since(start) }(time.Now())
 	work, err := os.MkdirTemp("", "filecompare-recheck-")
 	if err != nil {
 		return false, err
@@ -1257,6 +1312,8 @@ type sample struct {
 	path    string
 	size    int64
 	seconds float64
+	// start is where it begins in the original, in seconds.
+	start float64
 }
 
 // extractSamples copies short stretches of the video stream, spread across
@@ -1303,9 +1360,9 @@ func extractSamplesAt(ctx context.Context, o EncodeOptions, src string, info *Me
 	for i := 0; i < n; i++ {
 		p := filepath.Join(work, fmt.Sprintf("%s%d.mkv", prefix, i))
 		args := []string{"-hide_banner", "-nostdin", "-y"}
-		length := info.Duration
+		length, start := info.Duration, 0.0
 		if !whole {
-			start := math.Max(0, info.Duration*at[i]-secs/2)
+			start = math.Max(0, info.Duration*at[i]-secs/2)
 			length = math.Min(secs, info.Duration-start)
 			args = append(args, "-ss", strconv.FormatFloat(start, 'f', 3, 64), "-t", strconv.FormatFloat(secs, 'f', 3, 64))
 		}
@@ -1317,7 +1374,7 @@ func extractSamplesAt(ctx context.Context, o EncodeOptions, src string, info *Me
 		if err != nil || st.Size() == 0 {
 			return nil, errors.New("taking a sample: ffmpeg produced no output")
 		}
-		out = append(out, sample{path: p, size: st.Size(), seconds: length})
+		out = append(out, sample{path: p, size: st.Size(), seconds: length, start: start})
 	}
 	return out, nil
 }
@@ -1336,6 +1393,39 @@ type sampleResult struct {
 	scratch []string
 	// subsampled says the scores come from every subsample-th frame.
 	subsampled bool
+	// perSample is each sample's own scores and sizes, in sample order
+	// (nil for a saved measurement).
+	perSample []SampleScore
+}
+
+// StageTimes is the time a file spent in each step, for the telemetry.
+// Probe reads the file; Extract cuts the samples; SampleVMAF scores the
+// sample encodes (while searching and the pick's every-frame re-score);
+// Recheck is a close call's extra samples; Verify re-probes the finished
+// encode. The sample encodes, full encode and quality check are
+// EncodeJob.SampleEncodeTime, FullEncodeTime and CheckTime.
+type StageTimes struct {
+	Probe, Extract, SampleVMAF, Recheck, Verify time.Duration
+}
+
+// SampleScore is one sample's result at one CRF, for the telemetry: how
+// much the samples of a file differ shows how many it needs.
+type SampleScore struct {
+	// Start is where the sample begins in the original and Seconds how
+	// long it is, in seconds.
+	Start   float64 `json:"start_seconds"`
+	Seconds float64 `json:"seconds"`
+	// VMAF and LowVMAF (worst 5% of frames) over the Frames scored.
+	VMAF    float64 `json:"vmaf"`
+	LowVMAF float64 `json:"low_vmaf"`
+	Frames  int     `json:"frames"`
+	// SrcBytes and EncBytes: the sample's video in the original and in
+	// the AV1 encode.
+	SrcBytes int64 `json:"src_bytes"`
+	EncBytes int64 `json:"enc_bytes"`
+	// EncodeSec and VMAFSec: how long encoding and scoring it took.
+	EncodeSec float64 `json:"encode_seconds"`
+	VMAFSec   float64 `json:"vmaf_seconds"`
 }
 
 type searcher struct {
@@ -1396,6 +1486,8 @@ type searcher struct {
 	// the progress estimate.
 	trials, expect int
 	done           float64 // the search's progress so far, 0 to 1
+	// stages, if set, gets the time spent extracting and scoring samples.
+	stages *StageTimes
 }
 
 // vmafShare is the part of a trial's time spent scoring rather than
@@ -1712,7 +1804,7 @@ func (s *searcher) quality(ctx context.Context, lo, hi, start int) (crf int, r s
 // stepEvent reports a CRF tried, with its predicted size and time.
 func (s *searcher) stepEvent(kind EncodeEventKind, crf int, r sampleResult) EncodeEvent {
 	e := EncodeEvent{Kind: kind, CRF: crf, VMAF: r.vmaf, LowVMAF: r.low, Percent: r.percent, Done: s.done,
-		SVTSpeed: s.o.Preset, Ratio: encodeRatio(r), AllFrames: !r.subsampled, Why: s.why,
+		SVTSpeed: s.o.Preset, Ratio: encodeRatio(r), AllFrames: !r.subsampled, Why: s.why, Samples: r.perSample,
 		MeanPass: r.vmaf >= s.o.TargetVMAF, LowPass: r.low >= s.o.TargetVMAF-s.o.LowVMAFMargin}
 	if s.info != nil {
 		e.Bytes = r.sizes.predictBytes(s.fileBytes, s.info.Duration)
@@ -1760,13 +1852,20 @@ func (s *searcher) rescore(ctx context.Context, crf int) (sampleResult, error) {
 		}
 	}
 	var frames []float64
+	per := append([]SampleScore(nil), r.perSample...)
 	for i, p := range files {
+		scoreStart := time.Now()
 		v, err := s.vmaf(ctx, p, s.samples[i], 1, func(pct float64) { s.stage(crf, i, true, pct) })
 		if err != nil {
 			return r, err
 		}
 		frames = append(frames, v...)
+		if i < len(per) { // the encode is the same; the scores are now from every frame
+			per[i].VMAF, per[i].LowVMAF, per[i].Frames = mean(v), percentile(v, 5), len(v)
+			per[i].EncodeSec, per[i].VMAFSec = 0, time.Since(scoreStart).Seconds()
+		}
 	}
+	r.perSample = per
 	for _, p := range r.scratch {
 		_ = os.Remove(p)
 	}
@@ -1941,7 +2040,11 @@ func (s *searcher) ensureSamples() error {
 	if s.samples != nil || s.loadSamples == nil {
 		return nil
 	}
+	start := time.Now()
 	smp, err := s.loadSamples()
+	if s.stages != nil {
+		s.stages.Extract += time.Since(start)
+	}
 	if err != nil {
 		return err
 	}
@@ -2026,6 +2129,7 @@ func (s *searcher) try(ctx context.Context, crf int) (sampleResult, error) {
 	var frames []float64
 	var sizes sampleSizes
 	var encodes, scratch []string
+	var per []SampleScore
 	var took time.Duration
 	for i, smp := range s.samples {
 		enc := filepath.Join(s.work, fmt.Sprintf("enc%d-crf%d-s%d.mkv", i, crf, s.o.Preset))
@@ -2035,7 +2139,8 @@ func (s *searcher) try(ctx context.Context, crf int) (sampleResult, error) {
 		s.stage(crf, i, false, 0)
 		start := time.Now()
 		err := runFFmpeg(ctx, s.o.FFmpeg, args, progressPercent(smp.seconds, func(pct float64) { s.stage(crf, i, false, pct) }))
-		took += time.Since(start)
+		encTook := time.Since(start)
+		took += encTook
 		if err != nil {
 			return sampleResult{}, fmt.Errorf("encoding a sample at CRF %d: %w", crf, err)
 		}
@@ -2044,7 +2149,9 @@ func (s *searcher) try(ctx context.Context, crf int) (sampleResult, error) {
 			return sampleResult{}, err
 		}
 		s.stage(crf, i, true, 0)
+		scoreStart := time.Now()
 		v, err := s.vmaf(ctx, enc, smp, s.subsample, func(pct float64) { s.stage(crf, i, true, pct) })
+		scoreTook := time.Since(scoreStart)
 		if err != nil {
 			return sampleResult{}, err
 		}
@@ -2058,9 +2165,11 @@ func (s *searcher) try(ctx context.Context, crf int) (sampleResult, error) {
 		}
 		frames = append(frames, v...)
 		sizes = sizes.add(sampleSizes{Src: smp.size, Enc: st.Size(), Seconds: smp.seconds})
+		per = append(per, SampleScore{Start: smp.start, Seconds: smp.seconds, VMAF: mean(v), LowVMAF: percentile(v, 5), Frames: len(v),
+			SrcBytes: smp.size, EncBytes: st.Size(), EncodeSec: encTook.Seconds(), VMAFSec: scoreTook.Seconds()})
 	}
 	r := sampleResult{vmaf: mean(frames), low: percentile(frames, 5), percent: sizes.percent(), sizes: sizes, encodeTime: took,
-		encodes: encodes, scratch: scratch, subsampled: s.subsample > 1}
+		encodes: encodes, scratch: scratch, subsampled: s.subsample > 1, perSample: per}
 	s.tried[crf] = r
 	s.trials++
 	if s.measured != nil {
@@ -2112,6 +2221,9 @@ func percentile(v []float64, p float64) float64 {
 // report, if set, gets the percentage of the sample scored so far.
 func (s *searcher) vmaf(ctx context.Context, encoded string, smp sample, subsample int, report func(pct float64)) ([]float64, error) {
 	s.vmafRuns++
+	if s.stages != nil {
+		defer func(start time.Time) { s.stages.SampleVMAF += time.Since(start) }(time.Now())
+	}
 	return scoreVMAF(ctx, vmafRun{o: s.o, info: s.info, work: s.work, grain: s.grain,
 		log: fmt.Sprintf("vmaf%d.json", s.vmafRuns), encoded: encoded, ref: smp.path,
 		seconds: smp.seconds, subsample: subsample, report: report})

@@ -26,6 +26,8 @@ type EstimateOptions struct {
 	OnEvent func(EncodeEvent)
 	// SearchLog, if set, gets every tested file's search table and result.
 	SearchLog *SearchLog
+	// Version goes on the run's telemetry record (see TelemetryFile).
+	Version string
 }
 
 // EncodeEstimate predicts a whole run from one tested file per batch
@@ -109,9 +111,11 @@ const viewSeconds = 10.0
 // group with the quality search, as the encode would, and scales the
 // results to the whole folder. The searches are saved in the cache, so
 // the encode doesn't repeat them. Nothing is encoded into New.
-func EstimateEncode(ctx context.Context, plan *EncodePlan, opts EstimateOptions) (*EncodeEstimate, error) {
+func EstimateEncode(ctx context.Context, plan *EncodePlan, opts EstimateOptions) (_ *EncodeEstimate, runErr error) {
+	var tel *telemetryLog
 	emit := func(e EncodeEvent) {
 		opts.SearchLog.Event(e)
+		tel.event(e)
 		if opts.OnEvent != nil {
 			opts.OnEvent(e)
 		}
@@ -121,6 +125,9 @@ func EstimateEncode(ctx context.Context, plan *EncodePlan, opts EstimateOptions)
 	if len(todo) == 0 {
 		return est, nil
 	}
+	tel = openTelemetry(plan.NewRoot, "estimate", time.Now())
+	defer func() { tel.run(plan.Options, opts.Version, est.Tested, ctx, runErr) }()
+	pred := &EstimateTelemetry{}
 	if err := CheckTools(ctx, plan.Options); err != nil {
 		return nil, err
 	}
@@ -192,18 +199,25 @@ func EstimateEncode(ctx context.Context, plan *EncodePlan, opts EstimateOptions)
 		} else {
 			ratio := float64(pick.PredictedBytes) / float64(pick.Source.Size)
 			for _, j := range g {
+				p := FilePrediction{Rel: j.Source.Rel, Group: k, SourceBytes: j.Source.Size,
+					Bytes: int64(float64(j.Source.Size) * ratio), Tested: j == pick}
 				est.Files++
 				est.SourceBytes += j.Source.Size
-				est.Bytes += int64(float64(j.Source.Size) * ratio)
+				est.Bytes += p.Bytes
 				if r, ok := batch.predictRatio(pick.Speed, j.Info); ok {
-					est.Time += time.Duration(r * j.Info.Duration * float64(time.Second))
+					p.Seconds = r * j.Info.Duration
+					est.Time += time.Duration(p.Seconds * float64(time.Second))
 				}
+				pred.Predictions = append(pred.Predictions, p)
 			}
 		}
 		ev.Kind = EncodeJobFinished
 		emit(ev)
 	}
 	est.Mode = plan.Options.Mode()
+	pred.Mode, pred.Groups, pred.Files, pred.SourceBytes, pred.Bytes = est.Mode, est.Groups, est.Files, est.SourceBytes, est.Bytes
+	pred.TimeSec, pred.SkipFiles, pred.SkipBytes = est.Time.Seconds(), est.SkipFiles, est.SkipBytes
+	tel.write(TelemetryRecord{Kind: "estimate", Estimate: pred})
 	est.WhatIf = whatIf(plan.Options, batch, est)
 	est.Previous = batch.cache.LastEstimate
 	batch.cache.LastEstimate = est.record(time.Now())
