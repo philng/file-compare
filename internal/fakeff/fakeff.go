@@ -53,6 +53,8 @@ const (
 	EnvOutDuration   = "FAKEFF_OUT_DURATION"   // duration ffprobe reports for encodes
 	EnvOutAudio      = "FAKEFF_OUT_AUDIO"      // audio tracks ffprobe reports for encodes (1)
 	EnvExtraScale    = "FAKEFF_EXTRA_SCALE"    // encodes of extra (re-check) samples are this times the usual size (1)
+	EnvFullVMAFDrop  = "FAKEFF_FULL_VMAF_DROP" // full encodes (not samples) score this much lower (0)
+	EnvFullVMAFFail  = "FAKEFF_FULL_VMAF_FAIL" // "1": scoring a full encode fails
 )
 
 // Enabled reports whether this process should act as the fake.
@@ -115,6 +117,13 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		}
 		crf, base := crfOf(b)
 		score := base - envFloat(EnvVMAFSlope, 0.5)*float64(crf)
+		if strings.HasSuffix(inputs[0], ".filecompare-partial") {
+			if os.Getenv(EnvFullVMAFFail) == "1" {
+				fmt.Fprintln(stderr, "fakeff: libvmaf failed")
+				return 1
+			}
+			score -= envFloat(EnvFullVMAFDrop, 0)
+		}
 		// 20 frames averaging score: one dips by FAKEFF_VMAF_DIP (2), one
 		// rises by as much.
 		dip := envFloat(EnvVMAFDip, 2)

@@ -58,6 +58,12 @@ func TestEncodeScreenEncodesMissingFiles(t *testing.T) {
 		t.Fatalf("step %d", m.step)
 	}
 	s = screen(m)
+	if !strings.Contains(s, "Search log: ") {
+		t.Errorf("no search log on the done screen:\n%s", s)
+	}
+	if !strings.Contains(m.encodeReportText(), "checked on every 5th frame") {
+		t.Errorf("no quality check on the done screen:\n%s", m.encodeReportText())
+	}
 	if !strings.Contains(s, "Encoding finished.") || !strings.Contains(m.encodeReportText(), "d.mkv") || !strings.Contains(m.encodeReportText(), "VMAF") {
 		t.Errorf("done screen:\n%s\n%s", s, m.encodeReportText())
 	}
@@ -243,7 +249,9 @@ func TestEncodeEstimateKeys(t *testing.T) {
 	}
 	s := screen(m)
 	if m.step != stepEncodeSetup || m.enc.estimateErr != nil || !strings.Contains(s, "Estimated for the whole folder") ||
-		!strings.Contains(s, "from 1 tested files") || !strings.Contains(s, "Clips to watch: ") {
+		!strings.Contains(s, "from 1 tested files") || !strings.Contains(s, "Clips to watch: ") ||
+		!strings.Contains(s, "time/run  file") || !strings.Contains(s, "  c.mkv") && !strings.Contains(s, "  d.mkv") ||
+		!strings.Contains(s, "Search log: "+filepath.Join(f.n, "filecompare-search-")) {
 		t.Fatalf("estimate: step %d, err %v\n%s", m.step, m.enc.estimateErr, s)
 	}
 	if m.enc.plan == nil || len(m.enc.plan.Queued()) != 2 {

@@ -67,9 +67,9 @@ filecompare ~/Videos/original ~/Videos/av1 ~/Videos/keep             # then comp
 
 **Quality is picked per file (target-quality search).** A few 20-second samples from across the file are encoded and scored against the original with [VMAF](https://github.com/Netflix/vmaf), a 0–100 measure of how close it looks. The tool finds the highest CRF (smallest file) that still reaches the target score (CRF 10–45), then encodes the whole file at that CRF. Grainy films get more bits, clean animation fewer. To turn the search off, give a fixed CRF: `--crf 30` (or `--target-vmaf 0`).
 
-**The smallest file at the target.** VMAF 93 is a minimum, not something to trade away: the search goes for the highest CRF that still reaches it, and never settles below it. Files are encoded at speed 6 (`--speed` changes it), or speed 8 past their time budget (below); a slower speed gives a slightly smaller file at the same VMAF, at a much higher cost in time.
+**The smallest file at the target.** VMAF 93 is a minimum, not something to trade away: the search goes for the smallest file that still reaches it (the highest passing CRF), and never settles below it. Each file is encoded at the slowest speed that fits its time budget (below): 4, 6 or 8. A slower speed gives a smaller file at the same VMAF but takes longer, so a file with time to spare uses it to get smaller. `--speed N` puts every file at one speed instead.
 
-- **Encode-time budget.** The first sample encode shows how long the whole file will take compared with its running time (encode time ÷ running time). Each file gets a budget that grows with its size, because a small file has little to save: 2× per GB (`--encode-ratio-per-gb`), at least 2.5× and at most 4× (6× on strict; `--max-encode-ratio`). So files up to 1.25 GB are budgeted 2.5× their running time (a 2-hour film up to 5 hours), a 1.5 GB file 3×, and a file of 2 GB or more 4× (up to 8 hours for 2 hours). A file over its budget at speed 6 is searched again at speed 8, starting from the CRF it tried: about half the time, for files roughly 5–10% bigger at the same VMAF. A file still over at speed 8 is flagged. The table's speed column shows which speed each try used, and the note says why ("speed 8: speed 6 would take about 3.4× the running time (budget 2.5×)"). Once a few files have been measured, a file the measured speeds put well over its budget (by more than a quarter) starts at speed 8 straight away, without the try at 6. `--encode-ratio-per-gb 0` uses the full `--max-encode-ratio` for every file, and `--max-encode-ratio 0` keeps every file at the chosen speed.
+- **Encode-time budget.** Each sample encode shows how long the whole file will take compared with its running time (encode time ÷ running time). Each file gets a budget that grows with its size, because a small file has little to save: 2× per GB (`--encode-ratio-per-gb`), at least 2.5× and at most 4× (6× on strict; `--max-encode-ratio`). So files up to 1.25 GB are budgeted 2.5× their running time (a 2-hour film up to 5 hours), a 1.5 GB file 3×, and a file of 2 GB or more 4× (up to 8 hours for 2 hours). The search starts at speed 6. If the CRF it finds would leave time to spare at speed 4 (speed 4 is assumed to take 2.5× as long until a few files have been timed), it searches again at 4 from that CRF, and keeps 4 only if the result really fits. If the CRF found would go over the budget at 6, it searches again at speed 8 (straight away when the first try is far over), and a file still over at 8 is flagged. The table's speed column shows which speed each try used, and a note says why a file went faster ("speed 8: speed 6 would take about 3.4× the running time (budget 2.5×)"). Once a few files have been timed, later files start at the speed they're predicted to fit. `--encode-ratio-per-gb 0` uses the full `--max-encode-ratio` for every file, and `--max-encode-ratio 0` keeps every file at speed 6.
 - **Close enough.** The search accepts a CRF that passes the target by less than 0.25 points (`--close-enough-vmaf`) instead of testing its neighbours, which saves a try per file at a cost of about 1% of size.
 - **Faster scoring.** While searching, VMAF scores every 3rd frame, about three times as fast; the CRF it settles on is scored again on every frame, and that's the score reported (if it falls short there, the CRF steps down until it holds). Not every 2nd frame: SVT-AV1 codes even frames better more often, so every 2nd frame scores about half a point too high.
 - **Stopping early.** A CRF that falls short of the target, with samples that already predict a file that would clearly lose the comparison (below), ends the search: a lower CRF only makes a bigger file, so the file will be skipped whatever the search finds.
@@ -77,14 +77,15 @@ filecompare ~/Videos/original ~/Videos/av1 ~/Videos/keep             # then comp
 **The search is shown as a table.** For each file, one row per CRF tried:
 
 ```
-  CRF speed   VMAF worst 5%        size size %     time time/run
-   22     4  95.29    92.10     1.24 GB    74%    2h03m     1.0×
-   30     4  93.40    90.02   812.40 MB    48%    2h01m     1.0×
-   30     4  93.31    89.95   812.40 MB    48%    2h01m     1.0×  all frames
-→  30     4  93.31    89.95   812.40 MB    48%    2h01m     1.0×  highest CRF reaching VMAF 93, worst 5% ≥ 88
+   CRF speed   VMAF worst 5%        size size %     time time/run result
+    22     6  95.29    92.10     1.24 GB    74%    1h02m     0.5× ✓ pass
+    34     6  91.80    86.40   640.10 MB    38%       58m     0.5× ✗ both low
+    30     6  93.40    90.02   812.40 MB    48%    1h01m     0.5× ✓ pass
+    30     6  93.31    89.95   812.40 MB    48%    1h01m     0.5× ✓ pass       all frames
+→   30     6  93.31    89.95   812.40 MB    48%    1h01m     0.5× ✓ pass       highest CRF reaching VMAF 93, worst 5% ≥ 88
 ```
 
-VMAF is the mean and the worst 5% of frames; size is predicted for the whole file, and size % is of the original's size; time is the predicted encode time for the whole file, and time/run is that time divided by the running time. The "all frames" row is the pick scored again on every frame, and the → row is the pick, with why it was chosen (or why the file is skipped, and any time-budget flag).
+VMAF is the mean and the worst 5% of frames; size is predicted for the whole file, and size % is of the original's size; time is the predicted encode time for the whole file, and time/run is that time divided by the running time. The result says whether that CRF passed: "✓ pass" when the mean reaches the target and the worst 5% reaches the target minus 5, else "✗" and what fell short ("VMAF low", "5% low" or "both low"); on a terminal it's green or red, and so is the score that fell short. The "all frames" row is the pick scored again on every frame, and the → row is the pick, with why it was chosen (or why the file is skipped, and any time-budget flag). Every run that searches also writes these tables, with each file's result, to `filecompare-search-<date>-<time>.log` beside the reports.
 
 **Files that would lose the comparison aren't encoded.** The samples predict the whole AV1 file (the video shrunk at the samples' ratio, audio and subtitles copied as they are). If that file would lose the comparison, meaning the original is within the threshold of it (15%, the same `--threshold` as comparing), the file is skipped as "not worth encoding" instead of spending hours on an encode that the comparison would throw away. Close calls, within 5 points of the threshold, are re-checked first: 3 more samples from other parts of the file are encoded and the prediction is redone, so one unlucky stretch of video can't cause a wrong skip. Clear losses are skipped straight away. `--always-encode` turns this off. With a fixed CRF there are no samples to predict from, so every file is encoded.
 
@@ -98,14 +99,16 @@ VMAF is the mean and the worst 5% of frames; size is predicted for the whole fil
 
 **Every encode is checked** before it gets its real name in New. It must be AV1, have the same number of audio and subtitle tracks as the original, and be the same length (within 2 seconds or 1%). Otherwise it's discarded and reported as failed, so a truncated file can never win a comparison by looking small. Sources that are already AV1 are skipped. HDR10 colour and mastering metadata are carried over. Dolby Vision profile 5 files are skipped, because they have no HDR10 fallback and would come out with wrong colours. For other Dolby Vision profiles, the Dolby Vision layer is dropped and the HDR10 base is kept, and this is noted.
 
+**The whole file is scored after encoding.** The search only scores samples, so once a file is encoded (and passes the checks above), it is scored against the original on every 5th frame of the whole film, with the same VMAF model, upscaling and grain handling as the search. It still decodes every frame of both files, so expect it to add roughly a fifth to a file's encode time at speed 6 (less at speed 4); scoring every frame would take several times as long and gives nearly the same mean and worst 5%. A file whose mean comes in under the target, or whose worst 5% falls short of the target minus 5, is kept but flagged: in the summary ("Short in check"), in its result line, and in its own section of the report. Those are the files worth a look on your TV, or a re-encode at a lower CRF. `--check-every 1` scores every frame, and `--check-every 0` turns the check off. With a fixed CRF there's no target to check against, so it doesn't run.
+
 **Two presets:**
 
 | `--preset` | Speed | VMAF minimum | Time budget | Use it for |
 | --- | --- | --- | --- | --- |
-| `small` (default) | 6, or 8 past the budget | 93 | 2× per GB, 2.5×–4× | the smallest file that looks right |
-| `strict` | 6, or 8 past the budget | 94 | 2× per GB, 2.5×–6× | more headroom on quality |
+| `small` (default) | slowest of 4, 6, 8 that fits the budget | 93 | 2× per GB, 2.5×–4× | the smallest file that looks right |
+| `strict` | slowest of 4, 6, 8 that fits the budget | 94 | 2× per GB, 2.5×–6× | more headroom on quality |
 
-The speed doesn't change the quality, because the search reaches the target either way; a slower speed reaches it with a smaller file, but speed 4 takes about twice as long as 6 for a few percent of size, so both presets use 6 (`--speed 4` if you have the time). (Until 0.4.1 there was a `fast` preset at speed 6; small is now the same speed.) VMAF 93 is hard to tell from the original on a TV; strict, or a higher `--target-vmaf`, gives more headroom.
+The speed doesn't change the quality, because the search reaches the target either way; a slower speed reaches it with a smaller file (speed 4 is a few percent smaller than 6, at about twice the time), which is why each file gets the slowest speed its budget allows. (Until 0.4.1 there was a `fast` preset at speed 6; `--speed 6` pins every file there.) VMAF 93 is hard to tell from the original on a TV; strict, or a higher `--target-vmaf`, gives more headroom.
 
 All presets use film grain 8 and also turn on SVT-AV1's variance boost, which gives flat and dark areas (skies, walls, night scenes) more bits so gradients don't band. VMAF barely notices banding, so the search alone wouldn't protect those scenes. It costs a few percent of size.
 
@@ -117,7 +120,7 @@ filecompare encode ~/Videos/original ~/Videos/av1 --estimate --clips  # also sav
 filecompare encode ~/Videos/original ~/Videos/av1 --preset strict --estimate
 ```
 
-It sorts the files into batch groups and runs the quality search on a typical file of each group (the median size), showing each search table and a line per tested file with its CRF, speed, VMAF, predicted size (and % of the original) and encode time (and time/run). Then it scales each group from its tested file and prints the whole folder: how many files would be encoded, their size before and after, the hours of encoding, and how many would be skipped. Expect it to be within about 10–20%. The searches are saved in the cache, so the encode that follows doesn't repeat them. Nothing is encoded into New. In the app, press `t` on the encode screen.
+It sorts the files into batch groups and runs the quality search on a typical file of each group (the median size), showing each search table. Then it scales each group from its tested file and prints the whole folder (how many files would be encoded, their size before and after, the hours of encoding, and how many would be skipped), followed by a table of the tested files in the same columns as the search table, with the file name last and any note after it. On a terminal the tables are coloured by column (`NO_COLOR=1` turns that off). Expect it to be within about 10–20%. The searches are saved in the cache, so the encode that follows doesn't repeat them. Nothing is encoded into New. In the app, press `t` on the encode screen.
 
 `--clips` (`v` in the app) also saves the darkest and the busiest 10 seconds of each tested file into `New/filecompare-clips/`, as the original and as the AV1 encode (a file under 15 seconds is saved whole), e.g. `film-dark-original.mkv` and `film-dark-av1.mkv`. When one scene is both the darkest and the busiest, it's the hardest case anyway, so it's saved once as `film-dark+busy-…`. Those are the scenes where VMAF is least reliable: banding in dark gradients, and grain and fine texture in busy scenes. A minute on your TV tells you more than the score. Comparing and encoding ignore that folder.
 
@@ -128,14 +131,15 @@ Any option overrides the preset, e.g. `--preset small --speed 5`. Audio, subtitl
 | `--preset NAME` | `small` (default) or `strict` |
 | `--target-vmaf N` | VMAF score to reach (0 = off) |
 | `--crf N` | fixed CRF for every file, turns the search off |
-| `--speed N` | SVT-AV1 preset 0–13, lower is slower and smaller |
+| `--speed N` | SVT-AV1 preset 0–13 for every file, lower is slower and smaller (default: the slowest of 4, 6 and 8 that fits each file's budget) |
 | `--film-grain N\|keep` | film-grain synthesis level 0–50, or keep the real grain |
 | `--low-vmaf-margin N` | worst 5% of frames must reach target − N (default 5) |
 | `--min-crf`, `--max-crf` | range the search may choose from (10–45) |
 | `--samples N`, `--sample-seconds S` | how much is test-encoded per file (4 × 20 s) |
 | `--batch=false` | start every search at the size-based CRF instead of the group's |
 | `--threshold P` | the comparison's rule: skip files predicted to lose it (15) |
-| `--max-encode-ratio R`, `--encode-ratio-per-gb G` | encode at speed 8 when a file would take longer than G × the original's size in GB × the running time, at least 2.5× and at most R (4 or 6, 2; 0 = off / flat R) |
+| `--max-encode-ratio R`, `--encode-ratio-per-gb G` | each file's time budget: G × the original's size in GB × the running time, at least 2.5× and at most R (4 or 6, 2; 0 = off / flat R) |
+| `--check-every N` | after each encode, score the whole file on every Nth frame and flag it if it falls short (5; 1 = every frame, 0 = off) |
 | `--close-enough-vmaf N` | accept a CRF that passes the target by less than N (0.25) |
 | `--min-size-mb N`, `--lean-bpp B` | skip files under N MB, or already below B bits per pixel (50, 0.05) |
 | `--always-encode` | encode every file, even small, lean or predicted to lose |
@@ -144,7 +148,7 @@ Any option overrides the preset, e.g. `--preset small --speed 5`. Audio, subtitl
 | `--ffmpeg`, `--ffprobe` | which programs to run (see [Getting ffmpeg](#getting-ffmpeg)) |
 | `-n`, `--dry-run`, `-q`, `--ext`, `--all-files` | as for comparing |
 
-**Encode report.** Each run writes `filecompare-encode-<date>-<time>.html` and `.csv` into New, in the same dark style as the comparison report. At the top are totals: files encoded, not worth encoding, skipped and failed, size before and after, space saved and time taken. Below that, every file is listed with its CRF and how it was chosen (search, batch, cache or fixed), its batch group, VMAF mean and worst 5%, film grain, speed, original and AV1 size (or the predicted size for skipped files), percent saved, encode time, and a note: why it was skipped or failed, or why it was sped up or went over its time budget. Scans ignore these report files, even with `--all-files`.
+**Encode report.** Each run writes `filecompare-encode-<date>-<time>.html` and `.csv` into New, in the same dark style as the comparison report. At the top are totals: files encoded, not worth encoding, skipped, failed and short in the quality check, size before and after, space saved and time taken. Below that, every file is listed with its CRF and how it was chosen (search, batch, cache or fixed), its batch group, VMAF mean and worst 5%, the whole-file check's mean and worst 5% ("Checked", red when short of the target), film grain, speed, original and AV1 size (or the predicted size for skipped files), percent saved, encode time, and a note: why it was skipped or failed, or why it was sped up or went over its time budget. Scans ignore these report files, even with `--all-files`.
 
 It's safe to stop and restart. Each file is written under a hidden temporary name and only gets its real name when finished, `Ctrl+C` removes the half-written file, and a rerun skips everything already in New (or in Output, if you pass it).
 

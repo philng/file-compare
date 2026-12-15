@@ -2,7 +2,9 @@ package engine
 
 import (
 	"context"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -27,6 +29,7 @@ func curveSearcher(o EncodeOptions, mean func(c int) float64, size func(c int) i
 // margin instead of testing its neighbours.
 func TestCloseEnoughStopsEarly(t *testing.T) {
 	o := DefaultEncodeOptions()
+	o.FixedSpeed = true                                              // one speed: counting tries
 	mean := func(c int) float64 { return 93.2 - 0.35*float64(c-22) } // 93.2 at the first try
 	s, tries := curveSearcher(o, mean, func(c int) int64 { return int64(1000 * (70 - c)) }, func(int) float64 { return 1 })
 	crf, _, _, err := s.quality(context.Background(), o.MinCRF, o.MaxCRF, 22)
@@ -260,5 +263,187 @@ func TestFullRescoreStepsDown(t *testing.T) {
 	crf, r, _, err := s.quality(context.Background(), o.MinCRF, o.MaxCRF, 22)
 	if err != nil || crf != 25 || r.vmaf < o.TargetVMAF || r.subsampled {
 		t.Errorf("CRF %d, VMAF %.2f, subsampled %v, %v", crf, r.vmaf, r.subsampled, err)
+	}
+}
+
+// The search's rows carry whether each CRF passed: the mean against the
+// target, the worst 5% against the target minus the margin.
+func TestSearchStepsSayPassOrFail(t *testing.T) {
+	o := DefaultEncodeOptions()                                   // 93, worst 5% ≥ 88
+	mean := func(c int) float64 { return 100.1 - 0.3*float64(c) } // 93 at CRF 23.7: 24 fails
+	s, _ := curveSearcher(o, mean, func(c int) int64 { return int64(1000 * (70 - c)) }, func(int) float64 { return 1 })
+	var steps []EncodeEvent
+	s.emit = func(e EncodeEvent) {
+		if e.Kind == EncodeSearchStep {
+			steps = append(steps, e)
+		}
+	}
+	if _, _, _, err := s.quality(context.Background(), o.MinCRF, o.MaxCRF, 22); err != nil {
+		t.Fatal(err)
+	}
+	sawFail := false
+	for _, e := range steps {
+		if e.MeanPass != (e.VMAF >= 93) || e.LowPass != (e.LowVMAF >= 88) {
+			t.Errorf("CRF %d: VMAF %.2f/%.2f, pass %v/%v", e.CRF, e.VMAF, e.LowVMAF, e.MeanPass, e.LowPass)
+		}
+		sawFail = sawFail || !e.MeanPass
+	}
+	if len(steps) < 2 || !sawFail {
+		t.Errorf("steps %+v", steps)
+	}
+}
+
+// The pick is the smallest passing file: the highest passing CRF, unless
+// the samples say a lower passing CRF came out smaller.
+func TestPickIsSmallestPassingFile(t *testing.T) {
+	o := DefaultEncodeOptions()
+	o.CloseEnoughVMAF = 0
+	mean := func(c int) float64 { return 100 - 0.25*float64(c) } // passes up to CRF 28
+	// Sizes fall with CRF, except that 27 came out smaller than 28.
+	size := func(c int) int64 {
+		if c == 27 {
+			return 30000
+		}
+		return int64(1000 * (70 - c))
+	}
+	s, tries := curveSearcher(o, mean, size, func(int) float64 { return 1 })
+	crf, _, _, err := s.quality(context.Background(), o.MinCRF, o.MaxCRF, 27) // tries 27 first
+	if err != nil || crf != 27 || !slices.Contains(*tries, 28) {
+		t.Errorf("CRF %d, want 27 (tries %v), %v", crf, *tries, err)
+	}
+	// Plain falling sizes: the highest passing CRF.
+	s, _ = curveSearcher(o, mean, func(c int) int64 { return int64(1000 * (70 - c)) }, func(int) float64 { return 1 })
+	if crf, _, _, err := s.quality(context.Background(), o.MinCRF, o.MaxCRF, 22); err != nil || crf != 28 {
+		t.Errorf("CRF %d, %v", crf, err)
+	}
+}
+
+// The time budget is judged at the CRF the search finds: a first try just
+// over (a low CRF is the slowest) doesn't switch speed when the pick fits;
+// a pick still over does; a first try far over switches at once.
+func TestBudgetJudgedAtThePick(t *testing.T) {
+	o, _ := EncodeOptionsFor(PresetSmall)
+	o.EncodeRatioPerGB, o.MaxEncodeRatio = 0, 2.5
+	mean := func(c int) float64 { return 100 - 0.25*float64(c) } // passes up to 28
+	run := func(ratioAt func(speed, crf int) float64) (*searcher, []int, string) {
+		var tries []int
+		s := &searcher{o: o, tried: map[int]sampleResult{}, emit: func(EncodeEvent) {},
+			measure: func(o EncodeOptions, c int) sampleResult {
+				tries = append(tries, o.Preset*100+c)
+				return sampleResult{vmaf: mean(c), low: mean(c) - 2, sizes: sampleSizes{Src: 1000000, Enc: int64(1000 * (70 - c)), Seconds: 80},
+					encodeTime: time.Duration(ratioAt(o.Preset, c) * 80 * float64(time.Second))}
+			}}
+		_, _, note, err := s.quality(context.Background(), o.MinCRF, o.MaxCRF, 22)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s, tries, note
+	}
+	// 2.8× at CRF 22, 0.05 less per CRF: 2.5× at 28.
+	s, tries, note := run(func(speed, c int) float64 { return (2.8 - 0.05*float64(c-22)) / float64(int(1)<<((speed-6)/2)) })
+	if s.o.Preset != 6 || note != "" {
+		t.Errorf("fits at the pick: speed %d, note %q, tries %v", s.o.Preset, note, tries)
+	}
+	// 3.0× at the pick: over, so speed 8, searched from there.
+	s, tries, note = run(func(speed, c int) float64 { return 3.0 / float64(int(1)<<((speed-6)/2)) })
+	if s.o.Preset != 8 || !strings.HasPrefix(note, "speed 8: speed 6 would take about 3.0×") || len(tries) < 3 {
+		t.Errorf("over at the pick: speed %d, note %q, tries %v", s.o.Preset, note, tries)
+	}
+	// 4× on the first try (over 1.3× the budget): switches after one try.
+	s, tries, _ = run(func(speed, c int) float64 { return 4.0 / float64(int(1)<<((speed-6)/2)) })
+	if s.o.Preset != 8 || tries[0] != 622 || tries[1]/100 != 8 {
+		t.Errorf("far over: speed %d, tries %v", s.o.Preset, tries)
+	}
+}
+
+// A file with time to spare goes 2 speed steps slower, from the CRF found,
+// when the slower speed should fit its budget, and keeps it only if it
+// does; a fixed speed stays put.
+func TestTimeToSpareGoesSlower(t *testing.T) {
+	o, _ := EncodeOptionsFor(PresetSmall)
+	o.EncodeRatioPerGB, o.MaxEncodeRatio = 0, 2.5
+	mean := func(c int) float64 { return 100 - 0.25*float64(c) }
+	// Slower is smaller: 5% less per 2 speed steps.
+	size := func(c int) int64 { return int64(1000 * (70 - c)) }
+	// 0.3× at 6, 0.6× at 4: speed 4.
+	s, tries := curveSearcher(o, mean, size, halving(0.3))
+	crf, r, note, err := s.quality(context.Background(), o.MinCRF, o.MaxCRF, 22)
+	if err != nil || s.o.Preset != 4 || crf != 28 || note != "" || encodeRatio(r) != 0.6 {
+		t.Errorf("spare: speed %d, CRF %d, ratio %g, note %q, tries %v, %v", s.o.Preset, crf, encodeRatio(r), note, *tries, err)
+	}
+	// 1.2× at 6: 4 is assumed to take 2.5× as long (3×), over: stays at 6.
+	s, tries = curveSearcher(o, mean, size, halving(1.2))
+	if _, _, _, err := s.quality(context.Background(), o.MinCRF, o.MaxCRF, 22); err != nil || s.o.Preset != 6 || len(*tries) > 4 {
+		t.Errorf("no spare: speed %d, tries %v, %v", s.o.Preset, *tries, err)
+	}
+	// Measured costs say 4 takes only 1.5× as long as 6: 1.2× fits at 1.8×,
+	// but the try shows 2.4× (halving), still within 2.5×: speed 4.
+	s, _ = curveSearcher(o, mean, size, halving(1.2))
+	s.speedFactor = func(from, to int) (float64, bool) { return 1.5, true }
+	if _, _, _, err := s.quality(context.Background(), o.MinCRF, o.MaxCRF, 22); err != nil || s.o.Preset != 4 {
+		t.Errorf("measured: speed %d, %v", s.o.Preset, err)
+	}
+	// The slower try comes out over the budget: back to 6's result.
+	s, _ = curveSearcher(o, mean, size, halving(1.4))
+	s.speedFactor = func(from, to int) (float64, bool) { return 1.5, true } // predicts 2.1×; really 2.8×
+	crf, r, _, err = s.quality(context.Background(), o.MinCRF, o.MaxCRF, 22)
+	if err != nil || s.o.Preset != 6 || crf != 28 || encodeRatio(r) != 1.4 {
+		t.Errorf("over at 4: speed %d, CRF %d, ratio %g, %v", s.o.Preset, crf, encodeRatio(r), err)
+	}
+	// A fixed speed, or no budget: speed 6.
+	for _, f := range []func(*EncodeOptions){func(o *EncodeOptions) { o.FixedSpeed = true }, func(o *EncodeOptions) { o.MaxEncodeRatio = 0 }} {
+		o2 := o
+		f(&o2)
+		s, _ = curveSearcher(o2, mean, size, halving(0.3))
+		if _, _, _, err := s.quality(context.Background(), o2.MinCRF, o2.MaxCRF, 22); err != nil || s.o.Preset != 6 {
+			t.Errorf("fixed/off: speed %d, %v", s.o.Preset, err)
+		}
+	}
+}
+
+// Once speed costs show a slower speed fits with room to spare, later
+// files start their search there; -speed pins every file to it.
+func TestPredictedSpareStartsSlower(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000)
+	makeVideoFile(t, filepath.Join(o, "b.mkv"), 110, 100000)
+	opts, cmds := fakeOptions(t, fakeDefaults()) // fake encodes are fast: far within the budget
+	opts.Batch = false
+	plan := runFake(t, o, n, opts)
+	first := map[string]string{}
+	for _, c := range cmds() {
+		if argValue(c, "-c:v") == "libsvtav1" && argValue(c, "-map_chapters") == "" {
+			name := filepath.Base(filepath.Dir(c[len(c)-1]))
+			if _, ok := first[name]; !ok {
+				first[name] = argValue(c, "-preset")
+			}
+		}
+	}
+	var speeds []string
+	for _, v := range first {
+		speeds = append(speeds, v)
+	}
+	slices.Sort(speeds)
+	if strings.Join(speeds, " ") != "4 6" { // a: 6 then 4; b: 4 from the start
+		t.Errorf("first speeds per file %v", first)
+	}
+	for _, j := range plan.Jobs {
+		if j.Speed != 4 {
+			t.Errorf("%s: speed %d", j.Source.Rel, j.Speed)
+		}
+	}
+	for _, c := range fullEncodes(cmds()) {
+		if argValue(c, "-preset") != "4" {
+			t.Errorf("full encode at speed %s", argValue(c, "-preset"))
+		}
+	}
+	// A fixed speed stays at 6.
+	opts.FixedSpeed = true
+	_ = os.RemoveAll(n)
+	for _, j := range runFake(t, o, n, opts).Jobs {
+		if j.Speed != 6 {
+			t.Errorf("fixed: %s at speed %d", j.Source.Rel, j.Speed)
+		}
 	}
 }

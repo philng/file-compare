@@ -13,7 +13,7 @@ import (
 
 // EncodeCSVColumns is the header of the encode report's CSV.
 var EncodeCSVColumns = []string{
-	"file", "status", "crf", "crf_source", "batch_group", "vmaf", "vmaf_worst_5_percent", "film_grain", "speed",
+	"file", "status", "crf", "crf_source", "batch_group", "vmaf", "vmaf_worst_5_percent", "check_vmaf", "check_vmaf_worst_5_percent", "check_every", "check_short", "film_grain", "speed",
 	"original_bytes", "av1_bytes", "predicted_av1_bytes", "saved_percent", "extra_samples", "encode_seconds", "output_path", "note",
 }
 
@@ -26,7 +26,7 @@ func savedPercent(j *EncodeJob) (float64, bool) {
 
 // encodeCells are a job's values, shared by the CSV and the HTML.
 type encodeCells struct {
-	crf, vmaf, low, grain, speed, out, predicted, saved, secs, note string
+	crf, vmaf, low, checkVMAF, checkLow, checkEvery, checkShort, grain, speed, out, predicted, saved, secs, note string
 }
 
 func cellsOf(j *EncodeJob) encodeCells {
@@ -45,6 +45,12 @@ func cellsOf(j *EncodeJob) encodeCells {
 	}
 	if j.LowVMAF > 0 {
 		c.low = strconv.FormatFloat(j.LowVMAF, 'f', 2, 64)
+	}
+	if j.CheckedEvery > 0 {
+		c.checkVMAF = strconv.FormatFloat(j.CheckVMAF, 'f', 2, 64)
+		c.checkLow = strconv.FormatFloat(j.CheckLowVMAF, 'f', 2, 64)
+		c.checkEvery = strconv.Itoa(j.CheckedEvery)
+		c.checkShort = strconv.FormatBool(j.CheckShort)
 	}
 	if j.Status == EncodeDone {
 		c.out = strconv.FormatInt(j.OutputSize, 10)
@@ -88,11 +94,11 @@ func WriteEncodeCSV(p *EncodePlan, path string) error {
 		if j.ExtraSamples > 0 {
 			extra = strconv.Itoa(j.ExtraSamples)
 		}
-		_ = w.Write([]string{j.Name(), encodeStatus(j), c.crf, j.CRFFrom, j.Group, c.vmaf, c.low, c.grain, c.speed,
+		_ = w.Write([]string{j.Name(), encodeStatus(j), c.crf, j.CRFFrom, j.Group, c.vmaf, c.low, c.checkVMAF, c.checkLow, c.checkEvery, c.checkShort, c.grain, c.speed,
 			strconv.FormatInt(j.Source.Size, 10), c.out, c.predicted, c.saved, extra, c.secs, out, c.note})
 	}
 	for _, wr := range p.Warnings {
-		_ = w.Write([]string{wr.Rel, "warning", "", "", "", "", "", "", "", "", "", "", "", "", "", "", wr.Folder + ": " + wr.Message})
+		_ = w.Write([]string{wr.Rel, "warning", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", wr.Folder + ": " + wr.Message})
 	}
 	w.Flush()
 	if err := w.Error(); err != nil {
@@ -130,7 +136,7 @@ func encodeSection(b *strings.Builder, title, intro string, rows []*EncodeJob, e
 	if intro != "" {
 		fmt.Fprintf(b, "<p>%s</p>", esc(intro))
 	}
-	b.WriteString("<table><tr><th>File</th><th>Status</th><th>CRF</th><th>VMAF</th><th>Worst 5%</th><th>Film grain</th><th>Speed</th>" +
+	b.WriteString("<table><tr><th>File</th><th>Status</th><th>CRF</th><th>VMAF</th><th>Worst 5%</th><th>Checked</th><th>Film grain</th><th>Speed</th>" +
 		"<th>Original</th><th>AV1</th><th>Saved %</th><th>Time</th><th>Batch group</th><th>Note</th></tr>\n")
 	for _, j := range rows {
 		c := cellsOf(j)
@@ -150,9 +156,17 @@ func encodeSection(b *strings.Builder, title, intro string, rows []*EncodeJob, e
 			saved += "%"
 		}
 		status := strings.ReplaceAll(encodeStatus(j), "_", " ")
-		fmt.Fprintf(b, "<tr><td>%s</td><td class='%s'>%s</td><td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td><td>%s</td><td class='n'>%s</td>"+
+		checked := ""
+		if c.checkVMAF != "" {
+			class := "ok"
+			if j.CheckShort {
+				class = "bad"
+			}
+			checked = fmt.Sprintf("<span class='%s'>%s / %s</span> <span class='dim'>(every %s)</span>", class, c.checkVMAF, c.checkLow, c.checkEvery)
+		}
+		fmt.Fprintf(b, "<tr><td>%s</td><td class='%s'>%s</td><td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td><td>%s</td><td class='n'>%s</td>"+
 			"<td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td><td class='dim'>%s</td><td>%s</td></tr>\n",
-			esc(j.Name()), encodeStatusClass[j.Status], esc(status), crf, c.vmaf, c.low, esc(c.grain), c.speed,
+			esc(j.Name()), encodeStatusClass[j.Status], esc(status), crf, c.vmaf, c.low, checked, esc(c.grain), c.speed,
 			HumanSize(j.Source.Size), av1, saved, shortDuration(j.EncodeTime), esc(j.Group), esc(c.note))
 	}
 	b.WriteString("</table>\n")
@@ -188,6 +202,7 @@ func RenderEncodeHTML(p *EncodePlan, when time.Time) string {
 		{"Not worth encoding", strconv.Itoa(s.NotWorth)},
 		{"Skipped otherwise", strconv.Itoa(s.Skipped - s.NotWorth)},
 		{"Failed", strconv.Itoa(s.Failed)},
+		{"Short in the quality check", strconv.Itoa(s.CheckShort)},
 		{"Cancelled", strconv.Itoa(s.Cancelled)},
 		{"Originals encoded", HumanSize(s.SourceBytes)},
 		{"AV1 size", HumanSize(s.OutputBytes)},
@@ -200,11 +215,13 @@ func RenderEncodeHTML(p *EncodePlan, when time.Time) string {
 	}
 	b.WriteString("</div>\n")
 
-	var problems, notWorth, done, earlier, skipped []*EncodeJob
+	var problems, short, notWorth, done, earlier, skipped []*EncodeJob
 	for _, j := range p.Jobs {
 		switch {
 		case j.Status == EncodeFailed || j.Status == EncodeCancelled:
 			problems = append(problems, j)
+		case j.Status == EncodeDone && j.CheckShort:
+			short = append(short, j)
 		case j.NotWorth:
 			notWorth = append(notWorth, j)
 		case j.Status == EncodeDone:
@@ -224,6 +241,9 @@ func RenderEncodeHTML(p *EncodePlan, when time.Time) string {
 		}
 		b.WriteString("</table>\n")
 	}
+	encodeSection(&b, "Short in the quality check",
+		"These were encoded and kept, but scoring the whole file (Checked: mean VMAF / worst 5% of frames) came in under the target that the samples reached. Compare them by eye, or encode them again at a lower CRF.",
+		short, "")
 	encodeSection(&b, "Not worth encoding",
 		"The sample encodes predicted an AV1 file too close to the original's size to win the comparison, so these were not encoded. Close calls were re-checked with extra samples first.",
 		notWorth, "")

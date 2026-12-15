@@ -6,7 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/philng/file-compare/engine"
 	"github.com/philng/file-compare/internal/fakeff"
 	"github.com/philng/file-compare/internal/fftools"
 )
@@ -62,7 +64,7 @@ func TestEncodeCommand(t *testing.T) {
 		t.Fatalf("exit %d: %s\n%s", code, stderr.String(), stdout.String())
 	}
 	s := stdout.String()
-	for _, want := range []string{"target VMAF 93", "CRF speed   VMAF worst 5%", "  30     6  93.00    91.00", "→   30     6  93.00", "Encoded: CRF 30 (search), VMAF 93.0", "Encoded:        1", "Skipped:        1"} {
+	for _, want := range []string{"target VMAF 93", "CRF speed   VMAF worst 5%", "  30     6  93.00    91.00", "→   30     4  93.00", "Encoded: CRF 30 (search), VMAF 93.0", "checked on every 5th frame: VMAF 93.00, worst 5% 91.00", "Encoded:        1", "Skipped:        1"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in:\n%s", want, s)
 		}
@@ -220,9 +222,9 @@ func TestEncodeEstimate(t *testing.T) {
 		t.Fatalf("exit %d: %s\n%s", code, stderr.String(), stdout.String())
 	}
 	s := stdout.String()
-	for _, want := range []string{"DRY RUN", "[1/2] film.mkv", "[2/2] show/e2.mkv", "CRF speed   VMAF worst 5%", "→   30     6  93.00",
-		"Would encode: CRF 30, speed 6, VMAF 93.0, size about", "to encode (",
-		"Estimate for the whole folder, from 2 tested file(s)", "Encode 4 files: 1.15 MB -> about", "of encoding", "tested show/e2.mkv: CRF 30"} {
+	for _, want := range []string{"DRY RUN", "[1/2] film.mkv", "[2/2] show/e2.mkv", "CRF speed   VMAF worst 5%", "→   30     4  93.00",
+		"Would encode",
+		"Estimate for the whole folder, from 2 tested file(s)", "Encode  4 files  1.15 MB -> about", "of encoding", "time/run  file", "  show/e2.mkv"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in:\n%s", want, s)
 		}
@@ -309,5 +311,108 @@ func TestEncodeExplainsMissingFFmpeg(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "needs an ffmpeg") {
 		t.Errorf("estimate gives no hint:\n%s", stderr.String())
+	}
+}
+
+// On a terminal the search table and the estimate are coloured, unless
+// NO_COLOR is set; piped output stays plain.
+func TestEstimateColours(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	mk(t, filepath.Join(o, "a.mkv"), 100000)
+	ff, _ := fakeFF(t)
+	orig := interactive
+	defer func() { interactive = orig }()
+	for _, tc := range []struct {
+		terminal bool
+		noColor  string
+		want     bool
+	}{{false, "", false}, {true, "", true}, {true, "1", false}} {
+		interactive = func() bool { return tc.terminal }
+		t.Setenv("NO_COLOR", tc.noColor)
+		_ = os.RemoveAll(n)
+		var stdout, stderr bytes.Buffer
+		if code := run(append(append([]string{"encode", o, n, "-estimate"}, tiny...), ff...), &stdout, &stderr); code != 0 {
+			t.Fatalf("exit %d: %s", code, stderr.String())
+		}
+		if got := strings.Contains(stdout.String(), "\x1b["+"1m"); got != tc.want {
+			t.Errorf("terminal %v, NO_COLOR %q: coloured %v", tc.terminal, tc.noColor, got)
+		}
+	}
+}
+
+// Encodes and estimates log each file's search table and result to a
+// search log beside the reports; the run log has each search's pick.
+func TestSearchLog(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	mk(t, filepath.Join(o, "a.mkv"), 100000)
+	ff, _ := fakeFF(t)
+	t.Setenv(fakeff.EnvVMAFBase, "108") // VMAF 93 at CRF 30
+	for _, args := range [][]string{{"-estimate"}, nil} {
+		var stdout, stderr bytes.Buffer
+		if code := run(append(append(append([]string{"encode", o, n}, args...), tiny...), ff...), &stdout, &stderr); code != 0 {
+			t.Fatalf("%v: exit %d: %s", args, code, stderr.String())
+		}
+		logs, _ := filepath.Glob(filepath.Join(n, "filecompare-search-*.log"))
+		if len(logs) == 0 || !strings.Contains(stdout.String(), "Search log:     "+logs[len(logs)-1]) {
+			t.Fatalf("%v: logs %v in:\n%s", args, logs, stdout.String())
+		}
+		b, _ := os.ReadFile(logs[len(logs)-1])
+		what := map[bool]string{true: "Estimate searches", false: "Encode searches"}[args != nil]
+		result := map[bool]string{true: "Would encode: CRF 30 (search), speed 4, VMAF 93.00, about", false: "Encoded: CRF 30 (search), speed 4"}[args != nil]
+		for _, want := range []string{what, "[1/1] a.mkv", "CRF speed   VMAF worst 5%", "✓ pass", "→   30     4  93.00", result} {
+			if !strings.Contains(string(b), want) {
+				t.Errorf("%v: log lacks %q:\n%s", args, want, b)
+			}
+		}
+		if args != nil {
+			_ = os.Remove(filepath.Join(n, engine.CacheFile)) // search again in the encode
+			time.Sleep(1100 * time.Millisecond)               // a new log name
+		}
+	}
+	jsonl, _ := filepath.Glob(filepath.Join(n, "filecompare-encode-*.jsonl"))
+	if b, _ := os.ReadFile(jsonl[0]); !strings.Contains(string(b), `"search"`) || !strings.Contains(string(b), "Picked CRF 30 at speed 4") {
+		t.Errorf("run log:\n%s", b)
+	}
+	// Comparisons ignore the search logs.
+	if !engine.IsReportFile("filecompare-search-20261215-010203.log") {
+		t.Error("search log not ignored")
+	}
+}
+
+// The quality check of finished encodes: flagged in the summary when a
+// file falls short, and turned off with -check-every 0.
+func TestEncodeQualityCheck(t *testing.T) {
+	for _, tc := range []struct {
+		args       []string
+		drop       string
+		want, lack []string
+	}{
+		{nil, "2", []string{"checked on every 5th frame: VMAF 91.00", "SHORT OF THE TARGET", "Short in check: 1"}, nil},
+		{[]string{"-check-every", "0"}, "2", nil, []string{"checked on", "Short in check"}},
+		{[]string{"-check-every", "1"}, "0", []string{"checked on every frame: VMAF 93.00"}, []string{"Short in check"}},
+	} {
+		base := t.TempDir()
+		o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+		mk(t, filepath.Join(o, "a.mkv"), 100000)
+		ff, _ := fakeFF(t)
+		t.Setenv(fakeff.EnvVMAFBase, "108") // VMAF 93 at CRF 30
+		t.Setenv(fakeff.EnvFullVMAFDrop, tc.drop)
+		var stdout, stderr bytes.Buffer
+		if code := run(append(append(append([]string{"encode", o, n}, tc.args...), tiny...), ff...), &stdout, &stderr); code != 0 {
+			t.Fatalf("%v: exit %d: %s", tc.args, code, stderr.String())
+		}
+		s := stdout.String()
+		for _, w := range tc.want {
+			if !strings.Contains(s, w) {
+				t.Errorf("%v: missing %q in:\n%s", tc.args, w, s)
+			}
+		}
+		for _, w := range tc.lack {
+			if strings.Contains(s, w) {
+				t.Errorf("%v: unexpected %q in:\n%s", tc.args, w, s)
+			}
+		}
 	}
 }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/philng/file-compare/engine"
 	"github.com/philng/file-compare/internal/fftools"
+	"github.com/philng/file-compare/internal/tablestyle"
 )
 
 // The encode screens: from the preview, `e` encodes the originals that
@@ -27,10 +28,12 @@ type (
 		err               error
 		htmlPath, csvPath string
 		reportErr         error
+		searchLog         string
 	}
 	estimateDoneMsg struct {
-		est *engine.EncodeEstimate
-		err error
+		est       *engine.EncodeEstimate
+		err       error
+		searchLog string
 	}
 )
 
@@ -58,6 +61,8 @@ type encodeState struct {
 
 	htmlPath, csvPath string
 	reportErr         error
+	// searchLog is the search log of the last encode or estimate.
+	searchLog string
 
 	// The whole-folder estimate (t): estimating shows its progress on the
 	// encoding screen; clips saves scenes to watch while estimating.
@@ -132,8 +137,9 @@ func (m *Model) startEncode() tea.Cmd {
 	go func() {
 		var lastSent time.Time
 		runLog, _ := engine.OpenEncodeLog(plan, plan.NewRoot, started, version)
-		err := engine.RunEncode(ctx, plan, engine.EncodeRunOptions{Log: runLog, OnEvent: func(e engine.EncodeEvent) {
-			if (e.Kind == engine.EncodeProgress || e.Kind == engine.EncodeStage) && time.Since(lastSent) < 200*time.Millisecond {
+		searchLog := openSearchLog(plan, "Encode", started)
+		err := engine.RunEncode(ctx, plan, engine.EncodeRunOptions{Log: runLog, SearchLog: searchLog, OnEvent: func(e engine.EncodeEvent) {
+			if (e.Kind == engine.EncodeProgress || e.Kind == engine.EncodeStage || e.Kind == engine.EncodeCheck) && time.Since(lastSent) < 200*time.Millisecond {
 				return
 			}
 			lastSent = time.Now()
@@ -141,7 +147,7 @@ func (m *Model) startEncode() tea.Cmd {
 		}})
 		html, csv, rerr := engine.WriteEncodeReports(plan, plan.NewRoot, started)
 		_ = engine.CloseEncodeLog(runLog, plan, err)
-		ch <- encodeDoneMsg{err: err, htmlPath: html, csvPath: csv, reportErr: rerr}
+		ch <- encodeDoneMsg{err: err, htmlPath: html, csvPath: csv, reportErr: rerr, searchLog: closeSearchLog(searchLog)}
 	}()
 	return waitFor(ch)
 }
@@ -156,17 +162,18 @@ func (m *Model) startEstimate() tea.Cmd {
 	m.enc.started = m.now()
 	ch := make(chan tea.Msg, 64)
 	m.enc.events = ch
-	plan, clips := m.enc.plan, m.enc.clips
+	plan, clips, started := m.enc.plan, m.enc.clips, m.enc.started
 	go func() {
 		var lastSent time.Time
-		est, err := engine.EstimateEncode(ctx, plan, engine.EstimateOptions{Clips: clips, OnEvent: func(e engine.EncodeEvent) {
-			if (e.Kind == engine.EncodeProgress || e.Kind == engine.EncodeStage) && time.Since(lastSent) < 200*time.Millisecond {
+		searchLog := openSearchLog(plan, "Estimate", started)
+		est, err := engine.EstimateEncode(ctx, plan, engine.EstimateOptions{Clips: clips, SearchLog: searchLog, OnEvent: func(e engine.EncodeEvent) {
+			if (e.Kind == engine.EncodeProgress || e.Kind == engine.EncodeStage || e.Kind == engine.EncodeCheck) && time.Since(lastSent) < 200*time.Millisecond {
 				return
 			}
 			lastSent = time.Now()
 			ch <- encodeEventMsg{e}
 		}})
-		ch <- estimateDoneMsg{est, err}
+		ch <- estimateDoneMsg{est, err, closeSearchLog(searchLog)}
 	}()
 	return waitFor(ch)
 }
@@ -193,10 +200,10 @@ func (m Model) updateEncode(msg tea.Msg) (Model, tea.Cmd, bool) {
 			m.enc.stage = engine.EncodeEvent{}
 		case engine.EncodeStage:
 			m.enc.stage = e
-		case engine.EncodeProgress:
+		case engine.EncodeProgress, engine.EncodeCheck:
 			m.enc.prog, m.enc.stage = e, engine.EncodeEvent{}
 		}
-		if e.Kind == engine.EncodeStage || e.Kind == engine.EncodeSearchStep || e.Kind == engine.EncodeProgress {
+		if e.Kind == engine.EncodeStage || e.Kind == engine.EncodeSearchStep || e.Kind == engine.EncodeProgress || e.Kind == engine.EncodeCheck {
 			m.enc.done = max(m.enc.done, e.Done)
 		}
 		return m, waitFor(m.enc.events), true
@@ -204,11 +211,12 @@ func (m Model) updateEncode(msg tea.Msg) (Model, tea.Cmd, bool) {
 		// The estimate prepared the plan's files; a fresh plan lists them
 		// as before (the searches are in the cache now).
 		m.enc.estimate, m.enc.estimateErr, m.enc.cancel, m.enc.estimating = msg.est, msg.err, nil, false
+		m.enc.searchLog = msg.searchLog
 		m.step = stepEncodeSetup
 		return m, m.buildEncodePlan(), true
 	case encodeDoneMsg:
 		m.enc.runErr, m.enc.cancel, m.step = msg.err, nil, stepEncodeDone
-		m.enc.htmlPath, m.enc.csvPath, m.enc.reportErr = msg.htmlPath, msg.csvPath, msg.reportErr
+		m.enc.htmlPath, m.enc.csvPath, m.enc.reportErr, m.enc.searchLog = msg.htmlPath, msg.csvPath, msg.reportErr, msg.searchLog
 		m.report.SetContent(m.encodeReportText())
 		m.resize()
 		return m, nil, true
@@ -396,19 +404,20 @@ func (m Model) renderEncode(b *strings.Builder) {
 		} else {
 			fmt.Fprintf(b, "%d/%d  %s  %s\n\n", m.enc.index, m.enc.total, j.Name(), dimStyle.Render(engine.HumanSize(j.Source.Size)))
 			if len(m.enc.steps) > 0 {
-				b.WriteString(keyStyle.Render(engine.SearchTableHeader()) + "\n")
+				b.WriteString(engine.StyledSearchHeader(tableStyle) + "\n")
 			}
 			for _, s := range m.enc.steps {
 				switch s.Kind {
 				case engine.EncodeRecheck:
 					b.WriteString(warnStyle.Render(fmt.Sprintf("Close to the %g%% threshold: re-checking CRF %d with %.0f more samples", m.opts.ThresholdPercent, s.CRF, s.Percent)) + "\n")
-				case engine.EncodeSearchDone:
-					b.WriteString(okStyle.Render(engine.SearchRow(s)) + "\n")
 				default:
-					b.WriteString(infoStyle.Render(engine.SearchRow(s)) + "\n")
+					b.WriteString(engine.StyledSearchRow(s, tableStyle) + "\n")
 				}
 			}
-			if m.enc.prog.Kind == engine.EncodeProgress {
+			if m.enc.prog.Kind == engine.EncodeCheck {
+				fmt.Fprintf(b, "\nChecking quality on %s\n", m.enc.prog.Stage)
+				b.WriteString(m.fileBar.ViewAs(m.enc.prog.Percent/100) + "\n")
+			} else if m.enc.prog.Kind == engine.EncodeProgress {
 				fmt.Fprintf(b, "\nEncoding at CRF %d  %s\n", m.enc.prog.CRF, dimStyle.Render(m.enc.prog.Speed))
 				b.WriteString(m.fileBar.ViewAs(m.enc.prog.Percent/100) + "\n")
 			} else if m.enc.stage.Kind == engine.EncodeStage {
@@ -453,12 +462,18 @@ func (m Model) renderEncode(b *strings.Builder) {
 		if s.NotWorth > 0 {
 			fmt.Fprintf(b, "\n%s", dimStyle.Render(fmt.Sprintf("%d not worth encoding: predicted to lose the comparison at the %g%% threshold", s.NotWorth, m.enc.plan.Options.ThresholdPercent)))
 		}
+		if s.CheckShort > 0 {
+			fmt.Fprintf(b, "\n%s", warnStyle.Render(fmt.Sprintf("%d encoded but short of the target in the quality check: see the report", s.CheckShort)))
+		}
 		b.WriteString("\n\n" + m.report.View() + "\n")
 		switch {
 		case m.enc.reportErr != nil:
 			b.WriteString(errStyle.Render("Report not written: "+m.enc.reportErr.Error()) + "\n")
 		case m.enc.htmlPath != "":
 			b.WriteString(dimStyle.Render("Report: ") + m.enc.htmlPath + "\n" + dimStyle.Render("        ") + m.enc.csvPath + "\n")
+		}
+		if m.enc.searchLog != "" {
+			b.WriteString(dimStyle.Render("Search log: ") + m.enc.searchLog + "\n")
 		}
 		b.WriteString(help("↑↓", "scroll", "enter", "compare now", "q", "quit"))
 	}
@@ -478,6 +493,13 @@ func (m Model) encodeReportText() string {
 			}
 			fmt.Fprintf(&b, "%s %s  %s\n", okStyle.Render("encoded"), j.Name(),
 				dimStyle.Render(fmt.Sprintf("%s, %s → %s", detail, engine.HumanSize(j.Source.Size), engine.HumanSize(j.OutputSize))))
+			if c := engine.CheckText(j); c != "" {
+				style := dimStyle
+				if j.CheckShort {
+					style = warnStyle
+				}
+				fmt.Fprintf(&b, "        %s\n", style.Render(c))
+			}
 		case engine.EncodeFailed:
 			fmt.Fprintf(&b, "%s %s  %s\n", errStyle.Render("failed "), j.Name(), dimStyle.Render(j.Note))
 		case engine.EncodeCancelled:
@@ -537,8 +559,41 @@ func (m Model) folderEstimate() string {
 		b.WriteString(dimStyle.Render(fmt.Sprintf(" · %d skipped (%s)", e.SkipFiles, engine.HumanSize(e.SkipBytes))))
 	}
 	b.WriteString(dimStyle.Render(fmt.Sprintf("  from %d tested files", len(e.Tested))))
+	if len(e.Tested) > 0 {
+		b.WriteString("\n\n" + engine.EstimateTableHeader(tableStyle))
+		for _, j := range e.Tested {
+			b.WriteString("\n" + engine.EstimateRow(j, tableStyle))
+		}
+	}
 	if len(e.Clips) > 0 {
 		b.WriteString("\n" + dimStyle.Render("Clips to watch: ") + filepath.Dir(e.Clips[0]))
 	}
+	if m.enc.searchLog != "" {
+		b.WriteString("\n" + dimStyle.Render("Search log: ") + m.enc.searchLog)
+	}
 	return b.String()
+}
+
+// tableStyle colours the search and estimate tables.
+var tableStyle = tablestyle.Styler()
+
+// openSearchLog starts the search log of an encode or estimate in New;
+// nil when there's no search, or the log can't be written.
+func openSearchLog(plan *engine.EncodePlan, what string, when time.Time) *engine.SearchLog {
+	if plan.Options.TargetVMAF <= 0 {
+		return nil
+	}
+	l, err := engine.OpenSearchLog(plan.NewRoot, what, when, plan.Options)
+	if err != nil {
+		return nil
+	}
+	return l
+}
+
+// closeSearchLog finishes a search log and returns its path, or "".
+func closeSearchLog(l *engine.SearchLog) string {
+	if l == nil || l.Close() != nil {
+		return ""
+	}
+	return l.Path()
 }

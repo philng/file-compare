@@ -196,9 +196,11 @@ func TestEncodeProgressCoversSearchAndEncode(t *testing.T) {
 	opts, _ := fakeOptions(t, fakeDefaults())
 	t.Setenv(fakeff.EnvDuration, "7200")
 	plan, _ := BuildEncodePlan(o, n, "", opts)
-	var stage, prog []float64
+	var stage, prog, check []float64
 	if err := RunEncode(context.Background(), plan, EncodeRunOptions{OnEvent: func(e EncodeEvent) {
 		switch e.Kind {
+		case EncodeCheck:
+			check = append(check, e.Done)
 		case EncodeStage:
 			stage = append(stage, e.Done)
 			if e.Stage == "" || e.CRF == 0 {
@@ -217,8 +219,15 @@ func TestEncodeProgressCoversSearchAndEncode(t *testing.T) {
 	if s := stage[len(stage)-1]; s <= 0 || s > 0.2 {
 		t.Errorf("search ended at %.3f", s)
 	}
-	if p := prog[len(prog)-1]; math.Abs(p-1) > 1e-9 {
+	// The quality check of the whole file takes the last part.
+	if len(check) == 0 {
+		t.Fatal("no quality check progress")
+	}
+	if p := prog[len(prog)-1]; p < 0.8 || p > 0.9 {
 		t.Errorf("encode ended at %.3f", p)
+	}
+	if c := check[len(check)-1]; math.Abs(c-1) > 1e-9 {
+		t.Errorf("check ended at %.3f", c)
 	}
 }
 

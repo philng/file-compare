@@ -24,6 +24,8 @@ type EstimateOptions struct {
 	// to watch on a TV: VMAF is least reliable there.
 	Clips   bool
 	OnEvent func(EncodeEvent)
+	// SearchLog, if set, gets every tested file's search table and result.
+	SearchLog *SearchLog
 }
 
 // EncodeEstimate predicts a whole run from one tested file per batch
@@ -54,6 +56,7 @@ const viewSeconds = 10.0
 // the encode doesn't repeat them. Nothing is encoded into New.
 func EstimateEncode(ctx context.Context, plan *EncodePlan, opts EstimateOptions) (*EncodeEstimate, error) {
 	emit := func(e EncodeEvent) {
+		opts.SearchLog.Event(e)
 		if opts.OnEvent != nil {
 			opts.OnEvent(e)
 		}
@@ -143,41 +146,32 @@ func EstimateEncode(ctx context.Context, plan *EncodePlan, opts EstimateOptions)
 	return est, nil
 }
 
-// WriteEstimate prints an estimate, e.g. for the dry run.
-func WriteEstimate(w io.Writer, est *EncodeEstimate) {
-	fmt.Fprintf(w, "Estimate for the whole folder, from %d tested file(s), one per batch group:\n", len(est.Tested))
+// WriteEstimate prints an estimate, e.g. for the dry run: the totals,
+// then a table of the tested files. st colours it (nil: plain).
+func WriteEstimate(w io.Writer, est *EncodeEstimate, st Styler) {
+	fmt.Fprintf(w, "%s\n", st.apply(ColHeader, fmt.Sprintf("Estimate for the whole folder, from %d tested file(s), one per batch group", len(est.Tested)), false, false))
 	if est.Files > 0 {
-		fmt.Fprintf(w, "  Encode %d files: %s -> about %s (%.0f%% smaller), %s of encoding\n", est.Files,
-			HumanSize(est.SourceBytes), HumanSize(est.Bytes), 100-float64(est.Bytes)/float64(max(est.SourceBytes, 1))*100, AboutDuration(est.Time))
+		fmt.Fprintf(w, "  %-7s %s  %s -> about %s  %s  %s of encoding\n", "Encode", st.apply(ColFile, fmt.Sprintf("%d files", est.Files), false, false),
+			HumanSize(est.SourceBytes), st.apply(ColSize, HumanSize(est.Bytes), false, false),
+			st.apply(ColPct, fmt.Sprintf("(%.0f%% smaller)", 100-float64(est.Bytes)/float64(max(est.SourceBytes, 1))*100), false, false),
+			st.apply(ColTime, AboutDuration(est.Time), false, false))
 	} else {
-		fmt.Fprintln(w, "  Nothing predicted to be worth encoding")
+		fmt.Fprintf(w, "  %-7s %s\n", "Encode", st.apply(ColNote, "nothing predicted to be worth encoding", false, true))
 	}
 	if est.SkipFiles > 0 {
-		fmt.Fprintf(w, "  Skip %d files (%s): too small or lean, out of reach of the target, or not worth encoding\n", est.SkipFiles, HumanSize(est.SkipBytes))
+		fmt.Fprintf(w, "  %-7s %s  %s  %s\n", "Skip", st.apply(ColFile, fmt.Sprintf("%d files", est.SkipFiles), false, true), HumanSize(est.SkipBytes),
+			st.apply(ColNote, "too small or lean, out of reach of the target, or not worth encoding", false, true))
 	}
-	for _, j := range est.Tested {
-		fmt.Fprintf(w, "  tested %s: %s\n", j.Name(), EstimateLine(j))
+	if len(est.Tested) > 0 {
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, EstimateTableHeader(st))
+		for _, j := range est.Tested {
+			fmt.Fprintln(w, EstimateRow(j, st))
+		}
 	}
 	if len(est.Clips) > 0 {
-		fmt.Fprintf(w, "Clips to watch (%d): %s\n", len(est.Clips), filepath.Dir(est.Clips[0]))
+		fmt.Fprintf(w, "\nClips to watch (%d): %s\n", len(est.Clips), filepath.Dir(est.Clips[0]))
 	}
-}
-
-// EstimateLine describes a searched file's prediction: CRF, speed, VMAF,
-// size and encode time.
-func EstimateLine(j *EncodeJob) string {
-	if j.Status != EncodeQueued {
-		return j.Note
-	}
-	line := fmt.Sprintf("CRF %d, speed %d, VMAF %.1f, size about %s (%.0f%% of %s)", j.CRF, j.Speed, j.VMAF,
-		HumanSize(j.PredictedBytes), float64(j.PredictedBytes)/float64(j.Source.Size)*100, HumanSize(j.Source.Size))
-	if j.TimeRatio > 0 && j.Info != nil {
-		line += fmt.Sprintf(", about %s to encode (%.1f× the running time)", ShortDuration(time.Duration(j.TimeRatio*j.Info.Duration*float64(time.Second))), j.TimeRatio)
-	}
-	if j.Settled != "" {
-		line += "; " + j.Settled
-	}
-	return line
 }
 
 // AboutDuration is a rough duration, e.g. "about 3h 20m", "about 12 min"

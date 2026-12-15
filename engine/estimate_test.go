@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -50,14 +51,14 @@ func TestEstimateOneFilePerGroup(t *testing.T) {
 	}
 	// Each file's time is its running time × the measured speed cost.
 	b := loadBatchState(plan)
-	r, ok := b.predictRatio(6, pick.Info)
+	r, ok := b.predictRatio(pick.Speed, pick.Info)
 	if want := time.Duration(3 * r * pick.Info.Duration * float64(time.Second)); !ok || (est.Time-want).Abs() > time.Microsecond {
 		t.Errorf("time %s, want %s", est.Time, want)
 	}
 
 	var out strings.Builder
-	WriteEstimate(&out, est)
-	for _, want := range []string{"from 1 tested file(s)", "Encode 3 files:", "tested b.mkv: CRF ", "speed 6", "to encode ("} {
+	WriteEstimate(&out, est, nil)
+	for _, want := range []string{"from 1 tested file(s)", "Encode  3 files", "of encoding", "time/run  file", "  b.mkv"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("no %q in:\n%s", want, out.String())
 		}
@@ -93,8 +94,8 @@ func TestEstimateCountsSkips(t *testing.T) {
 		t.Errorf("%+v", est)
 	}
 	var out strings.Builder
-	WriteEstimate(&out, est)
-	if !strings.Contains(out.String(), "Nothing predicted to be worth encoding") || !strings.Contains(out.String(), "Skip 2 files") {
+	WriteEstimate(&out, est, nil)
+	if !strings.Contains(out.String(), "nothing predicted to be worth encoding") || !strings.Contains(out.String(), "Skip    2 files") {
 		t.Error(out.String())
 	}
 }
@@ -157,5 +158,83 @@ func TestSpeedCost(t *testing.T) {
 	}
 	if _, ok := b.predictRatio(6, hd); ok {
 		t.Error("speed 6 predicted from speed 4")
+	}
+}
+
+// Every row of the estimate table lines up with its header: the stats
+// right-aligned under theirs, the file names in one column, a skipped
+// file's too; colours don't move them.
+func TestEstimateTableAligned(t *testing.T) {
+	src := &FileEntry{Rel: "show/e1.mkv", Size: 1 << 30}
+	info := &MediaInfo{Duration: 3600}
+	jobs := []*EncodeJob{
+		{Source: src, Info: info, Status: EncodeQueued, CRF: 30, Speed: 6, VMAF: 93.2, LowVMAF: 89.1, PredictedBytes: 400 << 20, TimeRatio: 2.4},
+		{Source: &FileEntry{Rel: "film.mkv", Size: 9 << 30}, Info: info, Status: EncodeQueued, CRF: 8, Speed: 8, VMAF: 100, LowVMAF: 99,
+			PredictedBytes: 8 << 30, TimeRatio: 12.5, Settled: "speed 8: speed 6 would take about 25.0× the running time (budget 4×)"},
+		{Source: &FileEntry{Rel: "tiny.mkv", Size: 1}, Info: info, Status: EncodeSkipped, Note: "Not worth encoding"},
+	}
+	head := EstimateTableHeader(nil)
+	fileCol := strings.Index(head, "file")
+	for _, j := range jobs {
+		row := EstimateRow(j, nil)
+		if r := []rune(row); len(r) < fileCol || !strings.HasPrefix(string(r[fileCol:]), j.Name()) {
+			t.Errorf("file not under its header:\n%s\n%s", head, row)
+		}
+		if j.Status == EncodeQueued {
+			// "time/run" ends where the ratio ends.
+			if end := strings.Index(head, "time/run") + len("time/run"); !strings.HasSuffix(string([]rune(row)[:end]), "×") {
+				t.Errorf("ratio not under its header:\n%s\n%s", head, row)
+			}
+		}
+	}
+	var colored strings.Builder
+	st := Styler(func(_ Column, cell string, _, _ bool) string { return "\x1b[1m" + cell + "\x1b[m" })
+	WriteEstimate(&colored, &EncodeEstimate{Tested: jobs, Files: 2, SourceBytes: 10 << 30, Bytes: 8 << 30}, st)
+	var plain strings.Builder
+	WriteEstimate(&plain, &EncodeEstimate{Tested: jobs, Files: 2, SourceBytes: 10 << 30, Bytes: 8 << 30}, nil)
+	if stripped := regexp.MustCompile("\x1b\\[[0-9;]*m").ReplaceAllString(colored.String(), ""); stripped != plain.String() {
+		t.Errorf("colours changed the text:\n%s\n%s", stripped, plain.String())
+	}
+	if !strings.Contains(colored.String(), "\x1b[1m") {
+		t.Error("no colour")
+	}
+}
+
+// Each search row says whether its CRF passed, and what fell short when
+// it didn't; the failing score is marked for colouring.
+func TestSearchRowResult(t *testing.T) {
+	j := &EncodeJob{Source: &FileEntry{Rel: "a.mkv", Size: 1000}}
+	if h := SearchTableHeader(); !strings.HasSuffix(h, "time/run result") {
+		t.Errorf("header %q", h)
+	}
+	for _, tc := range []struct {
+		mean, low bool
+		want      string
+		failCells int
+	}{{true, true, "✓ pass", 0}, {false, true, "✗ VMAF low", 1}, {true, false, "✗ 5% low", 1}, {false, false, "✗ both low", 2}} {
+		e := EncodeEvent{Kind: EncodeSearchStep, Job: j, CRF: 30, SVTSpeed: 6, VMAF: 93, LowVMAF: 88, MeanPass: tc.mean, LowPass: tc.low}
+		if row := SearchRow(e); !strings.HasSuffix(row, tc.want) {
+			t.Errorf("%v %v: %q", tc.mean, tc.low, row)
+		}
+		fails, passes := 0, 0
+		StyledSearchRow(e, func(col Column, cell string, _, _ bool) string {
+			switch col {
+			case ColFail:
+				fails++
+			case ColPass:
+				passes++
+			}
+			return cell
+		})
+		// The failing scores, and the result itself.
+		if wantFails := tc.failCells + map[bool]int{true: 0, false: 1}[tc.mean && tc.low]; fails != wantFails || passes != map[bool]int{true: 1, false: 0}[tc.mean && tc.low] {
+			t.Errorf("%v %v: %d fail cells, %d pass", tc.mean, tc.low, fails, passes)
+		}
+	}
+	// The result lines up under its header, with a note after it.
+	e := EncodeEvent{Kind: EncodeSearchDone, Job: j, CRF: 30, SVTSpeed: 6, MeanPass: true, LowPass: true, Stage: "highest CRF reaching VMAF 93"}
+	h, row := SearchTableHeader(), SearchRow(e)
+	if col := strings.Index(h, "result"); !strings.HasPrefix(string([]rune(row)[col:]), "✓ pass       highest CRF") {
+		t.Errorf("\n%s\n%s", h, row)
 	}
 }

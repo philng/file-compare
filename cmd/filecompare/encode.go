@@ -15,6 +15,7 @@ import (
 	"github.com/philng/file-compare/engine"
 	"github.com/philng/file-compare/internal/fftools"
 	"github.com/philng/file-compare/internal/safety"
+	"github.com/philng/file-compare/internal/tablestyle"
 )
 
 const encodeUsage = `Usage: filecompare encode [options] ORIGINAL NEW [OUTPUT]
@@ -54,7 +55,7 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	preset := fs.String("preset", string(engine.PresetSmall), "`name` of the defaults to start from: small or strict")
 	targetVMAF := fs.Float64("target-vmaf", def.TargetVMAF, "VMAF `score` each file should reach (0 turns the search off)")
 	crf := fs.Int("crf", def.CRF, "fixed CRF for every file; turns the search off (lower = better quality, bigger)")
-	speed := fs.Int("speed", def.Preset, "SVT-AV1 preset `0-13`: lower is slower and smaller")
+	speed := fs.Int("speed", def.Preset, "SVT-AV1 preset `0-13` for every file (lower is slower and smaller); without it each file gets the slowest of 4, 6 and 8 that fits its time budget")
 	grain := fs.String("film-grain", "", "film-grain synthesis `level` 0-50, or keep (no synthesis, keep the real grain; bigger files)")
 	lowMargin := fs.Float64("low-vmaf-margin", def.LowVMAFMargin, "the worst 5% of frames must score at least -target-vmaf minus this")
 	minCRF := fs.Int("min-crf", def.MinCRF, "lowest CRF the search may choose")
@@ -69,6 +70,7 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	maxRatio := fs.Float64("max-encode-ratio", def.MaxEncodeRatio, "encode 2 speed steps faster (up to 8) when a file would take more than this `multiple` of the video's running time (0 turns it off)")
 	ratioPerGB := fs.Float64("encode-ratio-per-gb", def.EncodeRatioPerGB, "scale -max-encode-ratio with the original's size: this `multiple` per GiB, at least 2.5× (0 uses -max-encode-ratio for every file)")
 	batch := fs.Bool("batch", true, "reuse the CRF found for similar files (same codec, size, frame rate, HDR, bitrate, or a folder holding a "+engine.BatchMarker+" file); -batch=false searches every file")
+	checkEvery := fs.Int("check-every", def.CheckEvery, "after each encode, score the whole file's VMAF on every `N`th frame and flag it if it falls short of the target (1: every frame, 0: no check)")
 	keyframe := fs.Float64("keyframe-seconds", def.KeyframeSeconds, "keyframe interval in `seconds`")
 	ffmpeg := fs.String("ffmpeg", "", "ffmpeg `program` to run (default: the copy from setup-ffmpeg, else ffmpeg on PATH)")
 	ffprobe := fs.String("ffprobe", "", "ffprobe `program` to run (default: from the same place as ffmpeg)")
@@ -120,7 +122,7 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 		opts.TargetVMAF = *targetVMAF
 	}
 	if set["speed"] {
-		opts.Preset = *speed
+		opts.Preset, opts.FixedSpeed = *speed, true
 	}
 	if *grain != "" {
 		g, err := engine.ParseFilmGrain(*grain)
@@ -129,6 +131,9 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		opts.FilmGrain = g
+	}
+	if set["check-every"] {
+		opts.CheckEvery = *checkEvery
 	}
 	if set["low-vmaf-margin"] {
 		opts.LowVMAFMargin = *lowMargin
@@ -215,6 +220,10 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "warning: could not start the run log:", logErr)
 		}
 	}
+	var st engine.Styler // colours, on a terminal that allows them
+	if live && enableColor() && os.Getenv("NO_COLOR") == "" {
+		st = tablestyle.Styler()
+	}
 	var tableFor *engine.EncodeJob // the file whose search table is printing
 	onEvent := func(e engine.EncodeEvent) {
 		if *quiet {
@@ -227,7 +236,11 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 		}
 		switch e.Kind {
 		case engine.EncodeJobStarted:
-			fmt.Fprintf(stdout, "%s %s (%s)\n", prefix, e.Job.Name(), engine.HumanSize(e.Job.Source.Size))
+			name := e.Job.Name()
+			if st != nil {
+				name = st(engine.ColFile, name, false, false)
+			}
+			fmt.Fprintf(stdout, "%s %s (%s)\n", prefix, name, engine.HumanSize(e.Job.Source.Size))
 		case engine.EncodeStage:
 			if live {
 				fmt.Fprintf(stdout, "\r\033[K        trying CRF %d: %s %3.0f%%%s", e.CRF, e.Stage, e.Percent, eta)
@@ -238,14 +251,18 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 			}
 			if tableFor != e.Job {
 				tableFor = e.Job
-				fmt.Fprintf(stdout, "      %s\n", engine.SearchTableHeader())
+				fmt.Fprintf(stdout, "      %s\n", engine.StyledSearchHeader(st))
 			}
-			fmt.Fprintf(stdout, "      %s\n", engine.SearchRow(e))
+			fmt.Fprintf(stdout, "      %s\n", engine.StyledSearchRow(e, st))
 		case engine.EncodeRecheck:
 			if live {
 				fmt.Fprint(stdout, "\r\033[K")
 			}
 			fmt.Fprintf(stdout, "        close to the threshold: re-checking CRF %d with %.0f more samples\n", e.CRF, e.Percent)
+		case engine.EncodeCheck:
+			if live {
+				fmt.Fprintf(stdout, "\r\033[K        checking quality on %s: %3.0f%%%s", e.Stage, e.Percent, eta)
+			}
 		case engine.EncodeProgress:
 			if live {
 				fmt.Fprintf(stdout, "\r\033[K        encoding at CRF %d: %5.1f%%  %s%s", e.CRF, e.Percent, e.Speed, eta)
@@ -257,17 +274,32 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stdout, "        %s\n", jobResult(e.Job))
 		}
 	}
-	runErr := engine.RunEncode(ctx, plan, engine.EncodeRunOptions{DryRun: *dryRun, Log: runLog, OnEvent: onEvent})
+	// Searches get a plain-text log of their tables beside the reports.
+	var searchLog *engine.SearchLog
+	openSearchLog := func(what string) {
+		if searchLog != nil || plan.Options.TargetVMAF <= 0 {
+			return
+		}
+		var err error
+		if searchLog, err = engine.OpenSearchLog(reportTo, what, started, plan.Options); err != nil {
+			fmt.Fprintln(stderr, "warning: could not start the search log:", err)
+		}
+	}
+	if !*dryRun && queued > 0 {
+		openSearchLog("Encode")
+	}
+	runErr := engine.RunEncode(ctx, plan, engine.EncodeRunOptions{DryRun: *dryRun, Log: runLog, OnEvent: onEvent, SearchLog: searchLog})
 	if *estimate && runErr == nil {
 		if !*quiet {
 			fmt.Fprintln(stdout, "\nTesting one typical file of each batch group…")
 		}
-		est, err := engine.EstimateEncode(ctx, plan, engine.EstimateOptions{Clips: *clips, OnEvent: onEvent})
+		openSearchLog("Estimate")
+		est, err := engine.EstimateEncode(ctx, plan, engine.EstimateOptions{Clips: *clips, OnEvent: onEvent, SearchLog: searchLog})
 		if err != nil {
 			runErr = err
 		} else {
 			fmt.Fprintln(stdout)
-			engine.WriteEstimate(stdout, est)
+			engine.WriteEstimate(stdout, est, st)
 		}
 	}
 
@@ -289,6 +321,9 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintln(stdout)
 	fmt.Fprintf(stdout, "Failed:         %d\n", s.Failed)
+	if s.CheckShort > 0 {
+		fmt.Fprintf(stdout, "Short in check: %d  (encoded, but the whole file scored under the target; see the report)\n", s.CheckShort)
+	}
 	if s.Cancelled > 0 {
 		fmt.Fprintf(stdout, "Cancelled:      %d  (run the same command again to continue)\n", s.Cancelled)
 	}
@@ -302,6 +337,13 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "warning: could not finish the run log:", err)
 		} else if p := runLog.Path(); p != "" {
 			fmt.Fprintf(stdout, "Log:            %s\n", p)
+		}
+	}
+	if searchLog != nil {
+		if err := searchLog.Close(); err != nil {
+			fmt.Fprintln(stderr, "warning: could not finish the search log:", err)
+		} else {
+			fmt.Fprintf(stdout, "Search log:     %s\n", searchLog.Path())
 		}
 	}
 	switch {
@@ -339,9 +381,15 @@ func jobResult(j *engine.EncodeJob) string {
 		if j.Settled != "" {
 			parts = append(parts, j.Settled)
 		}
+		if c := engine.CheckText(j); c != "" {
+			parts = append(parts, c)
+		}
 		return "Encoded: " + strings.Join(parts, ", ")
 	case engine.EncodeQueued:
-		return "Would encode: " + engine.EstimateLine(j)
+		if j.Settled != "" {
+			return "Would encode; " + j.Settled
+		}
+		return "Would encode"
 	case engine.EncodeSkipped:
 		return "Skipped: " + j.Note
 	case engine.EncodeCancelled:
