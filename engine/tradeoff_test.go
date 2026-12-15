@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -287,5 +288,30 @@ func TestSearchStepsSayPassOrFail(t *testing.T) {
 	}
 	if len(steps) < 2 || !sawFail {
 		t.Errorf("steps %+v", steps)
+	}
+}
+
+// The pick is the smallest passing file: the highest passing CRF, unless
+// the samples say a lower passing CRF came out smaller.
+func TestPickIsSmallestPassingFile(t *testing.T) {
+	o := DefaultEncodeOptions()
+	o.CloseEnoughVMAF = 0
+	mean := func(c int) float64 { return 100 - 0.25*float64(c) } // passes up to CRF 28
+	// Sizes fall with CRF, except that 27 came out smaller than 28.
+	size := func(c int) int64 {
+		if c == 27 {
+			return 30000
+		}
+		return int64(1000 * (70 - c))
+	}
+	s, tries := curveSearcher(o, mean, size, func(int) float64 { return 1 })
+	crf, _, _, err := s.quality(context.Background(), o.MinCRF, o.MaxCRF, 27) // tries 27 first
+	if err != nil || crf != 27 || !slices.Contains(*tries, 28) {
+		t.Errorf("CRF %d, want 27 (tries %v), %v", crf, *tries, err)
+	}
+	// Plain falling sizes: the highest passing CRF.
+	s, _ = curveSearcher(o, mean, func(c int) int64 { return int64(1000 * (70 - c)) }, func(int) float64 { return 1 })
+	if crf, _, _, err := s.quality(context.Background(), o.MinCRF, o.MaxCRF, 22); err != nil || crf != 28 {
+		t.Errorf("CRF %d, %v", crf, err)
 	}
 }

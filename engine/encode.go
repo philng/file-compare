@@ -1229,6 +1229,14 @@ func (s *searcher) search(ctx context.Context, lo, hi, start int) (int, sampleRe
 	if best < 0 {
 		return -1, s.tried[low], nil
 	}
+	// A higher CRF is a smaller file, so the highest passing CRF is the
+	// smallest passing file. Should the sample sizes say otherwise (a
+	// quirk of the encoder at neighbouring CRFs), the smallest wins.
+	for crf, r := range s.tried {
+		if b := s.tried[best]; s.passes(r) && r.sizes.Enc > 0 && (r.sizes.Enc < b.sizes.Enc || r.sizes.Enc == b.sizes.Enc && crf > best) {
+			best = crf
+		}
+	}
 	return best, s.tried[best], nil
 }
 
