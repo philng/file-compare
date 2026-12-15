@@ -73,7 +73,7 @@ func TestEncodeCommand(t *testing.T) {
 		t.Fatalf("exit %d: %s\n%s", code, stderr.String(), stdout.String())
 	}
 	s := stdout.String()
-	for _, want := range []string{"target VMAF 93", "CRF speed   VMAF worst 5%", "  30     6  93.00    91.00", "→   30     4  93.00", "Encoded: CRF 30 (search), VMAF 93.0", "checked on every 5th frame: VMAF 93.00, worst 5% 91.00", "Encoded:        1", "Skipped:        1"} {
+	for _, want := range []string{"target VMAF 93", "CRF  speed    VMAF  worst 5%", " 30      4   93.00     91.00", "→  30      4   93.00", "Encoded: CRF 30 (search), VMAF 93.0", "checked on every 5th frame: VMAF 93.00, worst 5% 91.00", "Encoded:        1", "Skipped:        1"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in:\n%s", want, s)
 		}
@@ -95,11 +95,11 @@ func TestEncodeToggleAndPresets(t *testing.T) {
 		want []string
 		not  []string
 	}{
-		{"fixed crf turns search off", []string{"-crf", "27"}, []string{"-crf 27", "film-grain=8", "-preset 6"}, []string{"libvmaf"}},
+		{"fixed crf turns search off", []string{"-crf", "27"}, []string{"-crf 27", "film-grain=8", "-preset 4"}, []string{"libvmaf"}},
 		{"target 0 uses preset crf", []string{"-target-vmaf", "0"}, []string{"-crf 30"}, []string{"libvmaf"}},
-		{"small preset", []string{"-preset", "small", "-crf", "30"}, []string{"-preset 6", "film-grain=8"}, []string{"libvmaf"}},
+		{"small preset", []string{"-preset", "small", "-crf", "30"}, []string{"-preset 4", "film-grain=8"}, []string{"libvmaf"}},
 		{"override speed and grain", []string{"-preset", "small", "-speed", "8", "-film-grain", "0", "-crf", "30"}, []string{"-preset 8", "enable-variance-boost=1 "}, []string{"film-grain"}},
-		{"search", nil, []string{"libvmaf", "-preset 6"}, nil},
+		{"search", nil, []string{"libvmaf", "-preset 4"}, nil},
 		{"speed 6", []string{"-speed", "6", "-crf", "30"}, []string{"-preset 6"}, nil},
 		{"keep real grain", []string{"-film-grain", "keep", "-crf", "30"}, []string{"enable-tf=0"}, []string{"film-grain="}},
 		{"batch off", []string{"-batch=false"}, []string{"libvmaf"}, nil},
@@ -231,7 +231,7 @@ func TestEncodeEstimate(t *testing.T) {
 		t.Fatalf("exit %d: %s\n%s", code, stderr.String(), stdout.String())
 	}
 	s := stdout.String()
-	for _, want := range []string{"DRY RUN", "[1/2] film.mkv", "[2/2] show/e2.mkv", "CRF speed   VMAF worst 5%", "→   30     4  93.00",
+	for _, want := range []string{"DRY RUN", "[1/2] film.mkv", "[2/2] show/e2.mkv", "CRF  speed    VMAF  worst 5%", "→  30      4   93.00",
 		"Would encode",
 		"Estimate for the whole folder, from 2 tested file(s)", "Encode  4 files  1.15 MB -> about", "of encoding", "time/run  file", "  show/e2.mkv"} {
 		if !strings.Contains(s, want) {
@@ -373,7 +373,7 @@ func TestSearchLog(t *testing.T) {
 		b, _ := os.ReadFile(logs[len(logs)-1])
 		what := map[bool]string{true: "Estimate searches", false: "Encode searches"}[args != nil]
 		result := map[bool]string{true: "Would encode: CRF 30 (search), speed 4, VMAF 93.00, about", false: "Encoded: CRF 30 (search), speed 4"}[args != nil]
-		for _, want := range []string{what, "[1/1] a.mkv", "CRF speed   VMAF worst 5%", "✓ pass", "→   30     4  93.00", result} {
+		for _, want := range []string{what, "[1/1] a.mkv", "CRF  speed    VMAF  worst 5%", "✓ pass", "→  30      4   93.00", result} {
 			if !strings.Contains(string(b), want) {
 				t.Errorf("%v: log lacks %q:\n%s", args, want, b)
 			}

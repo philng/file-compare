@@ -3,8 +3,11 @@ package engine
 import (
 	"bufio"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -53,6 +56,9 @@ func (l *SearchLog) Event(e EncodeEvent) {
 	switch e.Kind {
 	case EncodeJobStarted:
 		fmt.Fprintf(l.w, "\n[%d/%d] %s (%s)\n", e.Index, e.Total, e.Job.Name(), HumanSize(e.Job.Source.Size))
+		if g := TestedFileLine(e); g != "" {
+			fmt.Fprintf(l.w, "  %s\n", g)
+		}
 		l.cur = nil
 	case EncodeSearchStep, EncodeSearchDone:
 		if l.cur != e.Job {
@@ -60,6 +66,12 @@ func (l *SearchLog) Event(e EncodeEvent) {
 			fmt.Fprintf(l.w, "  %s\n", SearchTableHeader())
 		}
 		fmt.Fprintf(l.w, "  %s\n", SearchRow(e))
+	case EncodeSearchNote:
+		if l.cur != e.Job {
+			l.cur = e.Job
+			fmt.Fprintf(l.w, "  %s\n", SearchTableHeader())
+		}
+		fmt.Fprintf(l.w, "  %s\n", SearchNoteLine(e, nil))
 	case EncodeRecheck:
 		fmt.Fprintf(l.w, "    close to the threshold: re-checking CRF %d with %.0f more samples\n", e.CRF, e.Percent)
 	case EncodeJobFinished:
@@ -126,4 +138,33 @@ func settledSuffix(j *EncodeJob) string {
 		return ""
 	}
 	return "; " + j.Settled
+}
+
+// TestedFileLine describes the file an estimate tests for its batch
+// group, from its EncodeJobStarted event: codec, picture size, frame
+// rate, HDR and bitrate; "" for other events.
+func TestedFileLine(e EncodeEvent) string {
+	if !e.Tested || e.Job == nil || e.Job.Info == nil {
+		return ""
+	}
+	in := e.Job.Info
+	parts := []string{in.Codec, fmt.Sprintf("%d×%d", in.Width, in.Height)}
+	if in.FrameRate > 0 {
+		parts = append(parts, strconv.FormatFloat(math.Round(in.FrameRate*1000)/1000, 'f', -1, 64)+" fps")
+	}
+	if in.HDR() {
+		parts = append(parts, "HDR")
+	} else {
+		parts = append(parts, "SDR")
+	}
+	if in.Duration > 0 && e.Job.Source != nil {
+		parts = append(parts, fmt.Sprintf("%.1f Mb/s", float64(e.Job.Source.Size)*8/in.Duration/1e6))
+	}
+	if bpp := BitsPerPixel(e.Job.Source.Size, in); bpp > 0 {
+		parts = append(parts, fmt.Sprintf("%.3f bits per pixel", bpp))
+	}
+	if in.Duration > 0 {
+		parts = append(parts, ShortDuration(time.Duration(in.Duration*float64(time.Second))))
+	}
+	return "tested file: " + strings.Join(parts, ", ")
 }

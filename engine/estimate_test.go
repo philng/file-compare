@@ -111,7 +111,7 @@ func TestSearchTable(t *testing.T) {
 	step := EncodeEvent{Kind: EncodeSearchStep, Job: j, CRF: 30, SVTSpeed: 4, VMAF: 93.456, LowVMAF: 90.1,
 		Bytes: 400 << 20, Time: 42*time.Minute + 5*time.Second, Ratio: 1.4}
 	row := SearchRow(step)
-	for _, want := range []string{"  30     4  93.46    90.10", "400.00 MB", "40%", "42m05s", "1.4×"} {
+	for _, want := range []string{" 30      4   93.46     90.10", "400.00 MB", "40%", "42m05s", "1.4×"} {
 		if !strings.Contains(row, want) {
 			t.Errorf("row %q lacks %q", row, want)
 		}
@@ -129,7 +129,7 @@ func TestSearchTable(t *testing.T) {
 		t.Error(r)
 	}
 	done.CRF, done.Stage = -1, "VMAF 93 not reached even at CRF 10"
-	if r := SearchRow(done); r != "→    –  VMAF 93 not reached even at CRF 10" {
+	if r := SearchRow(done); r != "→   –  VMAF 93 not reached even at CRF 10" {
 		t.Errorf("%q", r)
 	}
 	for d, want := range map[time.Duration]string{45 * time.Second: "45s", 12*time.Minute + 2*time.Second: "12m02s", 65 * time.Minute: "1h05m"} {
@@ -204,7 +204,7 @@ func TestEstimateTableAligned(t *testing.T) {
 // it didn't; the failing score is marked for colouring.
 func TestSearchRowResult(t *testing.T) {
 	j := &EncodeJob{Source: &FileEntry{Rel: "a.mkv", Size: 1000}}
-	if h := SearchTableHeader(); !strings.HasSuffix(h, "time/run result") {
+	if h := SearchTableHeader(); !strings.HasSuffix(h, "time/run  result") {
 		t.Errorf("header %q", h)
 	}
 	for _, tc := range []struct {
@@ -234,7 +234,44 @@ func TestSearchRowResult(t *testing.T) {
 	// The result lines up under its header, with a note after it.
 	e := EncodeEvent{Kind: EncodeSearchDone, Job: j, CRF: 30, SVTSpeed: 6, MeanPass: true, LowPass: true, Stage: "highest CRF reaching VMAF 93"}
 	h, row := SearchTableHeader(), SearchRow(e)
-	if col := strings.Index(h, "result"); !strings.HasPrefix(string([]rune(row)[col:]), "✓ pass       highest CRF") {
+	if col := strings.Index(h, "result"); !strings.HasPrefix(string([]rune(row)[col:]), "✓ pass      highest CRF") {
 		t.Errorf("\n%s\n%s", h, row)
+	}
+}
+
+// Every column of the search and estimate tables ends where its header
+// ends, whatever the values' widths, and the columns are set off by the
+// same gap.
+func TestTablesLineUp(t *testing.T) {
+	ends := func(line string) []int {
+		var out []int
+		r := []rune(line)
+		for i := range r {
+			if r[i] != ' ' && (i+1 == len(r) || r[i+1] == ' ') {
+				out = append(out, i)
+			}
+		}
+		return out
+	}
+	j := &EncodeJob{Source: &FileEntry{Rel: "a.mkv", Size: 1 << 40}, Info: &MediaInfo{Duration: 7200}}
+	h := ends(SearchTableHeader())
+	h = append(h[:3], h[4:]...) // "worst 5%" is two words
+	h = append(h[:5], h[6:]...) // and "size %"
+	for _, e := range []EncodeEvent{
+		{Kind: EncodeSearchStep, Job: j, CRF: 9, SVTSpeed: 4, VMAF: 100, LowVMAF: 9.5, Bytes: 1023 << 30, Time: 99 * time.Hour, Ratio: 49.5, MeanPass: true, LowPass: true},
+		{Kind: EncodeSearchStep, Job: j, CRF: 45, SVTSpeed: 13, VMAF: 93.4, LowVMAF: 88, Bytes: 5 << 20, Time: 5 * time.Second, Ratio: 0.1, Why: "start (suits 1080p)"},
+	} {
+		row := []rune(SearchRow(e))
+		for i, col := range h[:8] { // the stat columns are right-aligned
+			if row[col] == ' ' || row[col+1] != ' ' {
+				t.Errorf("column %d doesn't end at %d, as its header does:\n%s\n%s", i, col, SearchTableHeader(), string(row))
+			}
+		}
+		if at := strings.Index(SearchTableHeader(), "result"); row[at] != '✓' && row[at] != '✗' {
+			t.Errorf("result not under its header:\n%s\n%s", SearchTableHeader(), string(row))
+		}
+	}
+	if !strings.Contains(SearchTableHeader(), "CRF  speed    VMAF  worst 5%") {
+		t.Errorf("uneven gaps: %q", SearchTableHeader())
 	}
 }

@@ -256,18 +256,22 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 		j.Speed, j.Settled, j.lost = e.Speed, e.Settled, e.Lost
 		j.TimeRatio = e.TimeRatio
 		b.remember(group, e.CRF, e.Speed, e.Lost)
+		emit(EncodeEvent{Kind: EncodeSearchNote, Stage: fmt.Sprintf("from the cache: CRF %d at speed %d, found by an earlier run with the same settings", e.CRF, e.Speed)})
 		return e.CRF, nil
 	}
 
 	// The search starts from the group's CRF when an earlier file of the
 	// group settled, else from a CRF suited to the size.
 	start, from := SearchStartCRF(j.Info), FromSearch
+	why := fmt.Sprintf("start (suits %s)", ResolutionClass(j.Info.Width, j.Info.Height))
 	if g, known := b.groups[group]; o.Batch && known {
 		start, from = g.CRF, FromBatch
+		why = "start (the CRF its batch group landed on)"
 	}
 	// Speed costs measured on earlier files can tell, without a try, that
 	// this file would go well over its time budget at the speed asked for.
 	// Likewise, that a slower speed fits with room to spare.
+	origSpeed := o.Preset
 	baseSpeed, baseRatio := o.Preset, 0.0
 	if o.MaxEncodeRatio > 0 && !o.FixedSpeed {
 		limit := o.EncodeRatioLimit(j.Source.Size)
@@ -294,7 +298,10 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 	if err != nil {
 		return 0, err
 	}
-	s := &searcher{o: o, info: j.Info, samples: samples, work: work, grain: j.FilmGrain, emit: emit, tried: map[int]sampleResult{},
+	if o.Preset != origSpeed {
+		emit(EncodeEvent{Kind: EncodeSearchNote, Stage: speedPredictionNote(origSpeed, o.Preset, baseRatio, o.EncodeRatioLimit(j.Source.Size))})
+	}
+	s := &searcher{o: o, info: j.Info, samples: samples, work: work, grain: j.FilmGrain, emit: emit, tried: map[int]sampleResult{}, why: why,
 		keep: wholeFileSample(o, j.Info), subsample: searchSubsample, fileBytes: j.Source.Size,
 		measured:  func(speed int, r sampleResult) { b.measured(speed, r, j.Info) },
 		loses:     func(r sampleResult) bool { return clearLoss(o, j.Source.Size, r.sizes, j.Info) },
@@ -456,4 +463,14 @@ func (b *batchState) predictRatio(speed int, info *MediaInfo) (float64, bool) {
 		return 0, false
 	}
 	return c.Seconds / c.Pixels * pixelRate(info), true
+}
+
+// speedPredictionNote explains a search that starts at another speed
+// than the one asked for, because of the speed costs measured on earlier
+// files.
+func speedPredictionNote(asked, start int, askedRatio, limit float64) string {
+	if start > asked {
+		return fmt.Sprintf("speed %d → %d before the first try: earlier files predict about %.1f× the running time at speed %d (budget %.3g×)", asked, start, askedRatio, asked, limit)
+	}
+	return fmt.Sprintf("speed %d → %d before the first try: earlier files predict it fits the %.3g× budget", asked, start, limit)
 }

@@ -28,7 +28,7 @@ func TestEncodeRunningShowsSearchTable(t *testing.T) {
 		}
 	}
 	s := screen(m)
-	for _, want := range []string{"worst 5%", "time/run", "  30     4  94.10", "410.00 MB", "41%", "42m00s", "1.4×", "→   30", "highest CRF reaching VMAF 93"} {
+	for _, want := range []string{"worst 5%", "time/run", " 30      4   94.10", "410.00 MB", "41%", "42m00s", "1.4×", "→  30", "highest CRF reaching VMAF 93"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q:\n%s", want, s)
 		}

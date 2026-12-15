@@ -52,6 +52,8 @@ type encodeState struct {
 	index   int
 	total   int
 	steps   []engine.EncodeEvent
+	// group describes the file an estimate tests for its batch group.
+	group   string
 	prog    engine.EncodeEvent
 	stage   engine.EncodeEvent // what the quality search is running
 	done    float64            // of the current file, 0 to 1
@@ -182,11 +184,12 @@ func (m Model) updateEncode(msg tea.Msg) (Model, tea.Cmd, bool) {
 		switch e.Kind {
 		case engine.EncodeJobStarted:
 			m.enc.current, m.enc.index, m.enc.steps, m.enc.prog = e.Job, e.Index, nil, engine.EncodeEvent{}
+			m.enc.group = engine.TestedFileLine(e)
 			if m.enc.estimating {
 				m.enc.total = e.Total
 			}
 			m.enc.stage, m.enc.done = engine.EncodeEvent{}, 0
-		case engine.EncodeSearchStep, engine.EncodeSearchDone, engine.EncodeRecheck:
+		case engine.EncodeSearchStep, engine.EncodeSearchDone, engine.EncodeRecheck, engine.EncodeSearchNote:
 			m.enc.steps = append(m.enc.steps, e)
 			m.enc.stage = engine.EncodeEvent{}
 		case engine.EncodeStage:
@@ -362,12 +365,18 @@ func (m Model) renderEncode(b *strings.Builder) {
 		if j == nil {
 			b.WriteString("Starting…\n\n")
 		} else {
-			fmt.Fprintf(b, "%d/%d  %s  %s\n\n", m.enc.index, m.enc.total, j.Name(), dimStyle.Render(engine.HumanSize(j.Source.Size)))
+			fmt.Fprintf(b, "%d/%d  %s  %s\n", m.enc.index, m.enc.total, j.Name(), dimStyle.Render(engine.HumanSize(j.Source.Size)))
+			if m.enc.group != "" {
+				b.WriteString(dimStyle.Render(m.enc.group) + "\n")
+			}
+			b.WriteString("\n")
 			if len(m.enc.steps) > 0 {
 				b.WriteString(engine.StyledSearchHeader(tableStyle) + "\n")
 			}
 			for _, s := range m.enc.steps {
 				switch s.Kind {
+				case engine.EncodeSearchNote:
+					b.WriteString(engine.SearchNoteLine(s, tableStyle) + "\n")
 				case engine.EncodeRecheck:
 					b.WriteString(warnStyle.Render(fmt.Sprintf("Close to the %g%% threshold: re-checking CRF %d with %.0f more samples", m.opts.ThresholdPercent, s.CRF, s.Percent)) + "\n")
 				default:

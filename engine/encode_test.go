@@ -78,7 +78,7 @@ func fixedCRF(crf int) EncodeOptions {
 
 func TestPresets(t *testing.T) {
 	c, err := EncodeOptionsFor(PresetSmall)
-	if err != nil || c.Preset != 6 || c.TargetVMAF != 93 || c.FilmGrain != 8 || c.KeyframeSeconds != 10 ||
+	if err != nil || c.Preset != 4 || c.FixedSpeed || c.TargetVMAF != 93 || c.FilmGrain != 8 || c.KeyframeSeconds != 10 ||
 		c.MaxEncodeRatio != 4 || c.EncodeRatioPerGB != 2 || c.MinCRF != 10 || c.MaxCRF != 45 || !reflect.DeepEqual(c, DefaultEncodeOptions()) {
 		t.Errorf("small = %+v, %v", c, err)
 	}
@@ -86,7 +86,7 @@ func TestPresets(t *testing.T) {
 		t.Errorf("default = %+v, %v", d, err)
 	}
 	st, err := EncodeOptionsFor(PresetStrict)
-	if err != nil || st.Preset != 6 || st.TargetVMAF != 94 || st.MaxEncodeRatio != 6 || st.EncodeRatioPerGB != 2 || st.CloseEnoughVMAF <= 0 {
+	if err != nil || st.Preset != 4 || st.TargetVMAF != 94 || st.MaxEncodeRatio != 6 || st.EncodeRatioPerGB != 2 || st.CloseEnoughVMAF <= 0 {
 		t.Errorf("strict = %+v, %v", st, err)
 	}
 	if _, err := EncodeOptionsFor("tiny"); err == nil {
@@ -225,7 +225,7 @@ func TestFixedCRFEncode(t *testing.T) {
 	}
 	a := strings.Join(full[0], " ")
 	for _, want := range []string{
-		"-c:v libsvtav1", "-preset 6", "-crf 30", "-pix_fmt yuv420p10le",
+		"-c:v libsvtav1", "-preset 4", "-crf 30", "-pix_fmt yuv420p10le",
 		"-g 240", // 23.976 fps × 10 s
 		"-svtav1-params tune=0:enable-variance-boost=1:film-grain=8",
 		"-map 0:v:1", // the main video, not the cover art

@@ -151,7 +151,7 @@ func DefaultEncodeOptions() EncodeOptions {
 func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 	o := EncodeOptions{
 		FFmpeg: "ffmpeg", FFprobe: "ffprobe",
-		Preset: 6, TargetVMAF: 93, LowVMAFMargin: 5, CRF: 30, MinCRF: 10, MaxCRF: 45,
+		Preset: 4, TargetVMAF: 93, LowVMAFMargin: 5, CRF: 30, MinCRF: 10, MaxCRF: 45,
 		CloseEnoughVMAF: 0.25, MaxEncodeRatio: 4, EncodeRatioPerGB: 2,
 		MinSizeBytes: 50 << 20, LeanBitsPerPixel: 0.05,
 		FilmGrain: 8, KeyframeSeconds: 10,
@@ -163,7 +163,7 @@ func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 	case PresetStrict:
 		o.TargetVMAF, o.MaxEncodeRatio = 94, 6
 	case removedPresetFast:
-		return o, errors.New("the fast preset was removed in 0.4.1: small now encodes at speed 6, as fast did")
+		return o, errors.New("the fast preset was removed in 0.4.1: small starts at speed 4 and goes faster when a file needs it")
 	default:
 		return o, fmt.Errorf("unknown preset %q (choose small or strict)", p)
 	}
@@ -227,9 +227,9 @@ func (o EncodeOptions) Mode() string {
 		m := fmt.Sprintf("target VMAF %g, worst 5%% of frames ≥ %g (CRF %d–%d), speed %d, film grain %s", o.TargetVMAF, o.TargetVMAF-o.LowVMAFMargin, o.MinCRF, o.MaxCRF, o.Preset, grain)
 		if o.MaxEncodeRatio > 0 {
 			if o.EncodeRatioPerGB > 0 {
-				m += fmt.Sprintf(", time budget %g× the running time per GiB of original (%g×–%g×), slowest speed that fits", o.EncodeRatioPerGB, min(minEncodeRatio, o.MaxEncodeRatio), o.MaxEncodeRatio)
+				m += fmt.Sprintf(", time budget %g× the running time per GiB of original (%g×–%g×), faster speeds past it", o.EncodeRatioPerGB, min(minEncodeRatio, o.MaxEncodeRatio), o.MaxEncodeRatio)
 			} else {
-				m += fmt.Sprintf(", time budget %g× the running time, slowest speed that fits", o.MaxEncodeRatio)
+				m += fmt.Sprintf(", time budget %g× the running time, faster speeds past it", o.MaxEncodeRatio)
 			}
 		}
 		if o.CheckEvery > 0 {
@@ -491,6 +491,9 @@ const (
 	// EncodeCheck reports progress of the quality check of the finished
 	// file (Percent; Stage says which frames).
 	EncodeCheck
+	// EncodeSearchNote explains a turn the search took between CRF tries
+	// (Stage): a change of speed and why, a result from the cache, a stop.
+	EncodeSearchNote
 )
 
 // EncodeEvent reports progress during RunEncode. Like Event it carries no
@@ -507,6 +510,12 @@ type EncodeEvent struct {
 	// Stage describes an EncodeStage, e.g. "encoding sample 2 of 4", or
 	// why an EncodeSearchDone picked its CRF.
 	Stage string
+	// Tested marks an estimate's EncodeJobStarted: the file is tested
+	// for its batch group (see TestedFileLine).
+	Tested bool
+	// Why says, for an EncodeSearchStep, why the search tried this CRF,
+	// e.g. "start (start CRF 30)" or "between CRF 30 ✓ and 42 ✗".
+	Why string
 	// For EncodeSearchStep and EncodeSearchDone: the SVT-AV1 speed, the
 	// whole AV1 file predicted from the samples, and its encode time, also
 	// as a multiple of the running time. AllFrames says the scores are
@@ -1255,6 +1264,8 @@ type searcher struct {
 	// from, from the speed costs measured so far.
 	speedFactor func(from, to int) (float64, bool)
 	lost        bool
+	// why is the reason for the next CRF tried, for its search row.
+	why string
 	// subsample, above 1, scores only every subsample-th frame while
 	// searching, which is about that much faster; quality then scores
 	// its final pick on every frame.
@@ -1291,6 +1302,12 @@ func (s *searcher) search(ctx context.Context, lo, hi, start int) (int, sampleRe
 	low := lo
 	best := -1
 	mid := min(max(start, lo), hi)
+	if s.why == "" {
+		s.why = "start"
+	}
+	if mid != start {
+		s.why += fmt.Sprintf(", kept within CRF %d–%d", lo, hi)
+	}
 	s.expect = s.trials + min(4, rangeTrials(lo, hi))
 	same, lastPass := 0, false
 	for lo <= hi {
@@ -1301,6 +1318,7 @@ func (s *searcher) search(ctx context.Context, lo, hi, start int) (int, sampleRe
 		pass := s.passes(r)
 		if !pass && s.loses != nil && s.loses(r) {
 			s.lost = true
+			s.note(fmt.Sprintf("CRF %d fails the target and would already lose the comparison: lower CRFs are only bigger, so the search stops", mid))
 			return mid, r, errLoses
 		}
 		// Far over the budget on the first try: no CRF will bring it in
@@ -1310,6 +1328,7 @@ func (s *searcher) search(ctx context.Context, lo, hi, start int) (int, sampleRe
 		}
 		if pass && s.slack(r) < s.o.CloseEnoughVMAF {
 			best = mid
+			s.note(fmt.Sprintf("CRF %d passes by less than %g: close enough, the search stops", mid, s.o.CloseEnoughVMAF))
 			break
 		}
 		if pass {
@@ -1331,8 +1350,9 @@ func (s *searcher) search(ctx context.Context, lo, hi, start int) (int, sampleRe
 		// other side each time (see guess), and in the end bisects.
 		if same >= 3 && best >= 0 && s.failSeen() {
 			mid, same = (lo+hi)/2, 0
+			s.why = fmt.Sprintf("halfway between CRF %d and %d (guesses kept landing on one side)", lo, hi)
 		} else {
-			mid = s.guess(lo, hi, same, pass)
+			mid, s.why = s.guess(lo, hi, same, pass)
 		}
 		s.expect = s.trials + min(2, rangeTrials(lo, hi))
 	}
@@ -1500,8 +1520,16 @@ func (s *searcher) quality(ctx context.Context, lo, hi, start int) (crf int, r s
 		}
 		// Search again, faster, from the CRF tried: the time hardly
 		// depends on the CRF, the CRF found hardly on the speed.
-		s.o.Preset = min(s.o.Preset+2, maxAutoSpeed)
+		faster := min(s.o.Preset+2, maxAutoSpeed)
+		over := "over"
+		if errors.Is(err, errTooSlow) {
+			over = "far over, on the first try,"
+		}
+		s.note(fmt.Sprintf("speed %d → %d: CRF %d would take about %.1f× the running time at speed %d, %s the %.3g× budget; searching again from CRF %d",
+			s.o.Preset, faster, crf, encodeRatio(r), s.o.Preset, over, s.o.EncodeRatioLimit(s.fileBytes), crf))
+		s.o.Preset = faster
 		s.tried, s.trials, start = map[int]sampleResult{}, 0, crf
+		s.why = fmt.Sprintf("start at speed %d, from the CRF found at %d", faster, faster-2)
 	}
 	if s.o.Preset != from {
 		note = fmt.Sprintf("speed %d: speed %d would take about %.1f× the running time (budget %.3g×)", s.o.Preset, from, fromRatio, s.o.EncodeRatioLimit(s.fileBytes))
@@ -1515,13 +1543,21 @@ func (s *searcher) quality(ctx context.Context, lo, hi, start int) (crf int, r s
 			tried              map[int]sampleResult
 			r                  sampleResult
 		}{s.o.Preset, s.trials, crf, s.tried, r}
+		s.note(fmt.Sprintf("speed %d → %d: time to spare, about %.1f× the running time at speed %d (budget %.3g×); searching again from CRF %d",
+			s.o.Preset, s.o.Preset-2, encodeRatio(r), s.o.Preset, s.o.EncodeRatioLimit(s.fileBytes), crf))
 		s.o.Preset -= 2
 		s.tried, s.trials = map[int]sampleResult{}, 0
+		s.why = fmt.Sprintf("start at speed %d, from the CRF found at %d", s.o.Preset, s.o.Preset+2)
 		c2, r2, err2 := s.search(ctx, lo, hi, crf)
 		if err2 != nil && !errors.Is(err2, errTooSlow) && !errors.Is(err2, errLoses) {
 			return 0, r2, note, err2
 		}
 		if err2 != nil || c2 < 0 || encodeRatio(r2) > s.o.EncodeRatioLimit(s.fileBytes) {
+			why := "it misses the target"
+			if err2 == nil && c2 >= 0 {
+				why = fmt.Sprintf("it would take about %.1f× the running time", encodeRatio(r2))
+			}
+			s.note(fmt.Sprintf("speed %d doesn't fit (%s): back to speed %d at CRF %d", s.o.Preset, why, keep.speed, keep.crf))
 			s.o.Preset, s.trials, crf, s.tried, r = keep.speed, keep.trials, keep.crf, keep.tried, keep.r
 			s.lost = false
 			break
@@ -1544,6 +1580,7 @@ func (s *searcher) quality(ctx context.Context, lo, hi, start int) (crf int, r s
 	// that holds.
 	for !s.passes(r) && crf > lo {
 		crf--
+		s.why = fmt.Sprintf("CRF %d fell short on every frame: one lower", crf+1)
 		if _, err := s.try(ctx, crf); err != nil {
 			return 0, r, note, err
 		}
@@ -1557,7 +1594,7 @@ func (s *searcher) quality(ctx context.Context, lo, hi, start int) (crf int, r s
 // stepEvent reports a CRF tried, with its predicted size and time.
 func (s *searcher) stepEvent(kind EncodeEventKind, crf int, r sampleResult) EncodeEvent {
 	e := EncodeEvent{Kind: kind, CRF: crf, VMAF: r.vmaf, LowVMAF: r.low, Percent: r.percent, Done: s.done,
-		SVTSpeed: s.o.Preset, Ratio: encodeRatio(r), AllFrames: !r.subsampled,
+		SVTSpeed: s.o.Preset, Ratio: encodeRatio(r), AllFrames: !r.subsampled, Why: s.why,
 		MeanPass: r.vmaf >= s.o.TargetVMAF, LowPass: r.low >= s.o.TargetVMAF-s.o.LowVMAFMargin}
 	if s.info != nil {
 		e.Bytes = r.sizes.predictBytes(s.fileBytes, s.info.Duration)
@@ -1577,6 +1614,9 @@ func (s *searcher) rescore(ctx context.Context, crf int) (sampleResult, error) {
 		full := s.measureFull(s.o, crf)
 		r.vmaf, r.low, r.subsampled = full.vmaf, full.low, false
 		s.tried[crf] = r
+		s.why = "the pick, scored again on every frame"
+		s.emit(s.stepEvent(EncodeSearchStep, crf, r))
+		s.why = ""
 		return r, nil
 	}
 	files := r.scratch
@@ -1596,7 +1636,9 @@ func (s *searcher) rescore(ctx context.Context, crf int) (sampleResult, error) {
 	}
 	r.vmaf, r.low, r.scratch, r.subsampled = mean(frames), percentile(frames, 5), nil, false
 	s.tried[crf] = r
+	s.why = "the pick, scored again on every frame"
 	s.emit(s.stepEvent(EncodeSearchStep, crf, r))
+	s.why = ""
 	return r, nil
 }
 
@@ -1654,6 +1696,13 @@ func SearchStartCRF(info *MediaInfo) int {
 // creep up on it one side at a time.
 const bracketAim = 0.2
 
+// note reports a turn the search took, for its table and log.
+func (s *searcher) note(text string) {
+	if s.emit != nil {
+		s.emit(EncodeEvent{Kind: EncodeSearchNote, Stage: text})
+	}
+}
+
 // failSeen reports whether any CRF tried so far failed.
 func (s *searcher) failSeen() bool {
 	for _, r := range s.tried {
@@ -1670,8 +1719,12 @@ func (s *searcher) failSeen() bool {
 // one try at fallbackSlope, aiming bracketAim past the target.
 // same > 0 says the last tries all landed on one side (passed, or
 // failed): the other side's score then counts for less, by half each
-// time, so the guess moves towards it (the Illinois method).
-func (s *searcher) guess(lo, hi, same int, lastPassed bool) int {
+// time, so the guess moves towards it (the Illinois method). It also
+// says why the search tries that CRF next.
+func (s *searcher) guess(lo, hi, same int, lastPassed bool) (int, string) {
+	mid := func(why string) (int, string) {
+		return (lo + hi) / 2, fmt.Sprintf("halfway between CRF %d and %d (%s)", lo, hi, why)
+	}
 	crfs := make([]int, 0, len(s.tried))
 	for crf := range s.tried {
 		crfs = append(crfs, crf)
@@ -1699,11 +1752,12 @@ func (s *searcher) guess(lo, hi, same int, lastPassed bool) int {
 			sa *= w
 		}
 		if sa-sb <= 0 {
-			return (lo + hi) / 2
+			return mid("scores don't fall as the CRF rises")
 		}
 		// Rounded, not floored: the next try then tends to land just
 		// past the answer as often as just before it.
-		return clampGuess(float64(pass)+sa/(sa-sb)*float64(fail-pass)+0.5, lo, hi)
+		return clampGuess(float64(pass)+sa/(sa-sb)*float64(fail-pass)+0.5, lo, hi),
+			fmt.Sprintf("interpolated between CRF %d ✓ and %d ✗", pass, fail)
 	case fail < 0: // all passed: look higher, aiming for a fail
 		aim = -bracketAim
 		if len(crfs) >= 2 {
@@ -1719,16 +1773,20 @@ func (s *searcher) guess(lo, hi, same int, lastPassed bool) int {
 			a, b = crfs[0], -1
 		}
 	}
+	side := "all passed so far: aiming higher, for a fail"
+	if aim > 0 {
+		side = "all failed so far: aiming lower, for a pass"
+	}
 	sa := s.slack(s.tried[a])
 	if b < 0 {
 		step := math.Max(-maxGuessStep, math.Min(maxGuessStep, (sa-aim)/fallbackSlope))
-		return clampGuess(float64(a)+step, lo, hi)
+		return clampGuess(float64(a)+step, lo, hi), fmt.Sprintf("%s (%+.2f from the target at CRF %d)", side, sa, a)
 	}
 	sb := s.slack(s.tried[b])
 	if sa <= sb { // scores not falling as the CRF rises: no line to follow
-		return (lo + hi) / 2
+		return mid("scores don't fall as the CRF rises")
 	}
-	return clampGuess(float64(a)+(sa-aim)/(sa-sb)*float64(b-a), lo, hi)
+	return clampGuess(float64(a)+(sa-aim)/(sa-sb)*float64(b-a), lo, hi), fmt.Sprintf("%s (extrapolated from CRF %d and %d)", side, a, b)
 }
 
 // clampGuess rounds a predicted CRF down, into lo..hi.
@@ -1792,6 +1850,7 @@ func (s *searcher) try(ctx context.Context, crf int) (sampleResult, error) {
 			s.measured(s.o.Preset, r)
 		}
 		s.emit(s.stepEvent(EncodeSearchStep, crf, r))
+		s.why = ""
 		return r, nil
 	}
 	var frames []float64
@@ -1839,6 +1898,7 @@ func (s *searcher) try(ctx context.Context, crf int) (sampleResult, error) {
 	}
 	s.done = math.Max(s.done, float64(s.trials)/float64(max(s.expect, s.trials+1)))
 	s.emit(s.stepEvent(EncodeSearchStep, crf, r))
+	s.why = ""
 	return r, nil
 }
 
