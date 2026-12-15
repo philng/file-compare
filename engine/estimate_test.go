@@ -275,3 +275,81 @@ func TestTablesLineUp(t *testing.T) {
 		t.Errorf("uneven gaps: %q", SearchTableHeader())
 	}
 }
+
+// Every CRF a search measures is kept, so an estimate at another target
+// picks from them and encodes only what it lacks; it compares itself with
+// the estimate before, and predicts other targets without encoding.
+func TestEstimatesReuseMeasurements(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000)
+	opts, cmds := fakeOptions(t, fakeDefaults()) // target 95: CRF 30
+	opts.AlwaysEncode = true
+	estimate := func(o2 EncodeOptions) (*EncodeEstimate, string) {
+		t.Helper()
+		plan, err := BuildEncodePlan(o, n, "", o2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		est, err := EstimateEncode(context.Background(), plan, EstimateOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		WriteEstimate(&out, est, nil)
+		return est, out.String()
+	}
+	first, out := estimate(opts)
+	if first.Reused != 0 || first.Ran == 0 || first.Previous != nil || strings.Contains(out, "Compared with") {
+		t.Fatalf("first: %d reused, %d ran:\n%s", first.Reused, first.Ran, out)
+	}
+	// The what-if table: CRF 30 passes 94 too, but only 34 was tried
+	// above it, so the file could be smaller there; 96 is met by a lower
+	// CRF the search tried on its way, at a bigger size.
+	w := first.WhatIf
+	if len(w) != 5 || !w[2].Current || w[2].Open != 0 || w[0].Open != 1 || w[0].Bytes != w[2].Bytes || w[4].Bytes <= w[2].Bytes || w[4].Missing != 0 {
+		t.Errorf("what-if %+v", w)
+	}
+	for _, want := range []string{"Other targets, from the measurements so far", "this estimate's target", "could be smaller: 1 group(s) not measured at higher CRFs"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in:\n%s", want, out)
+		}
+	}
+
+	// A lower target: no full-frame score is saved at a CRF above 30, so
+	// some tries are new, but the ones measured before are reused.
+	before := countVMAF(cmds())
+	lower := opts
+	lower.TargetVMAF = 94
+	second, out := estimate(lower)
+	if second.Reused == 0 || second.Tested[0].CRF != 32 {
+		t.Errorf("second: %d reused, %d ran, CRF %d", second.Reused, second.Ran, second.Tested[0].CRF)
+	}
+	if second.Previous == nil || second.Previous.Tested[0].CRF != 30 {
+		t.Fatalf("previous %+v", second.Previous)
+	}
+	for _, want := range []string{"Compared with the estimate of", "before ", "target VMAF 95", "now    target VMAF 94", "a.mkv: CRF 30 at speed 4", "-> CRF 32 at speed 4", "came from measurements saved by earlier searches"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in:\n%s", want, out)
+		}
+	}
+	ran := countVMAF(cmds()) - before
+
+	// Back to 95: every try is saved now, so nothing is encoded or scored
+	// (the cache's pick was replaced by the 94 search, so it searches).
+	before = countVMAF(cmds())
+	third, out := estimate(opts)
+	if third.Ran != 0 || countVMAF(cmds()) != before || third.Tested[0].CRF != 30 {
+		t.Errorf("third: %d reused, %d ran, %d scored (second scored %d), CRF %d", third.Reused, third.Ran, countVMAF(cmds())-before, ran, third.Tested[0].CRF)
+	}
+	if !strings.Contains(out, "same settings") && !strings.Contains(out, "now    target VMAF 95") {
+		t.Errorf("comparison:\n%s", out)
+	}
+
+	// Other encoder settings (film grain) measure something else: no reuse.
+	grain := opts
+	grain.FilmGrain = 20
+	if fourth, _ := estimate(grain); fourth.Reused != 0 {
+		t.Errorf("grain change reused %d", fourth.Reused)
+	}
+}

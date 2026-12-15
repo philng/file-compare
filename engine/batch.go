@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Batch search: similar files (episodes of a season, files from one source)
@@ -62,6 +63,101 @@ type crfCache struct {
 	// SpeedCost is the encode time measured per pixel of video at each
 	// speed (see speedCost), for picking the starting speed.
 	SpeedCost map[string]speedCost `json:"speed_cost,omitempty"`
+	// Points keeps every CRF a search measured on each file, by path
+	// relative to Original, so a search under other settings (target,
+	// floor, budget, close-enough margin) can pick from them and encode
+	// only the CRFs it lacks.
+	Points map[string]filePoints `json:"points,omitempty"`
+	// LastEstimate is the latest estimate, for the next one to compare
+	// with.
+	LastEstimate *EstimateRecord `json:"last_estimate,omitempty"`
+}
+
+// filePoints are the measurements of one file's samples, valid while the
+// file and the encoder settings (Encoder) are unchanged.
+type filePoints struct {
+	Size    int64         `json:"size"`
+	ModTime int64         `json:"mtime"`
+	Encoder string        `json:"encoder"`
+	Points  []samplePoint `json:"points"`
+}
+
+// samplePoint is one CRF's sample encodes at one speed: the scores, the
+// sizes and the encode time. AllFrames says the scores are from every
+// frame, not every 3rd.
+type samplePoint struct {
+	Speed     int         `json:"speed"`
+	CRF       int         `json:"crf"`
+	VMAF      float64     `json:"vmaf"`
+	LowVMAF   float64     `json:"low_vmaf"`
+	AllFrames bool        `json:"all_frames,omitempty"`
+	Sizes     sampleSizes `json:"samples"`
+	EncodeSec float64     `json:"encode_seconds"`
+}
+
+// encoderFingerprint captures the settings that change what a sample
+// encode at a given speed and CRF measures: the samples taken and the
+// encoder's own settings. The search settings (target, floor, range,
+// budget) are left out, so measurements outlive changes to them.
+func (o EncodeOptions) encoderFingerprint(grain int) string {
+	return fmt.Sprintf("p1 grain=%d kf=%g samples=%dx%g sub=%d", grain, o.KeyframeSeconds, o.Samples, o.SampleSeconds, searchSubsample)
+}
+
+// knownPoint returns a saved measurement of j at this speed and CRF,
+// preferring one scored on every frame.
+func (b *batchState) knownPoint(j *EncodeJob, efp string, speed, crf int) (sampleResult, bool) {
+	fp, ok := b.cache.Points[j.Source.Rel]
+	if !ok || fp.Encoder != efp || fp.Size != j.Source.Size || fp.ModTime != modTime(j.Source.Path) {
+		return sampleResult{}, false
+	}
+	var best *samplePoint
+	for i := range fp.Points {
+		p := &fp.Points[i]
+		if p.Speed == speed && p.CRF == crf && (best == nil || p.AllFrames && !best.AllFrames) {
+			best = p
+		}
+	}
+	if best == nil {
+		return sampleResult{}, false
+	}
+	return best.result(), true
+}
+
+func (p samplePoint) result() sampleResult {
+	return sampleResult{vmaf: p.VMAF, low: p.LowVMAF, percent: p.Sizes.percent(), sizes: p.Sizes,
+		encodeTime: time.Duration(p.EncodeSec * float64(time.Second)), subsampled: !p.AllFrames}
+}
+
+// recordPoint saves a measurement of j (written with the next save).
+func (b *batchState) recordPoint(j *EncodeJob, efp string, speed, crf int, r sampleResult) {
+	if b.cache.Points == nil {
+		b.cache.Points = map[string]filePoints{}
+	}
+	mt := modTime(j.Source.Path)
+	fp := b.cache.Points[j.Source.Rel]
+	if fp.Encoder != efp || fp.Size != j.Source.Size || fp.ModTime != mt {
+		fp = filePoints{Size: j.Source.Size, ModTime: mt, Encoder: efp}
+	}
+	p := samplePoint{Speed: speed, CRF: crf, VMAF: r.vmaf, LowVMAF: r.low, AllFrames: !r.subsampled, Sizes: r.sizes, EncodeSec: r.encodeTime.Seconds()}
+	for i, q := range fp.Points {
+		if q.Speed == speed && q.CRF == crf && q.AllFrames == p.AllFrames {
+			fp.Points[i] = p
+			b.cache.Points[j.Source.Rel] = fp
+			return
+		}
+	}
+	fp.Points = append(fp.Points, p)
+	b.cache.Points[j.Source.Rel] = fp
+}
+
+// pointsFor returns the saved measurements of j under these encoder
+// settings, or nil.
+func (b *batchState) pointsFor(j *EncodeJob, efp string) []samplePoint {
+	fp, ok := b.cache.Points[j.Source.Rel]
+	if !ok || fp.Encoder != efp || fp.Size != j.Source.Size || fp.ModTime != modTime(j.Source.Path) {
+		return nil
+	}
+	return fp.Points
 }
 
 type batchState struct {
@@ -363,15 +459,15 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 			baseSpeed = o.Preset
 		}
 	}
-	samples, err := extractSamples(ctx, o, j.Source.Path, j.Info, work)
-	if err != nil {
-		return 0, err
-	}
 	if o.Preset != origSpeed {
 		emit(EncodeEvent{Kind: EncodeSearchNote, Stage: speedPredictionNote(origSpeed, o.Preset, baseRatio, o.EncodeRatioLimit(j.Source.Size))})
 	}
-	s := &searcher{o: o, info: j.Info, samples: samples, work: work, grain: j.FilmGrain, emit: emit, tried: map[int]sampleResult{}, why: why,
-		keep: wholeFileSample(o, j.Info), subsample: searchSubsample, fileBytes: j.Source.Size,
+	efp := o.encoderFingerprint(j.FilmGrain)
+	s := &searcher{o: o, info: j.Info, work: work, grain: j.FilmGrain, emit: emit, tried: map[int]sampleResult{}, why: why,
+		loadSamples: func() ([]sample, error) { return extractSamples(ctx, o, j.Source.Path, j.Info, work) },
+		known:       func(speed, crf int) (sampleResult, bool) { return b.knownPoint(j, efp, speed, crf) },
+		record:      func(speed, crf int, r sampleResult) { b.recordPoint(j, efp, speed, crf, r) },
+		keep:        wholeFileSample(o, j.Info), subsample: searchSubsample, fileBytes: j.Source.Size,
 		measured:  func(speed int, r sampleResult) { b.measured(speed, r, j.Info) },
 		loses:     func(r sampleResult) bool { return clearLoss(o, j.Source.Size, r.sizes, j.Info) },
 		baseSpeed: baseSpeed, baseRatio: baseRatio,
@@ -384,8 +480,12 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 			return c / a, true
 		}}
 	crf, r, note, err := s.quality(ctx, o.MinCRF, o.MaxCRF, start)
+	j.ReusedTries, j.NewTries = j.ReusedTries+s.reused, j.NewTries+s.ran
 	if err != nil {
 		return 0, err
+	}
+	if s.reused > 0 {
+		emit(EncodeEvent{Kind: EncodeSearchNote, Stage: fmt.Sprintf("%d of %d tries came from measurements saved by an earlier search; %d encoded now", s.reused, s.reused+s.ran, s.ran)})
 	}
 	j.Speed, j.Settled, j.lost = s.o.Preset, note, s.lost
 	if s.lost {

@@ -45,6 +45,61 @@ type EncodeEstimate struct {
 	SkipFiles int
 	SkipBytes int64
 	Clips     []string
+	// Mode is the settings the estimate ran with (EncodeOptions.Mode).
+	Mode string
+	// Reused and Ran count the CRFs the searches took from saved
+	// measurements and the ones they encoded.
+	Reused, Ran int
+	// Previous is the estimate before this one in the same New folder,
+	// if any, for a before/after comparison.
+	Previous *EstimateRecord
+	// WhatIf predicts the folder at other VMAF targets from the
+	// measurements saved so far, without encoding anything.
+	WhatIf []WhatIfRow
+	// groupBytes and groupFiles are each tested file's group's size and
+	// file count, in Tested's order.
+	groupBytes []int64
+	groupFiles []int
+}
+
+// EstimateRecord is what an estimate keeps for the next one to compare
+// with.
+type EstimateRecord struct {
+	When        time.Time        `json:"when"`
+	Mode        string           `json:"mode"`
+	Files       int              `json:"files"`
+	SourceBytes int64            `json:"source_bytes"`
+	Bytes       int64            `json:"bytes"`
+	TimeSec     float64          `json:"time_seconds"`
+	SkipFiles   int              `json:"skip_files"`
+	Tested      []TestedEstimate `json:"tested"`
+}
+
+// TestedEstimate is one tested file's pick in an EstimateRecord.
+type TestedEstimate struct {
+	Rel   string  `json:"rel"`
+	CRF   int     `json:"crf"`
+	Speed int     `json:"speed"`
+	VMAF  float64 `json:"vmaf"`
+	Bytes int64   `json:"bytes"`
+	Skip  bool    `json:"skip,omitempty"`
+}
+
+// WhatIfRow is the folder predicted at another VMAF target (with the same
+// worst-5% margin), from the saved measurements at each tested file's
+// speed: the highest measured CRF that passes. Missing counts the groups
+// with no measured CRF passing that target (a new estimate would test
+// them); Bytes leaves them out, and Groups is how many were counted.
+// Open counts the groups whose passing CRF has no failing CRF measured
+// above it: a search could go higher there, so Bytes may be high.
+type WhatIfRow struct {
+	Target, Floor float64
+	Groups        int
+	Missing       int
+	Open          int
+	SourceBytes   int64
+	Bytes         int64
+	Current       bool
 }
 
 // viewSeconds is the length of the clips saved for watching.
@@ -103,6 +158,11 @@ func EstimateEncode(ctx context.Context, plan *EncodePlan, opts EstimateOptions)
 		started := ev
 		started.Tested = TestedFileLine(pick)
 		emit(started)
+		var gBytes int64
+		for _, j := range g {
+			gBytes += j.Source.Size
+		}
+		est.groupBytes, est.groupFiles = append(est.groupBytes, gBytes), append(est.groupFiles, len(g))
 		err := encodeOne(ctx, plan, batch, pick, nil, func(e EncodeEvent) {
 			e.Index, e.Total, e.Job = ev.Index, ev.Total, pick
 			emit(e)
@@ -123,6 +183,7 @@ func EstimateEncode(ctx context.Context, plan *EncodePlan, opts EstimateOptions)
 			pick.Status, pick.Note = EncodeFailed, err.Error()
 		}
 		est.Tested = append(est.Tested, pick)
+		est.Reused, est.Ran = est.Reused+pick.ReusedTries, est.Ran+pick.NewTries
 		if pick.Status != EncodeQueued {
 			for _, j := range g {
 				est.SkipFiles++
@@ -142,10 +203,79 @@ func EstimateEncode(ctx context.Context, plan *EncodePlan, opts EstimateOptions)
 		ev.Kind = EncodeJobFinished
 		emit(ev)
 	}
+	est.Mode = plan.Options.Mode()
+	est.WhatIf = whatIf(plan.Options, batch, est)
+	est.Previous = batch.cache.LastEstimate
+	batch.cache.LastEstimate = est.record(time.Now())
 	if err := batch.save(); err != nil {
 		return nil, fmt.Errorf("saving the search cache: %w", err)
 	}
 	return est, nil
+}
+
+// record is what the next estimate compares with.
+func (est *EncodeEstimate) record(when time.Time) *EstimateRecord {
+	r := &EstimateRecord{When: when, Mode: est.Mode, Files: est.Files, SourceBytes: est.SourceBytes, Bytes: est.Bytes,
+		TimeSec: est.Time.Seconds(), SkipFiles: est.SkipFiles}
+	for _, j := range est.Tested {
+		r.Tested = append(r.Tested, TestedEstimate{Rel: j.Source.Rel, CRF: j.CRF, Speed: j.Speed, VMAF: j.VMAF, Bytes: j.PredictedBytes, Skip: j.Status != EncodeQueued})
+	}
+	return r
+}
+
+// whatIfSteps are the targets the what-if table shows, around the one
+// asked for.
+var whatIfSteps = []float64{-1, -0.5, 0, 0.5, 1}
+
+// whatIf predicts the folder at targets around o.TargetVMAF from the
+// measurements saved for the tested files, at the speed each settled on.
+func whatIf(o EncodeOptions, b *batchState, est *EncodeEstimate) []WhatIfRow {
+	if o.TargetVMAF <= 0 {
+		return nil
+	}
+	var rows []WhatIfRow
+	for _, d := range whatIfSteps {
+		row := WhatIfRow{Target: o.TargetVMAF + d, Floor: o.TargetVMAF + d - o.LowVMAFMargin, Current: d == 0}
+		if row.Target > 100 {
+			continue
+		}
+		for i, j := range est.Tested {
+			if j.Info == nil || j.Status == EncodeFailed || j.Status == EncodeCancelled {
+				continue
+			}
+			row.Groups++
+			best, failAbove := -1, -1
+			var sizes sampleSizes
+			points := b.pointsFor(j, o.encoderFingerprint(j.FilmGrain))
+			for _, p := range points {
+				if p.Speed != j.Speed || p.CRF < o.MinCRF || p.CRF > o.MaxCRF || p.VMAF < row.Target || p.LowVMAF < row.Floor {
+					continue
+				}
+				if p.CRF > best || p.CRF == best && p.AllFrames {
+					best, sizes = p.CRF, p.Sizes
+				}
+			}
+			if best < 0 {
+				row.Missing++
+				continue
+			}
+			for _, p := range points {
+				if p.Speed == j.Speed && p.CRF > best && (p.VMAF < row.Target || p.LowVMAF < row.Floor) && (failAbove < 0 || p.CRF < failAbove) {
+					failAbove = p.CRF
+				}
+			}
+			// The current target's pick is the search's own (close enough
+			// may have stopped it short of the highest passing CRF).
+			if !row.Current && best < o.MaxCRF && (failAbove < 0 || failAbove > best+1) {
+				row.Open++
+			}
+			ratio := float64(sizes.predictBytes(j.Source.Size, j.Info.Duration)) / float64(max(j.Source.Size, 1))
+			row.SourceBytes += est.groupBytes[i]
+			row.Bytes += int64(float64(est.groupBytes[i]) * ratio)
+		}
+		rows = append(rows, row)
+	}
+	return rows
 }
 
 // WriteEstimate prints an estimate, e.g. for the dry run: the totals,
@@ -171,8 +301,89 @@ func WriteEstimate(w io.Writer, est *EncodeEstimate, st Styler) {
 			fmt.Fprintln(w, EstimateRow(j, st))
 		}
 	}
+	if est.Reused > 0 {
+		fmt.Fprintf(w, "\n%s\n", st.apply(ColNote, fmt.Sprintf("%d of %d CRF tries came from measurements saved by earlier searches; %d encoded now", est.Reused, est.Reused+est.Ran, est.Ran), false, false))
+	}
+	writeWhatIf(w, est, st)
+	writeComparison(w, est, st)
 	if len(est.Clips) > 0 {
 		fmt.Fprintf(w, "\nClips to watch (%d): %s\n", len(est.Clips), filepath.Dir(est.Clips[0]))
+	}
+}
+
+// writeWhatIf prints the what-if table: the folder at other targets.
+func writeWhatIf(w io.Writer, est *EncodeEstimate, st Styler) {
+	if len(est.WhatIf) == 0 {
+		return
+	}
+	fmt.Fprintf(w, "\n%s\n", st.apply(ColHeader, "Other targets, from the measurements so far (nothing encoded)", false, false))
+	fmt.Fprintln(w, st.apply(ColHeader, fmt.Sprintf("  %6s%s%8s%s%10s%s%6s%s%s", "target", gap, "worst 5%", gap, "size", gap, "size %", gap, "note"), false, false))
+	for _, r := range est.WhatIf {
+		size, pct := "–", "–"
+		if r.SourceBytes > 0 {
+			size, pct = HumanSize(r.Bytes), fmt.Sprintf("%.0f%%", float64(r.Bytes)/float64(r.SourceBytes)*100)
+		}
+		var notes []string
+		if r.Current {
+			notes = append(notes, "this estimate's target")
+		}
+		if r.Missing > 0 {
+			notes = append(notes, fmt.Sprintf("%d of %d group(s) not measured that high: run an estimate at this target", r.Missing, r.Groups))
+		}
+		if r.Open > 0 {
+			notes = append(notes, fmt.Sprintf("could be smaller: %d group(s) not measured at higher CRFs", r.Open))
+		}
+		line := fmt.Sprintf("  %6s%s%8s%s%s%s%s", strconv.FormatFloat(r.Target, 'f', -1, 64), gap, "≥ "+strconv.FormatFloat(r.Floor, 'f', -1, 64), gap,
+			st.apply(ColSize, fmt.Sprintf("%10s", size), r.Current, false), gap, st.apply(ColPct, fmt.Sprintf("%6s", pct), r.Current, false))
+		if len(notes) > 0 {
+			line += gap + st.apply(ColNote, strings.Join(notes, "; "), r.Current, r.Missing > 0)
+		}
+		fmt.Fprintln(w, line)
+	}
+}
+
+// writeComparison prints how this estimate differs from the one before.
+func writeComparison(w io.Writer, est *EncodeEstimate, st Styler) {
+	p := est.Previous
+	if p == nil {
+		return
+	}
+	fmt.Fprintf(w, "\n%s\n", st.apply(ColHeader, "Compared with the estimate of "+p.When.Local().Format("2006-01-02 15:04"), false, false))
+	if p.Mode != est.Mode {
+		fmt.Fprintf(w, "  %-7s%s\n  %-7s%s\n", "before", st.apply(ColNote, p.Mode, false, false), "now", est.Mode)
+	} else {
+		fmt.Fprintf(w, "  %s\n", st.apply(ColNote, "same settings", false, false))
+	}
+	change := func(a, b int64) string {
+		if a <= 0 {
+			return ""
+		}
+		return fmt.Sprintf("  (%+.0f%%)", (float64(b)/float64(a)-1)*100)
+	}
+	fmt.Fprintf(w, "  %-7s%s -> %s%s\n", "size", HumanSize(p.Bytes), st.apply(ColSize, HumanSize(est.Bytes), false, false), change(p.Bytes, est.Bytes))
+	fmt.Fprintf(w, "  %-7s%s -> %s%s\n", "time", AboutDuration(time.Duration(p.TimeSec*float64(time.Second))), st.apply(ColTime, AboutDuration(est.Time), false, false),
+		change(int64(p.TimeSec), int64(est.Time.Seconds())))
+	fmt.Fprintf(w, "  %-7s%d -> %d to encode, %d -> %d skipped\n", "files", p.Files, est.Files, p.SkipFiles, est.SkipFiles)
+	before := map[string]TestedEstimate{}
+	for _, t := range p.Tested {
+		before[t.Rel] = t
+	}
+	for _, j := range est.Tested {
+		b, ok := before[j.Source.Rel]
+		if !ok {
+			continue
+		}
+		now := "skip"
+		if j.Status == EncodeQueued {
+			now = fmt.Sprintf("CRF %d at speed %d, %s", j.CRF, j.Speed, HumanSize(j.PredictedBytes))
+		}
+		was := "skip"
+		if !b.Skip {
+			was = fmt.Sprintf("CRF %d at speed %d, %s", b.CRF, b.Speed, HumanSize(b.Bytes))
+		}
+		if was != now {
+			fmt.Fprintf(w, "  %s: %s -> %s\n", st.apply(ColFile, j.Source.Rel, false, false), was, now)
+		}
 	}
 }
 

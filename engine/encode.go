@@ -299,6 +299,9 @@ type EncodeJob struct {
 	CheckVMAF, CheckLowVMAF float64
 	CheckedEvery            int
 	CheckShort              bool
+	// ReusedTries and NewTries count the CRFs its searches took from
+	// saved measurements and the ones they encoded.
+	ReusedTries, NewTries int
 	// Redos counts the times the file was searched and encoded again
 	// after falling short in the quality check (at most maxRedos).
 	Redos int
@@ -1358,6 +1361,18 @@ type searcher struct {
 	lost        bool
 	// why is the reason for the next CRF tried, for its search row.
 	why string
+	// loadSamples, if set, extracts the samples the first time a CRF
+	// must really be encoded: a search that finds every point it needs
+	// among the saved measurements (known) extracts none.
+	loadSamples func() ([]sample, error)
+	// known returns a measurement saved by an earlier search of this file
+	// with the same encoder settings, at this speed and CRF; record saves
+	// a new one. Either may be nil.
+	known  func(speed, crf int) (sampleResult, bool)
+	record func(speed, crf int, r sampleResult)
+	// reused and ran count the CRFs taken from saved measurements and the
+	// ones encoded, over the whole search.
+	reused, ran int
 	// subsample, above 1, scores only every subsample-th frame while
 	// searching, which is about that much faster; quality then scores
 	// its final pick on every frame.
@@ -1706,6 +1721,9 @@ func (s *searcher) rescore(ctx context.Context, crf int) (sampleResult, error) {
 		full := s.measureFull(s.o, crf)
 		r.vmaf, r.low, r.subsampled = full.vmaf, full.low, false
 		s.tried[crf] = r
+		if s.record != nil {
+			s.record(s.o.Preset, crf, r)
+		}
 		s.why = "the pick, scored again on every frame"
 		s.emit(s.stepEvent(EncodeSearchStep, crf, r))
 		s.why = ""
@@ -1714,6 +1732,21 @@ func (s *searcher) rescore(ctx context.Context, crf int) (sampleResult, error) {
 	files := r.scratch
 	if len(files) == 0 {
 		files = r.encodes // kept (searcher.keep): scored again, not removed
+	}
+	if len(files) == 0 { // a saved measurement: encode it again to score it
+		delete(s.tried, crf)
+		known := s.known
+		s.known, s.why = nil, "the pick, measured earlier on every 3rd frame: encoded again"
+		var err error
+		r, err = s.try(ctx, crf)
+		s.known = known
+		if err != nil {
+			return r, err
+		}
+		files = r.scratch
+		if len(files) == 0 {
+			files = r.encodes
+		}
 	}
 	var frames []float64
 	for i, p := range files {
@@ -1728,6 +1761,9 @@ func (s *searcher) rescore(ctx context.Context, crf int) (sampleResult, error) {
 	}
 	r.vmaf, r.low, r.scratch, r.subsampled = mean(frames), percentile(frames, 5), nil, false
 	s.tried[crf] = r
+	if s.record != nil {
+		s.record(s.o.Preset, crf, r)
+	}
 	s.why = "the pick, scored again on every frame"
 	s.emit(s.stepEvent(EncodeSearchStep, crf, r))
 	s.why = ""
@@ -1889,6 +1925,19 @@ func clampGuess(at float64, lo, hi int) int {
 	return int(math.Min(math.Max(math.Floor(at), float64(lo)), float64(hi)))
 }
 
+// ensureSamples extracts the samples if that was put off (loadSamples).
+func (s *searcher) ensureSamples() error {
+	if s.samples != nil || s.loadSamples == nil {
+		return nil
+	}
+	smp, err := s.loadSamples()
+	if err != nil {
+		return err
+	}
+	s.samples = smp
+	return nil
+}
+
 // stage reports what the search is running: sample i (from 0) of the
 // current CRF, encoding or scoring, pct through that run.
 func (s *searcher) stage(crf, i int, scoring bool, pct float64) {
@@ -1934,6 +1983,18 @@ func (s *searcher) try(ctx context.Context, crf int) (sampleResult, error) {
 	if r, ok := s.tried[crf]; ok {
 		return r, nil
 	}
+	if s.known != nil {
+		if r, ok := s.known(s.o.Preset, crf); ok {
+			s.tried[crf] = r
+			s.trials++
+			s.reused++
+			s.why = joinNotes(s.why, "measured earlier")
+			s.emit(s.stepEvent(EncodeSearchStep, crf, r))
+			s.why = ""
+			return r, nil
+		}
+	}
+	s.ran++
 	if s.measure != nil {
 		r := s.measure(s.o, crf)
 		s.tried[crf] = r
@@ -1941,9 +2002,15 @@ func (s *searcher) try(ctx context.Context, crf int) (sampleResult, error) {
 		if s.measured != nil {
 			s.measured(s.o.Preset, r)
 		}
+		if s.record != nil {
+			s.record(s.o.Preset, crf, r)
+		}
 		s.emit(s.stepEvent(EncodeSearchStep, crf, r))
 		s.why = ""
 		return r, nil
+	}
+	if err := s.ensureSamples(); err != nil {
+		return sampleResult{}, err
 	}
 	var frames []float64
 	var sizes sampleSizes
@@ -1987,6 +2054,9 @@ func (s *searcher) try(ctx context.Context, crf int) (sampleResult, error) {
 	s.trials++
 	if s.measured != nil {
 		s.measured(s.o.Preset, r)
+	}
+	if s.record != nil {
+		s.record(s.o.Preset, crf, r)
 	}
 	s.done = math.Max(s.done, float64(s.trials)/float64(max(s.expect, s.trials+1)))
 	s.emit(s.stepEvent(EncodeSearchStep, crf, r))
