@@ -18,6 +18,7 @@ import (
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/philng/file-compare/engine"
 	"github.com/philng/file-compare/internal/settings"
@@ -567,7 +568,7 @@ func errCount(n int) string {
 
 // View implements tea.Model.
 func (m Model) View() tea.View {
-	v := tea.NewView(fitHeight(fitWidth(m.render(), m.width), m.height))
+	v := tea.NewView(fitHeight(fitWidth(m.render(), m.width), m.width, m.height))
 	v.AltScreen = true
 	v.WindowTitle = m.appName()
 	return v
@@ -605,8 +606,9 @@ func fitWidth(s string, width int) string {
 // fitHeight keeps a screen taller than the terminal from pushing its
 // bottom lines (the question being asked, the key help, progress bars) off
 // screen: it keeps the first two lines (the app's title) and the last ones,
-// and drops lines from the middle, marking the cut.
-func fitHeight(s string, height int) string {
+// and drops lines from the middle, marking the cut. The mark is cut to
+// width so it takes one row however narrow the window is.
+func fitHeight(s string, width, height int) string {
 	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
 	if height < 4 || len(lines) <= height {
 		return s
@@ -614,7 +616,11 @@ func fitHeight(s string, height int) string {
 	const top = 2
 	keep := height - top - 1
 	out := append([]string{}, lines[:top]...)
-	out = append(out, dimStyle.Render(fmt.Sprintf("  … %d lines hidden (make the window taller to see them)", len(lines)-top-keep)))
+	mark := fmt.Sprintf("  … %d lines hidden (make the window taller to see them)", len(lines)-top-keep)
+	if width > 0 {
+		mark = ansi.Truncate(mark, width, "…")
+	}
+	out = append(out, dimStyle.Render(mark))
 	out = append(out, lines[len(lines)-keep:]...)
 	return strings.Join(out, "\n")
 }

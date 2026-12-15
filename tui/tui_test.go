@@ -2,6 +2,7 @@ package tui
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -344,25 +345,30 @@ func TestWindowResize(t *testing.T) {
 	}
 }
 
-// End to end through a real Bubble Tea program.
+// End to end through a real Bubble Tea program, in a roomy window and in
+// the classic 80×24 terminal, where long paths wrap and rows run short.
 func TestProgramEndToEnd(t *testing.T) {
-	f := setup(t)
-	tm := teatest.NewTestModel(t, f.model(), teatest.WithInitialTermSize(120, 40))
-	teatest.WaitFor(t, tm.Output(), func(b []byte) bool { return bytes.Contains(b, []byte("Step 1 of 3")) },
-		teatest.WithDuration(5*time.Second))
-	for i := 0; i < 3; i++ {
-		tm.Send(key("enter"))
-	}
-	teatest.WaitFor(t, tm.Output(), func(b []byte) bool { return bytes.Contains(b, []byte("dry run")) },
-		teatest.WithDuration(5*time.Second))
-	tm.Send(key("r"))
-	tm.Send(key("y"))
-	teatest.WaitFor(t, tm.Output(), func(b []byte) bool { return bytes.Contains(b, []byte("Done.")) },
-		teatest.WithDuration(10*time.Second))
-	tm.Send(key("q"))
-	final := tm.FinalModel(t, teatest.WithFinalTimeout(5*time.Second)).(Model)
-	if s := engine.Summarize(final.Plan()); s.Moved != 2 {
-		t.Errorf("moved %d", s.Moved)
+	for _, size := range []struct{ w, h int }{{120, 40}, {80, 24}} {
+		t.Run(fmt.Sprintf("%dx%d", size.w, size.h), func(t *testing.T) {
+			f := setup(t)
+			tm := teatest.NewTestModel(t, f.model(), teatest.WithInitialTermSize(size.w, size.h))
+			teatest.WaitFor(t, tm.Output(), func(b []byte) bool { return bytes.Contains(b, []byte("Step 1 of 3")) },
+				teatest.WithDuration(5*time.Second))
+			for i := 0; i < 3; i++ {
+				tm.Send(key("enter"))
+			}
+			teatest.WaitFor(t, tm.Output(), func(b []byte) bool { return bytes.Contains(b, []byte("dry run")) },
+				teatest.WithDuration(5*time.Second))
+			tm.Send(key("r"))
+			tm.Send(key("y"))
+			teatest.WaitFor(t, tm.Output(), func(b []byte) bool { return bytes.Contains(b, []byte("Done.")) },
+				teatest.WithDuration(10*time.Second))
+			tm.Send(key("q"))
+			final := tm.FinalModel(t, teatest.WithFinalTimeout(5*time.Second)).(Model)
+			if s := engine.Summarize(final.Plan()); s.Moved != 2 {
+				t.Errorf("moved %d", s.Moved)
+			}
+		})
 	}
 }
 
