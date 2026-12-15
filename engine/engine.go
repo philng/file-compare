@@ -248,7 +248,7 @@ func ScanFolder(root, label string, exts map[string]bool) (*ScanResult, error) {
 		}
 		name := de.Name()
 		if path != walkRoot && de.IsDir() && name == ClipsFolder {
-			return filepath.SkipDir // clips saved by compare-presets
+			return filepath.SkipDir // clips saved by the encode estimate
 		}
 		if path != walkRoot && strings.HasPrefix(name, ".") {
 			if de.IsDir() {

@@ -65,10 +65,8 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	alwaysEncode := fs.Bool("always-encode", false, "encode every file, even small, lean or predicted to lose the comparison")
 	minSizeMB := fs.Float64("min-size-mb", float64(def.MinSizeBytes)/(1<<20), "skip files smaller than this many `MB` (0 encodes all sizes)")
 	leanBPP := fs.Float64("lean-bpp", def.LeanBitsPerPixel, "skip files already below this many `bits` per pixel per frame (H.264 scale; HEVC/VP9 count 0.6×, MPEG-2 1.6×); 0 turns it off")
-	maxDrop := fs.Float64("max-vmaf-drop", def.MaxVMAFDrop, "let a file settle up to this many VMAF `points` below the target when the last points cost too much size (off by default)")
-	kneePct := fs.Float64("knee-percent", def.KneePercent, "keep lowering quality while each VMAF point lost saves at least this `percent` of the size")
 	closeEnough := fs.Float64("close-enough-vmaf", def.CloseEnoughVMAF, "stop the search at a CRF that passes the target by less than this many `points`")
-	maxRatio := fs.Float64("max-encode-ratio", def.MaxEncodeRatio, "encode faster (2 speed steps at a time, up to 8) when the encode would take more than this `multiple` of the video's running time (0 turns it off)")
+	maxRatio := fs.Float64("max-encode-ratio", def.MaxEncodeRatio, "flag files whose encode would take more than this `multiple` of the video's running time (0 turns it off)")
 	ratioPerGB := fs.Float64("encode-ratio-per-gb", def.EncodeRatioPerGB, "scale -max-encode-ratio with the original's size: this `multiple` per GiB, at least 1× (0 uses -max-encode-ratio for every file)")
 	batch := fs.Bool("batch", true, "reuse the CRF found for similar files (same codec, size, frame rate, HDR, bitrate, or a folder holding a "+engine.BatchMarker+" file); -batch=false searches every file")
 	keyframe := fs.Float64("keyframe-seconds", def.KeyframeSeconds, "keyframe interval in `seconds`")
@@ -80,6 +78,8 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	reportDir := fs.String("report-dir", "", "where to write the HTML/CSV encode report (default: NEW)")
 	dryRun := fs.Bool("dry-run", false, "list what would be encoded without running ffmpeg")
 	fs.BoolVar(dryRun, "n", false, "shorthand for -dry-run")
+	estimate := fs.Bool("estimate", false, "dry run that tests one typical file of each batch group and estimates the whole folder's AV1 size and encoding time (the searches are cached for the encode)")
+	clips := fs.Bool("clips", false, "with -estimate: save the darkest and the busiest 10 seconds of each tested file, original and AV1, into NEW/"+engine.ClipsFolder+" to watch on a TV")
 	quiet := fs.Bool("quiet", false, "only print the summary")
 	fs.BoolVar(quiet, "q", false, "shorthand for -quiet")
 
@@ -95,6 +95,12 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	if fs.NArg() < 2 || fs.NArg() > 3 {
 		fs.Usage()
 		return 2
+	}
+	if *clips {
+		*estimate = true
+	}
+	if *estimate {
+		*dryRun = true
 	}
 	opts, err := engine.EncodeOptionsFor(engine.EncodePreset(*preset))
 	if err != nil {
@@ -148,12 +154,6 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	}
 	if set["lean-bpp"] {
 		opts.LeanBitsPerPixel = *leanBPP
-	}
-	if set["max-vmaf-drop"] {
-		opts.MaxVMAFDrop = *maxDrop
-	}
-	if set["knee-percent"] {
-		opts.KneePercent = *kneePct
 	}
 	if set["close-enough-vmaf"] {
 		opts.CloseEnoughVMAF = *closeEnough
@@ -215,7 +215,8 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "warning: could not start the run log:", logErr)
 		}
 	}
-	runErr := engine.RunEncode(ctx, plan, engine.EncodeRunOptions{DryRun: *dryRun, Log: runLog, OnEvent: func(e engine.EncodeEvent) {
+	var tableFor *engine.EncodeJob // the file whose search table is printing
+	onEvent := func(e engine.EncodeEvent) {
 		if *quiet {
 			return
 		}
@@ -231,11 +232,15 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 			if live {
 				fmt.Fprintf(stdout, "\r\033[K        trying CRF %d: %s %3.0f%%%s", e.CRF, e.Stage, e.Percent, eta)
 			}
-		case engine.EncodeSearchStep:
+		case engine.EncodeSearchStep, engine.EncodeSearchDone:
 			if live {
 				fmt.Fprint(stdout, "\r\033[K")
 			}
-			fmt.Fprintf(stdout, "        CRF %d: VMAF %.2f (worst 5%%: %.2f), about %.0f%% of original size\n", e.CRF, e.VMAF, e.LowVMAF, e.Percent)
+			if tableFor != e.Job {
+				tableFor = e.Job
+				fmt.Fprintf(stdout, "      %s\n", engine.SearchTableHeader())
+			}
+			fmt.Fprintf(stdout, "      %s\n", engine.SearchRow(e))
 		case engine.EncodeRecheck:
 			if live {
 				fmt.Fprint(stdout, "\r\033[K")
@@ -251,7 +256,20 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 			}
 			fmt.Fprintf(stdout, "        %s\n", jobResult(e.Job))
 		}
-	}})
+	}
+	runErr := engine.RunEncode(ctx, plan, engine.EncodeRunOptions{DryRun: *dryRun, Log: runLog, OnEvent: onEvent})
+	if *estimate && runErr == nil {
+		if !*quiet {
+			fmt.Fprintln(stdout, "\nTesting one typical file of each batch group…")
+		}
+		est, err := engine.EstimateEncode(ctx, plan, engine.EstimateOptions{Clips: *clips, OnEvent: onEvent})
+		if err != nil {
+			runErr = err
+		} else {
+			fmt.Fprintln(stdout)
+			engine.WriteEstimate(stdout, est)
+		}
+	}
 
 	s := engine.SummarizeEncode(plan)
 	fmt.Fprintln(stdout)
@@ -322,6 +340,8 @@ func jobResult(j *engine.EncodeJob) string {
 			parts = append(parts, j.Settled)
 		}
 		return "Encoded: " + strings.Join(parts, ", ")
+	case engine.EncodeQueued:
+		return "Would encode: " + engine.EstimateLine(j)
 	case engine.EncodeSkipped:
 		return "Skipped: " + j.Note
 	case engine.EncodeCancelled:

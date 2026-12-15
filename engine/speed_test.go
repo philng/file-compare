@@ -13,42 +13,52 @@ import (
 	"github.com/philng/file-compare/internal/fakeff"
 )
 
+// estimateOne runs the estimate on a folder holding the one file f.
+func estimateOne(t *testing.T, f string, opts EncodeOptions, clips bool) (*EncodeEstimate, *EncodePlan) {
+	t.Helper()
+	plan, err := BuildEncodePlan(filepath.Dir(f), filepath.Join(t.TempDir(), "new"), "", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	est, err := EstimateEncode(context.Background(), plan, EstimateOptions{Clips: clips})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return est, plan
+}
+
 // The search lands on the same CRF bisection would (the highest that
 // passes) in fewer tries, and never takes many more than bisection.
 func TestSearchFindsHighestPassingCRFQuickly(t *testing.T) {
-	base := t.TempDir()
 	opts, cmds := fakeOptions(t, fakeDefaults())
+	opts.AlwaysEncode = true // the target search alone
+	opts.MaxCRF = 55
 	totalTries, runs := 0, 0
 	for _, slope := range []float64{0.3, 0.5, 1, 2} {
 		t.Setenv(fakeff.EnvVMAFSlope, strconv.FormatFloat(slope, 'g', -1, 64))
 		for _, vbase := range []float64{94, 100, 103.5, 110, 117, 130} {
-			f := filepath.Join(base, "v.mkv")
+			f := filepath.Join(t.TempDir(), "v.mkv")
 			makeVideoFile(t, f, vbase, 60000)
 			before := len(cmds())
-			res, err := ComparePresets(context.Background(), []string{f}, PresetCompareOptions{
-				FFmpeg: opts.FFmpeg, FFprobe: opts.FFprobe, Presets: []EncodePreset{PresetSmall},
-				Adjust: func(o *EncodeOptions) { o.MaxVMAFDrop, o.MaxCRF = 0, 55 }}) // the target search alone, over 10–55 (past the default cap of 34)
-			if err != nil {
-				t.Fatal(err)
-			}
-			tries := countVMAF(cmds()[before:]) / 4
+			_, plan := estimateOne(t, f, opts, false)
+			tries := countSearchVMAF(cmds()[before:]) / 4
 			totalTries += tries
 			runs++
 			// Fake VMAF = base - slope × CRF; worst frames are 2 lower,
 			// well within the 5-point margin, so the mean decides.
 			want := -1
 			for c := 10; c <= 55; c++ {
-				if vbase-slope*float64(c) >= DefaultEncodeOptions().TargetVMAF-1e-9 {
+				if vbase-slope*float64(c) >= opts.TargetVMAF-1e-9 {
 					want = c
 				}
 			}
-			r := res[0]
+			r := plan.Jobs[0]
 			if want < 0 {
 				if !strings.Contains(r.Note, "not reached") {
-					t.Errorf("slope %g base %g: want unreachable, got %+v", slope, vbase, r)
+					t.Errorf("slope %g base %g: want unreachable, got %s %s", slope, vbase, r.Status, r.Note)
 				}
-			} else if got := vbase - slope*float64(r.CRF) - DefaultEncodeOptions().TargetVMAF; r.Note != "" ||
-				(r.CRF != want && (got < -1e-9 || got >= DefaultEncodeOptions().CloseEnoughVMAF)) {
+			} else if got := vbase - slope*float64(r.CRF) - opts.TargetVMAF; r.Status != EncodeQueued ||
+				(r.CRF != want && (got < -1e-9 || got >= opts.CloseEnoughVMAF)) {
 				// The highest passing CRF, or one that passes by less
 				// than the close-enough margin.
 				t.Errorf("slope %g base %g: CRF %d, want %d (%s)", slope, vbase, r.CRF, want, r.Note)
@@ -65,160 +75,64 @@ func TestSearchFindsHighestPassingCRFQuickly(t *testing.T) {
 	}
 }
 
-// compare-presets reuses the search's encode at the chosen CRF instead of
-// encoding the samples again, and the second preset starts its search at
-// the first one's CRF.
-func TestComparePresetsReusesSearchEncodes(t *testing.T) {
-	base := t.TempDir()
-	f := filepath.Join(base, "film.mkv")
-	makeVideoFile(t, f, 110, 600000)
-	opts, cmds := fakeOptions(t, fakeDefaults())
-	res, err := ComparePresets(context.Background(), []string{f}, PresetCompareOptions{FFmpeg: opts.FFmpeg, FFprobe: opts.FFprobe})
-	if err != nil {
-		t.Fatal(err)
-	}
-	encodes, vmafs := 0, countSearchVMAF(cmds())
-	// Strict's first encode follows small's full-frame scores.
-	var firstStrict string
-	scored := false
-	for _, c := range cmds() {
-		if l := argValue(c, "-lavfi"); strings.Contains(l, "libvmaf") && !strings.Contains(l, "n_subsample") {
-			scored = true
-		}
-		if argValue(c, "-c:v") != "libsvtav1" {
-			continue
-		}
-		encodes++
-		if strings.Contains(c[len(c)-1], "final") {
-			t.Errorf("extra encode of the samples: %v", c)
-		}
-		if scored && firstStrict == "" {
-			firstStrict = argValue(c, "-crf")
-		}
-	}
-	if encodes != vmafs {
-		t.Errorf("%d encodes for %d VMAF scores: some encodes were not part of the search", encodes, vmafs)
-	}
-	// Each preset's pick is scored again on every frame: 4 samples each.
-	if full := countVMAF(cmds()) - vmafs; full != 2*4 {
-		t.Errorf("%d full-frame VMAF scores, want 8", full)
-	}
-	if firstStrict != strconv.Itoa(res[0].CRF) {
-		t.Errorf("strict started at CRF %s, small chose %d", firstStrict, res[0].CRF)
-	}
-	for _, r := range res {
-		if r.SampleEncodeTime <= 0 || r.SampleEncodeTime > r.SearchTime || r.WholeFile {
-			t.Errorf("%+v", r)
-		}
-	}
-}
-
 // A file no longer than a clip is its own sample and both its scenes: the
-// search's encode becomes the clips, so nothing is encoded twice.
+// search's encode becomes the clip, so nothing is encoded twice.
 func TestShortFileClipsNotEncodedAgain(t *testing.T) {
-	base := t.TempDir()
-	f := filepath.Join(base, "short.mkv")
+	f := filepath.Join(t.TempDir(), "o", "short.mkv")
 	makeVideoFile(t, f, 110, 6000)
 	opts, cmds := fakeOptions(t, fakeDefaults())
+	opts.AlwaysEncode = true
 	t.Setenv(fakeff.EnvDuration, "10")
-	clips := filepath.Join(base, "clips")
-	res, err := ComparePresets(context.Background(), []string{f}, PresetCompareOptions{FFmpeg: opts.FFmpeg, FFprobe: opts.FFprobe, ClipsDir: clips})
-	if err != nil {
-		t.Fatal(err)
-	}
+	est, plan := estimateOne(t, f, opts, true)
 	encodes := 0
 	for _, c := range cmds() {
 		if argValue(c, "-c:v") == "libsvtav1" {
 			encodes++
 		}
 	}
-	if vm := countSearchVMAF(cmds()); encodes != vm || countVMAF(cmds())-vm != 2 {
+	if vm := countSearchVMAF(cmds()); encodes != vm || countVMAF(cmds())-vm != 1 {
 		t.Errorf("%d encodes, %d search VMAF scores, %d in all", encodes, vm, countVMAF(cmds()))
 	}
-	for _, r := range res {
-		if !r.WholeFile || len(r.Clips) != 1 || !strings.Contains(r.Clips[0], "dark+busy") {
-			t.Fatalf("%+v", r)
+	j := plan.Jobs[0]
+	if len(est.Clips) != 2 || !strings.Contains(est.Clips[0], "dark+busy") {
+		t.Fatalf("clips %v", est.Clips)
+	}
+	for _, c := range est.Clips {
+		if !strings.HasPrefix(c, filepath.Join(plan.NewRoot, ClipsFolder)) {
+			t.Errorf("clip %s outside %s", c, ClipsFolder)
 		}
-		for _, c := range r.Clips {
-			b, err := os.ReadFile(c)
-			if err != nil || !strings.HasPrefix(string(b), "FAKEAV1 crf="+strconv.Itoa(r.CRF)+" ") {
-				t.Errorf("clip %s: %.20q %v", c, b, err)
-			}
+		if !strings.HasSuffix(c, "-av1.mkv") {
+			continue
 		}
-		// Encode would reuse the search's encode too: no full encode.
-		if r.EstimatedTime() != r.SearchTime {
-			t.Errorf("time %s, search %s", r.EstimatedTime(), r.SearchTime)
+		b, err := os.ReadFile(c)
+		if err != nil || !strings.HasPrefix(string(b), "FAKEAV1 crf="+strconv.Itoa(j.CRF)+" ") {
+			t.Errorf("clip %s: %.20q %v", c, b, err)
 		}
+	}
+	// Scans of New leave the clips out.
+	res, err := ScanFolder(plan.NewRoot, "New", nil)
+	if err != nil || len(res.Files) != 0 {
+		t.Errorf("scan of New found %d files, %v", len(res.Files), err)
 	}
 }
 
-// Longer files still get a separate encode for each distinct scene, but a
+// Longer files get a separate encode for each distinct scene, but a
 // window chosen as both dark and busy is encoded once.
 func TestSameSceneEncodedOnce(t *testing.T) {
-	base := t.TempDir()
-	f := filepath.Join(base, "mid.mkv")
+	f := filepath.Join(t.TempDir(), "o", "mid.mkv")
 	makeVideoFile(t, f, 110, 60000)
 	opts, cmds := fakeOptions(t, fakeDefaults())
+	opts.AlwaysEncode = true
 	t.Setenv(fakeff.EnvDuration, "30") // one 10 s window, sampled whole
-	clips := filepath.Join(base, "clips")
-	res, err := ComparePresets(context.Background(), []string{f}, PresetCompareOptions{FFmpeg: opts.FFmpeg, FFprobe: opts.FFprobe, ClipsDir: clips})
-	if err != nil {
-		t.Fatal(err)
-	}
+	est, plan := estimateOne(t, f, opts, true)
 	clipEncodes := 0
 	for _, c := range cmds() {
-		if argValue(c, "-c:v") == "libsvtav1" && strings.HasPrefix(filepath.Dir(c[len(c)-1]), clips) {
+		if argValue(c, "-c:v") == "libsvtav1" && strings.HasPrefix(c[len(c)-1], filepath.Join(plan.NewRoot, ClipsFolder)) {
 			clipEncodes++
 		}
 	}
-	if clipEncodes != 2 { // one per preset
-		t.Errorf("clip encodes: %d", clipEncodes)
-	}
-	for _, r := range res {
-		if len(r.Clips) != 1 {
-			t.Errorf("%+v", r)
-		}
-	}
-}
-
-func TestComparePresetsReportsProgress(t *testing.T) {
-	base := t.TempDir()
-	f := filepath.Join(base, "film.mkv")
-	makeVideoFile(t, f, 108, 600000) // VMAF 93 (the presets' target) at CRF 30
-	opts, _ := fakeOptions(t, fakeDefaults())
-	var events []PresetProgress
-	res, err := ComparePresets(context.Background(), []string{f}, PresetCompareOptions{
-		FFmpeg: opts.FFmpeg, FFprobe: opts.FFprobe, ClipsDir: filepath.Join(base, "clips"),
-		OnProgress: func(p PresetProgress) { events = append(events, p) }})
-	if err != nil {
-		t.Fatal(err)
-	}
-	last, tried := -1.0, map[EncodePreset]int{}
-	var stages []string
-	for _, e := range events {
-		if e.File != f || e.Done < last-1e-9 || e.Done > 1 || e.Percent < 0 || e.Percent > 100 {
-			t.Errorf("event %+v after %.3f", e, last)
-		}
-		last = e.Done
-		if e.Tried {
-			tried[e.Preset]++
-		} else {
-			stages = append(stages, e.Stage)
-		}
-	}
-	if last < 0.95 {
-		t.Errorf("ended at %.3f", last)
-	}
-	for _, r := range res {
-		if tried[r.Preset] == 0 {
-			t.Errorf("no tries reported for %s", r.Preset)
-		}
-	}
-	all := strings.Join(stages, "\n")
-	for _, want := range []string{"finding the darkest", "taking samples", "CRF 30: encoding sample 1 of 4", "scoring VMAF of sample 4 of 4", "clip to watch"} {
-		if !strings.Contains(all, want) {
-			t.Errorf("no stage %q in:\n%s", want, all)
-		}
+	if clipEncodes != 1 || len(est.Clips) != 2 {
+		t.Errorf("clip encodes: %d, clips %v", clipEncodes, est.Clips)
 	}
 }
 
@@ -308,13 +222,6 @@ func TestEncodeProgressCoversSearchAndEncode(t *testing.T) {
 	}
 }
 
-func TestWholeFileEstimate(t *testing.T) {
-	r := PresetResult{Duration: 30, SampleSeconds: 30, SearchTime: time.Minute, SampleEncodeTime: 10 * time.Second, WholeFile: true}
-	if r.EstimatedTime() != time.Minute {
-		t.Errorf("time %s", r.EstimatedTime())
-	}
-}
-
 func TestRemaining(t *testing.T) {
 	if _, ok := Remaining(time.Minute, 0.01); ok {
 		t.Error("estimate from 1% done")
@@ -334,21 +241,6 @@ func TestRemaining(t *testing.T) {
 	}
 }
 
-func TestPresetResultSummary(t *testing.T) {
-	const mb = 1 << 20
-	r := PresetResult{CRF: 33, VMAF: 95.087, FileBytes: 100 * mb, Duration: 3600,
-		SampleSeconds: 80, SampleBytes: 80 * mb, Bytes: 32 * mb, SearchTime: 5 * time.Minute, SampleEncodeTime: 40 * time.Second}
-	// Video at 40%: 1 MB/s -> 0.4 MB/s over an hour, floored at the AV1 video.
-	want := "CRF 33, VMAF 95.09, about " + strconv.FormatFloat(float64(r.EstimatedBytes())/float64(r.FileBytes)*100, 'f', 0, 64) +
-		"% of original (" + HumanSize(r.EstimatedBytes()) + "), about 35m0s to encode"
-	if got := r.Summary(); got != want {
-		t.Errorf("got  %q\nwant %q", got, want)
-	}
-	if got := (PresetResult{Note: "VMAF 95 not reached"}).Summary(); got != "VMAF 95 not reached" {
-		t.Errorf("note: %q", got)
-	}
-}
-
 func TestSearchStartCRFByResolution(t *testing.T) {
 	for _, c := range []struct{ w, h, want int }{
 		{720, 480, 20}, {1280, 720, 20}, {1920, 1080, 22}, {1920, 800, 22}, {2560, 1440, 22}, {3840, 2160, 27}, {3840, 1600, 27}, {0, 0, 22},
@@ -363,13 +255,10 @@ func TestSearchStartCRFByResolution(t *testing.T) {
 	for _, w := range []struct{ w, h string }{{"1280", "720"}, {"3840", "2160"}} {
 		t.Setenv(fakeff.EnvWidth, w.w)
 		t.Setenv(fakeff.EnvHeight, w.h)
-		f := filepath.Join(base, w.w+".mkv")
+		f := filepath.Join(base, w.w, "a.mkv")
 		makeVideoFile(t, f, 110, 60000)
 		before := len(cmds())
-		if _, err := ComparePresets(context.Background(), []string{f}, PresetCompareOptions{
-			FFmpeg: opts.FFmpeg, FFprobe: opts.FFprobe, Presets: []EncodePreset{PresetSmall}}); err != nil {
-			t.Fatal(err)
-		}
+		estimateOne(t, f, opts, false)
 		first := ""
 		for _, c := range cmds()[before:] {
 			if argValue(c, "-c:v") == "libsvtav1" {
