@@ -67,9 +67,9 @@ filecompare ~/Videos/original ~/Videos/av1 ~/Videos/keep             # then comp
 
 **Quality is picked per file (target-quality search).** A few 20-second samples from across the file are encoded and scored against the original with [VMAF](https://github.com/Netflix/vmaf), a 0–100 measure of how close it looks. The tool finds the highest CRF (smallest file) that still reaches the target score (CRF 10–45), then encodes the whole file at that CRF. Grainy films get more bits, clean animation fewer. To turn the search off, give a fixed CRF: `--crf 30` (or `--target-vmaf 0`).
 
-**The smallest file at the target.** VMAF 93 is a minimum, not something to trade away: the search goes for the highest CRF that still reaches it, and never settles below it. Files are encoded at speed 6 (`--speed` changes it), or speed 8 past their time budget (below); a slower speed gives a slightly smaller file at the same VMAF, at a much higher cost in time.
+**The smallest file at the target.** VMAF 93 is a minimum, not something to trade away: the search goes for the smallest file that still reaches it (the highest passing CRF), and never settles below it. Each file is encoded at the slowest speed that fits its time budget (below): 4, 6 or 8. A slower speed gives a smaller file at the same VMAF but takes longer, so a file with time to spare uses it to get smaller. `--speed N` puts every file at one speed instead.
 
-- **Encode-time budget.** The first sample encode shows how long the whole file will take compared with its running time (encode time ÷ running time). Each file gets a budget that grows with its size, because a small file has little to save: 2× per GB (`--encode-ratio-per-gb`), at least 2.5× and at most 4× (6× on strict; `--max-encode-ratio`). So files up to 1.25 GB are budgeted 2.5× their running time (a 2-hour film up to 5 hours), a 1.5 GB file 3×, and a file of 2 GB or more 4× (up to 8 hours for 2 hours). A file over its budget at speed 6 is searched again at speed 8, starting from the CRF it tried: about half the time, for files roughly 5–10% bigger at the same VMAF. A file still over at speed 8 is flagged. The table's speed column shows which speed each try used, and the note says why ("speed 8: speed 6 would take about 3.4× the running time (budget 2.5×)"). Once a few files have been measured, a file the measured speeds put well over its budget (by more than a quarter) starts at speed 8 straight away, without the try at 6. `--encode-ratio-per-gb 0` uses the full `--max-encode-ratio` for every file, and `--max-encode-ratio 0` keeps every file at the chosen speed.
+- **Encode-time budget.** Each sample encode shows how long the whole file will take compared with its running time (encode time ÷ running time). Each file gets a budget that grows with its size, because a small file has little to save: 2× per GB (`--encode-ratio-per-gb`), at least 2.5× and at most 4× (6× on strict; `--max-encode-ratio`). So files up to 1.25 GB are budgeted 2.5× their running time (a 2-hour film up to 5 hours), a 1.5 GB file 3×, and a file of 2 GB or more 4× (up to 8 hours for 2 hours). The search starts at speed 6. If the CRF it finds would leave time to spare at speed 4 (speed 4 is assumed to take 2.5× as long until a few files have been timed), it searches again at 4 from that CRF, and keeps 4 only if the result really fits. If the CRF found would go over the budget at 6, it searches again at speed 8 (straight away when the first try is far over), and a file still over at 8 is flagged. The table's speed column shows which speed each try used, and a note says why a file went faster ("speed 8: speed 6 would take about 3.4× the running time (budget 2.5×)"). Once a few files have been timed, later files start at the speed they're predicted to fit. `--encode-ratio-per-gb 0` uses the full `--max-encode-ratio` for every file, and `--max-encode-ratio 0` keeps every file at speed 6.
 - **Close enough.** The search accepts a CRF that passes the target by less than 0.25 points (`--close-enough-vmaf`) instead of testing its neighbours, which saves a try per file at a cost of about 1% of size.
 - **Faster scoring.** While searching, VMAF scores every 3rd frame, about three times as fast; the CRF it settles on is scored again on every frame, and that's the score reported (if it falls short there, the CRF steps down until it holds). Not every 2nd frame: SVT-AV1 codes even frames better more often, so every 2nd frame scores about half a point too high.
 - **Stopping early.** A CRF that falls short of the target, with samples that already predict a file that would clearly lose the comparison (below), ends the search: a lower CRF only makes a bigger file, so the file will be skipped whatever the search finds.
@@ -103,10 +103,10 @@ VMAF is the mean and the worst 5% of frames; size is predicted for the whole fil
 
 | `--preset` | Speed | VMAF minimum | Time budget | Use it for |
 | --- | --- | --- | --- | --- |
-| `small` (default) | 6, or 8 past the budget | 93 | 2× per GB, 2.5×–4× | the smallest file that looks right |
-| `strict` | 6, or 8 past the budget | 94 | 2× per GB, 2.5×–6× | more headroom on quality |
+| `small` (default) | slowest of 4, 6, 8 that fits the budget | 93 | 2× per GB, 2.5×–4× | the smallest file that looks right |
+| `strict` | slowest of 4, 6, 8 that fits the budget | 94 | 2× per GB, 2.5×–6× | more headroom on quality |
 
-The speed doesn't change the quality, because the search reaches the target either way; a slower speed reaches it with a smaller file, but speed 4 takes about twice as long as 6 for a few percent of size, so both presets use 6 (`--speed 4` if you have the time). (Until 0.4.1 there was a `fast` preset at speed 6; small is now the same speed.) VMAF 93 is hard to tell from the original on a TV; strict, or a higher `--target-vmaf`, gives more headroom.
+The speed doesn't change the quality, because the search reaches the target either way; a slower speed reaches it with a smaller file (speed 4 is a few percent smaller than 6, at about twice the time), which is why each file gets the slowest speed its budget allows. (Until 0.4.1 there was a `fast` preset at speed 6; `--speed 6` pins every file there.) VMAF 93 is hard to tell from the original on a TV; strict, or a higher `--target-vmaf`, gives more headroom.
 
 All presets use film grain 8 and also turn on SVT-AV1's variance boost, which gives flat and dark areas (skies, walls, night scenes) more bits so gradients don't band. VMAF barely notices banding, so the search alone wouldn't protect those scenes. It costs a few percent of size.
 
@@ -129,14 +129,14 @@ Any option overrides the preset, e.g. `--preset small --speed 5`. Audio, subtitl
 | `--preset NAME` | `small` (default) or `strict` |
 | `--target-vmaf N` | VMAF score to reach (0 = off) |
 | `--crf N` | fixed CRF for every file, turns the search off |
-| `--speed N` | SVT-AV1 preset 0–13, lower is slower and smaller |
+| `--speed N` | SVT-AV1 preset 0–13 for every file, lower is slower and smaller (default: the slowest of 4, 6 and 8 that fits each file's budget) |
 | `--film-grain N\|keep` | film-grain synthesis level 0–50, or keep the real grain |
 | `--low-vmaf-margin N` | worst 5% of frames must reach target − N (default 5) |
 | `--min-crf`, `--max-crf` | range the search may choose from (10–45) |
 | `--samples N`, `--sample-seconds S` | how much is test-encoded per file (4 × 20 s) |
 | `--batch=false` | start every search at the size-based CRF instead of the group's |
 | `--threshold P` | the comparison's rule: skip files predicted to lose it (15) |
-| `--max-encode-ratio R`, `--encode-ratio-per-gb G` | encode at speed 8 when a file would take longer than G × the original's size in GB × the running time, at least 2.5× and at most R (4 or 6, 2; 0 = off / flat R) |
+| `--max-encode-ratio R`, `--encode-ratio-per-gb G` | each file's time budget: G × the original's size in GB × the running time, at least 2.5× and at most R (4 or 6, 2; 0 = off / flat R) |
 | `--close-enough-vmaf N` | accept a CRF that passes the target by less than N (0.25) |
 | `--min-size-mb N`, `--lean-bpp B` | skip files under N MB, or already below B bits per pixel (50, 0.05) |
 | `--always-encode` | encode every file, even small, lean or predicted to lose |

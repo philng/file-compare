@@ -32,7 +32,7 @@ type EncodePreset string
 
 const (
 	// PresetSmall is the default: the smallest file that reaches VMAF 93,
-	// at speed 6; files that would go over their time budget use speed 8.
+	// at the slowest speed of 4, 6 and 8 that fits the file's time budget.
 	PresetSmall EncodePreset = "small"
 	// PresetStrict is small with a higher minimum, VMAF 94, and more
 	// patient with long encodes (up to 6× the running time).
@@ -51,7 +51,7 @@ func (p EncodePreset) Describe() string {
 	case PresetStrict:
 		return "small with a higher bar: VMAF 94 minimum, time budget up to 6× the running time"
 	default:
-		return "smallest file at VMAF 93 or better: speed 6, film grain 8; speed 8 for files over their time budget (2.5× the running time up to 1.25 GB, up to 4× from 2 GB)"
+		return "smallest file at VMAF 93 or better, film grain 8, at the slowest speed of 4, 6 or 8 that fits the file's time budget (2.5× the running time up to 1.25 GB, up to 4× from 2 GB)"
 	}
 }
 
@@ -123,10 +123,12 @@ type EncodeOptions struct {
 	// for H.264. Other codecs are scaled by how efficient they are (see
 	// codecBitsFactor). 0 turns this off.
 	LeanBitsPerPixel float64
-	// Batch reuses the CRF found for similar files (see GroupKey): later
-	// files of a group only check one sample, and search near the group's
-	// CRF if the score drifts.
+	// Batch starts the search of later files of a group (see GroupKey) at
+	// the CRF the group's first file found.
 	Batch bool
+	// FixedSpeed keeps every file at Preset: no slower speed when a file
+	// has time to spare in its budget, no faster one past it.
+	FixedSpeed bool
 	// Extensions and AllFiles choose which files in Original are encoded,
 	// as in Options.
 	Extensions []string
@@ -211,9 +213,9 @@ func (o EncodeOptions) Mode() string {
 		m := fmt.Sprintf("target VMAF %g, worst 5%% of frames ≥ %g (CRF %d–%d), speed %d, film grain %s", o.TargetVMAF, o.TargetVMAF-o.LowVMAFMargin, o.MinCRF, o.MaxCRF, o.Preset, grain)
 		if o.MaxEncodeRatio > 0 {
 			if o.EncodeRatioPerGB > 0 {
-				m += fmt.Sprintf(", time budget %g× the running time per GiB of original (%g×–%g×), faster past it", o.EncodeRatioPerGB, min(minEncodeRatio, o.MaxEncodeRatio), o.MaxEncodeRatio)
+				m += fmt.Sprintf(", time budget %g× the running time per GiB of original (%g×–%g×), slowest speed that fits", o.EncodeRatioPerGB, min(minEncodeRatio, o.MaxEncodeRatio), o.MaxEncodeRatio)
 			} else {
-				m += fmt.Sprintf(", time budget %g× the running time, faster past it", o.MaxEncodeRatio)
+				m += fmt.Sprintf(", time budget %g× the running time, slowest speed that fits", o.MaxEncodeRatio)
 			}
 		}
 		return m
@@ -502,6 +504,8 @@ type EncodeEvent struct {
 type EncodeRunOptions struct {
 	DryRun  bool
 	OnEvent func(EncodeEvent)
+	// SearchLog, if set, gets every file's search table and result.
+	SearchLog *SearchLog
 	// Log, if set, records scores, decisions, errors and each encode (see
 	// OpenEncodeLog).
 	Log *safety.RunLog
@@ -591,6 +595,7 @@ func RunEncode(ctx context.Context, plan *EncodePlan, opts EncodeRunOptions) err
 	log := opts.Log
 	emit := func(e EncodeEvent) {
 		logEncodeEvent(log, e)
+		opts.SearchLog.Event(e)
 		if opts.OnEvent != nil {
 			opts.OnEvent(e)
 		}
@@ -1145,7 +1150,10 @@ type searcher struct {
 	// costs measured so far put that speed well over the budget.
 	baseSpeed int
 	baseRatio float64
-	lost      bool
+	// speedFactor, if set, is how many times longer speed to takes than
+	// from, from the speed costs measured so far.
+	speedFactor func(from, to int) (float64, bool)
+	lost        bool
 	// subsample, above 1, scores only every subsample-th frame while
 	// searching, which is about that much faster; quality then scores
 	// its final pick on every frame.
@@ -1194,7 +1202,9 @@ func (s *searcher) search(ctx context.Context, lo, hi, start int) (int, sampleRe
 			s.lost = true
 			return mid, r, errLoses
 		}
-		if s.trials == 1 && s.tooSlow(r) {
+		// Far over the budget on the first try: no CRF will bring it in
+		// (a higher CRF saves only some of the time), so go faster now.
+		if s.trials == 1 && s.tooSlow(r) && encodeRatio(r) > s.o.EncodeRatioLimit(s.fileBytes)*earlySwitchMargin {
 			return mid, r, errTooSlow
 		}
 		if pass && s.slack(r) < s.o.CloseEnoughVMAF {
@@ -1306,6 +1316,11 @@ func encodeRatio(r sampleResult) float64 {
 // minEncodeRatio is the lowest encode-time cap EncodeRatioPerGB gives.
 const minEncodeRatio = 2.5
 
+// earlySwitchMargin is how far over its budget the first try must be to
+// switch speed at once; nearer, the search goes on and the time is judged
+// at the CRF it finds.
+const earlySwitchMargin = 1.3
+
 // maxAutoSpeed is the fastest speed the time budget steps up to.
 const maxAutoSpeed = 8
 
@@ -1316,7 +1331,31 @@ var errTooSlow = errors.New("encode too slow at this speed")
 // tooSlow reports whether an encode at this speed would go over the time
 // budget, with a faster speed left to try.
 func (s *searcher) tooSlow(r sampleResult) bool {
-	return s.o.MaxEncodeRatio > 0 && s.o.Preset < maxAutoSpeed && encodeRatio(r) > s.o.EncodeRatioLimit(s.fileBytes)
+	return s.o.MaxEncodeRatio > 0 && !s.o.FixedSpeed && s.o.Preset < maxAutoSpeed && encodeRatio(r) > s.o.EncodeRatioLimit(s.fileBytes)
+}
+
+// minAutoSpeed is the slowest speed a file with time to spare steps down
+// to.
+const minAutoSpeed = 4
+
+// slowerFactor is how much longer 2 speed steps slower is assumed to take
+// until speed costs have been measured (SVT-AV1 4 vs 6: about 2×; erring
+// long).
+const slowerFactor = 2.5
+
+// slowerFits reports whether 2 speed steps slower should fit the budget,
+// judged from r at the current speed.
+func (s *searcher) slowerFits(r sampleResult) bool {
+	if s.o.MaxEncodeRatio <= 0 || s.o.FixedSpeed || s.o.Preset-2 < minAutoSpeed {
+		return false
+	}
+	f := slowerFactor
+	if s.speedFactor != nil {
+		if m, ok := s.speedFactor(s.o.Preset, s.o.Preset-2); ok {
+			f = m
+		}
+	}
+	return encodeRatio(r)*f <= s.o.EncodeRatioLimit(s.fileBytes)
 }
 
 // EncodeRatioLimit is the encode-time cap, as a multiple of the running
@@ -1349,7 +1388,10 @@ func (s *searcher) quality(ctx context.Context, lo, hi, start int) (crf int, r s
 	}
 	for {
 		crf, r, err = s.search(ctx, lo, hi, start)
-		if !errors.Is(err, errTooSlow) {
+		// The time is judged at the CRF found (the first try's lower CRF
+		// is slower), unless the first try was already far over.
+		overAtPick := err == nil && crf >= 0 && s.tooSlow(r)
+		if !errors.Is(err, errTooSlow) && !overAtPick {
 			break
 		}
 		if s.o.Preset == from {
@@ -1362,6 +1404,28 @@ func (s *searcher) quality(ctx context.Context, lo, hi, start int) (crf int, r s
 	}
 	if s.o.Preset != from {
 		note = fmt.Sprintf("speed %d: speed %d would take about %.1f× the running time (budget %.3g×)", s.o.Preset, from, fromRatio, s.o.EncodeRatioLimit(s.fileBytes))
+	}
+	// Time to spare: a slower speed gives a smaller file at the same
+	// quality. Search again 2 steps slower from the CRF found, and keep
+	// it if it passes within the budget.
+	for err == nil && crf >= 0 && s.o.Preset <= from && s.slowerFits(r) {
+		keep := struct {
+			speed, trials, crf int
+			tried              map[int]sampleResult
+			r                  sampleResult
+		}{s.o.Preset, s.trials, crf, s.tried, r}
+		s.o.Preset -= 2
+		s.tried, s.trials = map[int]sampleResult{}, 0
+		c2, r2, err2 := s.search(ctx, lo, hi, crf)
+		if err2 != nil && !errors.Is(err2, errTooSlow) && !errors.Is(err2, errLoses) {
+			return 0, r2, note, err2
+		}
+		if err2 != nil || c2 < 0 || encodeRatio(r2) > s.o.EncodeRatioLimit(s.fileBytes) {
+			s.o.Preset, s.trials, crf, s.tried, r = keep.speed, keep.trials, keep.crf, keep.tried, keep.r
+			s.lost = false
+			break
+		}
+		crf, r = c2, r2
 	}
 	note = joinNotes(note, s.overBudget(r))
 	if errors.Is(err, errLoses) {
@@ -1634,7 +1698,7 @@ func (s *searcher) try(ctx context.Context, crf int) (sampleResult, error) {
 	var encodes, scratch []string
 	var took time.Duration
 	for i, smp := range s.samples {
-		enc := filepath.Join(s.work, fmt.Sprintf("enc%d-crf%d.mkv", i, crf))
+		enc := filepath.Join(s.work, fmt.Sprintf("enc%d-crf%d-s%d.mkv", i, crf, s.o.Preset))
 		args := []string{"-hide_banner", "-nostdin", "-y", "-i", smp.path, "-map", "0:v:0"}
 		args = append(args, videoArgs(s.o, s.info, crf, s.grain)...)
 		args = append(args, "-an", "-progress", "pipe:1", "-nostats", "-f", "matroska", enc)

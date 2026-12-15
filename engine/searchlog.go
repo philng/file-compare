@@ -1,0 +1,113 @@
+package engine
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+)
+
+// SearchLogName is the prefix of the search logs written beside the
+// encode reports: filecompare-search-<date>-<time>.log.
+const SearchLogName = "filecompare-search"
+
+// SearchLog is a plain-text log of every file's quality search, as the
+// tables printed while it runs: each CRF tried, the pick and why, and the
+// file's result. Encode runs and estimates write one.
+type SearchLog struct {
+	mu   sync.Mutex
+	f    *os.File
+	w    *bufio.Writer
+	path string
+	cur  *EncodeJob // the file whose table is being written
+}
+
+// OpenSearchLog starts a search log in dir. what says what ran, e.g.
+// "Encode" or "Estimate", and goes on the first line with the settings.
+func OpenSearchLog(dir, what string, when time.Time, o EncodeOptions) (*SearchLog, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, SearchLogName+"-"+when.Format("20060102-150405")+".log")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	l := &SearchLog{f: f, w: bufio.NewWriter(f), path: path}
+	fmt.Fprintf(l.w, "%s searches, %s\n%s\n", what, when.Format("2006-01-02 15:04:05"), o.Mode())
+	return l, nil
+}
+
+// Path is where the log is written.
+func (l *SearchLog) Path() string { return l.path }
+
+// Event writes an encode or estimate event to the log; nil logs nothing.
+func (l *SearchLog) Event(e EncodeEvent) {
+	if l == nil || e.Job == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	switch e.Kind {
+	case EncodeJobStarted:
+		fmt.Fprintf(l.w, "\n[%d/%d] %s (%s)\n", e.Index, e.Total, e.Job.Name(), HumanSize(e.Job.Source.Size))
+		l.cur = nil
+	case EncodeSearchStep, EncodeSearchDone:
+		if l.cur != e.Job {
+			l.cur = e.Job
+			fmt.Fprintf(l.w, "  %s\n", SearchTableHeader())
+		}
+		fmt.Fprintf(l.w, "  %s\n", SearchRow(e))
+	case EncodeRecheck:
+		fmt.Fprintf(l.w, "    close to the threshold: re-checking CRF %d with %.0f more samples\n", e.CRF, e.Percent)
+	case EncodeJobFinished:
+		fmt.Fprintf(l.w, "    %s\n", SearchResultLine(e.Job))
+	}
+	_ = l.w.Flush()
+}
+
+// Close finishes the log.
+func (l *SearchLog) Close() error {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if err := l.w.Flush(); err != nil {
+		_ = l.f.Close()
+		return err
+	}
+	return l.f.Close()
+}
+
+// SearchResultLine is a file's outcome after its search: what was chosen
+// and what happened to it.
+func SearchResultLine(j *EncodeJob) string {
+	switch j.Status {
+	case EncodeDone:
+		line := fmt.Sprintf("Encoded: CRF %d (%s), speed %d, VMAF %.2f, %s -> %s (%.1f%% smaller)", j.CRF, j.CRFFrom, j.Speed, j.VMAF,
+			HumanSize(j.Source.Size), HumanSize(j.OutputSize), 100-float64(j.OutputSize)/float64(max(j.Source.Size, 1))*100)
+		return line + settledSuffix(j)
+	case EncodeQueued:
+		if j.PredictedBytes > 0 {
+			return fmt.Sprintf("Would encode: CRF %d (%s), speed %d, VMAF %.2f, about %s (%.0f%% of %s)", j.CRF, j.CRFFrom, j.Speed, j.VMAF,
+				HumanSize(j.PredictedBytes), float64(j.PredictedBytes)/float64(max(j.Source.Size, 1))*100, HumanSize(j.Source.Size)) + settledSuffix(j)
+		}
+		return "Would encode" + settledSuffix(j)
+	case EncodeSkipped:
+		return "Skipped: " + j.Note + settledSuffix(j)
+	case EncodeCancelled:
+		return "Cancelled: " + j.Note
+	default:
+		return "Failed: " + j.Note
+	}
+}
+
+func settledSuffix(j *EncodeJob) string {
+	if j.Settled == "" {
+		return ""
+	}
+	return "; " + j.Settled
+}

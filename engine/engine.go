@@ -606,5 +606,5 @@ func Summarize(p *Plan) Summary {
 // filecompare writes (compare, dry run and encode), which scans ignore.
 func IsReportFile(name string) bool {
 	ext := strings.ToLower(filepath.Ext(name))
-	return strings.HasPrefix(name, "filecompare-") && (ext == ".html" || ext == ".csv" || ext == ".jsonl")
+	return strings.HasPrefix(name, "filecompare-") && (ext == ".html" || ext == ".csv" || ext == ".jsonl" || ext == ".log")
 }

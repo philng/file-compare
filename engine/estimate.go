@@ -24,6 +24,8 @@ type EstimateOptions struct {
 	// to watch on a TV: VMAF is least reliable there.
 	Clips   bool
 	OnEvent func(EncodeEvent)
+	// SearchLog, if set, gets every tested file's search table and result.
+	SearchLog *SearchLog
 }
 
 // EncodeEstimate predicts a whole run from one tested file per batch
@@ -54,6 +56,7 @@ const viewSeconds = 10.0
 // the encode doesn't repeat them. Nothing is encoded into New.
 func EstimateEncode(ctx context.Context, plan *EncodePlan, opts EstimateOptions) (*EncodeEstimate, error) {
 	emit := func(e EncodeEvent) {
+		opts.SearchLog.Event(e)
 		if opts.OnEvent != nil {
 			opts.OnEvent(e)
 		}

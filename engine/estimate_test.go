@@ -51,7 +51,7 @@ func TestEstimateOneFilePerGroup(t *testing.T) {
 	}
 	// Each file's time is its running time × the measured speed cost.
 	b := loadBatchState(plan)
-	r, ok := b.predictRatio(6, pick.Info)
+	r, ok := b.predictRatio(pick.Speed, pick.Info)
 	if want := time.Duration(3 * r * pick.Info.Duration * float64(time.Second)); !ok || (est.Time-want).Abs() > time.Microsecond {
 		t.Errorf("time %s, want %s", est.Time, want)
 	}

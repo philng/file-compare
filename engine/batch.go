@@ -93,9 +93,9 @@ type groupChoice struct {
 
 // fingerprint captures every setting that changes the search result.
 func (o EncodeOptions) fingerprint() string {
-	return fmt.Sprintf("v8 vmaf=%g low=%g crf=%d-%d speed=%d grain=%d kf=%g samples=%dx%g close=%g ratio=%g pergb=%g",
+	return fmt.Sprintf("v9 vmaf=%g low=%g crf=%d-%d speed=%d grain=%d kf=%g samples=%dx%g close=%g ratio=%g pergb=%g",
 		o.TargetVMAF, o.LowVMAFMargin, o.MinCRF, o.MaxCRF, o.Preset, o.FilmGrain, o.KeyframeSeconds, o.Samples, o.SampleSeconds,
-		o.CloseEnoughVMAF, o.MaxEncodeRatio, o.EncodeRatioPerGB)
+		o.CloseEnoughVMAF, o.MaxEncodeRatio, o.EncodeRatioPerGB) + fmt.Sprintf(" fixed=%v", o.FixedSpeed)
 }
 
 func loadBatchState(plan *EncodePlan) *batchState {
@@ -267,8 +267,9 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 	}
 	// Speed costs measured on earlier files can tell, without a try, that
 	// this file would go well over its time budget at the speed asked for.
+	// Likewise, that a slower speed fits with room to spare.
 	baseSpeed, baseRatio := o.Preset, 0.0
-	if o.MaxEncodeRatio > 0 {
+	if o.MaxEncodeRatio > 0 && !o.FixedSpeed {
 		limit := o.EncodeRatioLimit(j.Source.Size)
 		for o.Preset < maxAutoSpeed {
 			r, ok := b.predictRatio(o.Preset, j.Info)
@@ -280,6 +281,14 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 			}
 			o.Preset = min(o.Preset+2, maxAutoSpeed)
 		}
+		for o.Preset == baseSpeed && o.Preset-2 >= minAutoSpeed {
+			r, ok := b.predictRatio(o.Preset-2, j.Info)
+			if !ok || r > limit/predictMargin {
+				break
+			}
+			o.Preset -= 2
+			baseSpeed = o.Preset
+		}
 	}
 	samples, err := extractSamples(ctx, o, j.Source.Path, j.Info, work)
 	if err != nil {
@@ -289,7 +298,15 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 		keep: wholeFileSample(o, j.Info), subsample: searchSubsample, fileBytes: j.Source.Size,
 		measured:  func(speed int, r sampleResult) { b.measured(speed, r, j.Info) },
 		loses:     func(r sampleResult) bool { return clearLoss(o, j.Source.Size, r.sizes, j.Info) },
-		baseSpeed: baseSpeed, baseRatio: baseRatio}
+		baseSpeed: baseSpeed, baseRatio: baseRatio,
+		speedFactor: func(from, to int) (float64, bool) {
+			a, okA := b.predictRatio(from, j.Info)
+			c, okC := b.predictRatio(to, j.Info)
+			if !okA || !okC || a <= 0 {
+				return 0, false
+			}
+			return c / a, true
+		}}
 	crf, r, note, err := s.quality(ctx, o.MinCRF, o.MaxCRF, start)
 	if err != nil {
 		return 0, err

@@ -55,7 +55,7 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	preset := fs.String("preset", string(engine.PresetSmall), "`name` of the defaults to start from: small or strict")
 	targetVMAF := fs.Float64("target-vmaf", def.TargetVMAF, "VMAF `score` each file should reach (0 turns the search off)")
 	crf := fs.Int("crf", def.CRF, "fixed CRF for every file; turns the search off (lower = better quality, bigger)")
-	speed := fs.Int("speed", def.Preset, "SVT-AV1 preset `0-13`: lower is slower and smaller")
+	speed := fs.Int("speed", def.Preset, "SVT-AV1 preset `0-13` for every file (lower is slower and smaller); without it each file gets the slowest of 4, 6 and 8 that fits its time budget")
 	grain := fs.String("film-grain", "", "film-grain synthesis `level` 0-50, or keep (no synthesis, keep the real grain; bigger files)")
 	lowMargin := fs.Float64("low-vmaf-margin", def.LowVMAFMargin, "the worst 5% of frames must score at least -target-vmaf minus this")
 	minCRF := fs.Int("min-crf", def.MinCRF, "lowest CRF the search may choose")
@@ -121,7 +121,7 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 		opts.TargetVMAF = *targetVMAF
 	}
 	if set["speed"] {
-		opts.Preset = *speed
+		opts.Preset, opts.FixedSpeed = *speed, true
 	}
 	if *grain != "" {
 		g, err := engine.ParseFilmGrain(*grain)
@@ -266,12 +266,27 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stdout, "        %s\n", jobResult(e.Job))
 		}
 	}
-	runErr := engine.RunEncode(ctx, plan, engine.EncodeRunOptions{DryRun: *dryRun, Log: runLog, OnEvent: onEvent})
+	// Searches get a plain-text log of their tables beside the reports.
+	var searchLog *engine.SearchLog
+	openSearchLog := func(what string) {
+		if searchLog != nil || plan.Options.TargetVMAF <= 0 {
+			return
+		}
+		var err error
+		if searchLog, err = engine.OpenSearchLog(reportTo, what, started, plan.Options); err != nil {
+			fmt.Fprintln(stderr, "warning: could not start the search log:", err)
+		}
+	}
+	if !*dryRun && queued > 0 {
+		openSearchLog("Encode")
+	}
+	runErr := engine.RunEncode(ctx, plan, engine.EncodeRunOptions{DryRun: *dryRun, Log: runLog, OnEvent: onEvent, SearchLog: searchLog})
 	if *estimate && runErr == nil {
 		if !*quiet {
 			fmt.Fprintln(stdout, "\nTesting one typical file of each batch group…")
 		}
-		est, err := engine.EstimateEncode(ctx, plan, engine.EstimateOptions{Clips: *clips, OnEvent: onEvent})
+		openSearchLog("Estimate")
+		est, err := engine.EstimateEncode(ctx, plan, engine.EstimateOptions{Clips: *clips, OnEvent: onEvent, SearchLog: searchLog})
 		if err != nil {
 			runErr = err
 		} else {
@@ -311,6 +326,13 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "warning: could not finish the run log:", err)
 		} else if p := runLog.Path(); p != "" {
 			fmt.Fprintf(stdout, "Log:            %s\n", p)
+		}
+	}
+	if searchLog != nil {
+		if err := searchLog.Close(); err != nil {
+			fmt.Fprintln(stderr, "warning: could not finish the search log:", err)
+		} else {
+			fmt.Fprintf(stdout, "Search log:     %s\n", searchLog.Path())
 		}
 	}
 	switch {

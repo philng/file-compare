@@ -44,8 +44,15 @@ func logEncodeEvent(log *safety.RunLog, e EncodeEvent) {
 	j := e.Job
 	switch e.Kind {
 	case EncodeSearchStep:
-		log.Event("vmaf", j.Name(), fmt.Sprintf("CRF %d: VMAF %.2f, worst 5%% %.2f, %.0f%% of the original's video", e.CRF, e.VMAF, e.LowVMAF, e.Percent),
-			map[string]any{"crf": e.CRF, "vmaf": e.VMAF, "vmaf_worst_5_percent": e.LowVMAF, "percent": e.Percent})
+		result, _ := searchResult(e)
+		log.Event("vmaf", j.Name(), fmt.Sprintf("CRF %d, speed %d: VMAF %.2f, worst 5%% %.2f, %.0f%% of the original's video, %.1f× the running time (%s)", e.CRF, e.SVTSpeed, e.VMAF, e.LowVMAF, e.Percent, e.Ratio, result),
+			map[string]any{"crf": e.CRF, "speed": e.SVTSpeed, "vmaf": e.VMAF, "vmaf_worst_5_percent": e.LowVMAF, "percent": e.Percent,
+				"predicted_bytes": e.Bytes, "encode_ratio": e.Ratio, "pass": e.MeanPass && e.LowPass})
+	case EncodeSearchDone:
+		result, _ := searchResult(e)
+		log.Event("search", j.Name(), fmt.Sprintf("Picked CRF %d at speed %d (%s): %s", e.CRF, e.SVTSpeed, result, e.Stage),
+			map[string]any{"crf": e.CRF, "speed": e.SVTSpeed, "vmaf": e.VMAF, "vmaf_worst_5_percent": e.LowVMAF,
+				"predicted_bytes": e.Bytes, "encode_ratio": e.Ratio, "reason": e.Stage})
 	case EncodeRecheck:
 		log.Event("recheck", j.Name(), fmt.Sprintf("Close to the threshold: re-checking CRF %d with %.0f more samples", e.CRF, e.Percent), nil)
 	case EncodeJobFinished:

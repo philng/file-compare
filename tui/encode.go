@@ -28,10 +28,12 @@ type (
 		err               error
 		htmlPath, csvPath string
 		reportErr         error
+		searchLog         string
 	}
 	estimateDoneMsg struct {
-		est *engine.EncodeEstimate
-		err error
+		est       *engine.EncodeEstimate
+		err       error
+		searchLog string
 	}
 )
 
@@ -59,6 +61,8 @@ type encodeState struct {
 
 	htmlPath, csvPath string
 	reportErr         error
+	// searchLog is the search log of the last encode or estimate.
+	searchLog string
 
 	// The whole-folder estimate (t): estimating shows its progress on the
 	// encoding screen; clips saves scenes to watch while estimating.
@@ -133,7 +137,8 @@ func (m *Model) startEncode() tea.Cmd {
 	go func() {
 		var lastSent time.Time
 		runLog, _ := engine.OpenEncodeLog(plan, plan.NewRoot, started, version)
-		err := engine.RunEncode(ctx, plan, engine.EncodeRunOptions{Log: runLog, OnEvent: func(e engine.EncodeEvent) {
+		searchLog := openSearchLog(plan, "Encode", started)
+		err := engine.RunEncode(ctx, plan, engine.EncodeRunOptions{Log: runLog, SearchLog: searchLog, OnEvent: func(e engine.EncodeEvent) {
 			if (e.Kind == engine.EncodeProgress || e.Kind == engine.EncodeStage) && time.Since(lastSent) < 200*time.Millisecond {
 				return
 			}
@@ -142,7 +147,7 @@ func (m *Model) startEncode() tea.Cmd {
 		}})
 		html, csv, rerr := engine.WriteEncodeReports(plan, plan.NewRoot, started)
 		_ = engine.CloseEncodeLog(runLog, plan, err)
-		ch <- encodeDoneMsg{err: err, htmlPath: html, csvPath: csv, reportErr: rerr}
+		ch <- encodeDoneMsg{err: err, htmlPath: html, csvPath: csv, reportErr: rerr, searchLog: closeSearchLog(searchLog)}
 	}()
 	return waitFor(ch)
 }
@@ -157,17 +162,18 @@ func (m *Model) startEstimate() tea.Cmd {
 	m.enc.started = m.now()
 	ch := make(chan tea.Msg, 64)
 	m.enc.events = ch
-	plan, clips := m.enc.plan, m.enc.clips
+	plan, clips, started := m.enc.plan, m.enc.clips, m.enc.started
 	go func() {
 		var lastSent time.Time
-		est, err := engine.EstimateEncode(ctx, plan, engine.EstimateOptions{Clips: clips, OnEvent: func(e engine.EncodeEvent) {
+		searchLog := openSearchLog(plan, "Estimate", started)
+		est, err := engine.EstimateEncode(ctx, plan, engine.EstimateOptions{Clips: clips, SearchLog: searchLog, OnEvent: func(e engine.EncodeEvent) {
 			if (e.Kind == engine.EncodeProgress || e.Kind == engine.EncodeStage) && time.Since(lastSent) < 200*time.Millisecond {
 				return
 			}
 			lastSent = time.Now()
 			ch <- encodeEventMsg{e}
 		}})
-		ch <- estimateDoneMsg{est, err}
+		ch <- estimateDoneMsg{est, err, closeSearchLog(searchLog)}
 	}()
 	return waitFor(ch)
 }
@@ -205,11 +211,12 @@ func (m Model) updateEncode(msg tea.Msg) (Model, tea.Cmd, bool) {
 		// The estimate prepared the plan's files; a fresh plan lists them
 		// as before (the searches are in the cache now).
 		m.enc.estimate, m.enc.estimateErr, m.enc.cancel, m.enc.estimating = msg.est, msg.err, nil, false
+		m.enc.searchLog = msg.searchLog
 		m.step = stepEncodeSetup
 		return m, m.buildEncodePlan(), true
 	case encodeDoneMsg:
 		m.enc.runErr, m.enc.cancel, m.step = msg.err, nil, stepEncodeDone
-		m.enc.htmlPath, m.enc.csvPath, m.enc.reportErr = msg.htmlPath, msg.csvPath, msg.reportErr
+		m.enc.htmlPath, m.enc.csvPath, m.enc.reportErr, m.enc.searchLog = msg.htmlPath, msg.csvPath, msg.reportErr, msg.searchLog
 		m.report.SetContent(m.encodeReportText())
 		m.resize()
 		return m, nil, true
@@ -459,6 +466,9 @@ func (m Model) renderEncode(b *strings.Builder) {
 		case m.enc.htmlPath != "":
 			b.WriteString(dimStyle.Render("Report: ") + m.enc.htmlPath + "\n" + dimStyle.Render("        ") + m.enc.csvPath + "\n")
 		}
+		if m.enc.searchLog != "" {
+			b.WriteString(dimStyle.Render("Search log: ") + m.enc.searchLog + "\n")
+		}
 		b.WriteString(help("↑↓", "scroll", "enter", "compare now", "q", "quit"))
 	}
 }
@@ -545,8 +555,32 @@ func (m Model) folderEstimate() string {
 	if len(e.Clips) > 0 {
 		b.WriteString("\n" + dimStyle.Render("Clips to watch: ") + filepath.Dir(e.Clips[0]))
 	}
+	if m.enc.searchLog != "" {
+		b.WriteString("\n" + dimStyle.Render("Search log: ") + m.enc.searchLog)
+	}
 	return b.String()
 }
 
 // tableStyle colours the search and estimate tables.
 var tableStyle = tablestyle.Styler()
+
+// openSearchLog starts the search log of an encode or estimate in New;
+// nil when there's no search, or the log can't be written.
+func openSearchLog(plan *engine.EncodePlan, what string, when time.Time) *engine.SearchLog {
+	if plan.Options.TargetVMAF <= 0 {
+		return nil
+	}
+	l, err := engine.OpenSearchLog(plan.NewRoot, what, when, plan.Options)
+	if err != nil {
+		return nil
+	}
+	return l
+}
+
+// closeSearchLog finishes a search log and returns its path, or "".
+func closeSearchLog(l *engine.SearchLog) string {
+	if l == nil || l.Close() != nil {
+		return ""
+	}
+	return l.Path()
+}
