@@ -18,7 +18,7 @@ Run `filecompare` with no arguments.
 
    It remembers the folders you used last time.
 
-2. **Check the preview.** Every file is listed with its original size, AV1 size, the percent saved, and which copy will be kept.
+2. **Check the preview.** Every file is listed with which copy will be kept, its original size, its AV1 size, and how much smaller the AV1 is (Compression). The line below the table totals what the whole run saves.
 
    | Key | Does |
    | --- | --- |

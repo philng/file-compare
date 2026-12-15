@@ -407,17 +407,16 @@ func (m *Model) resize() {
 	m.report.SetHeight(max(3, m.height-14))
 }
 
-// narrow drops the "Kept" size column so the table fits 80-column terminals.
-func (m *Model) narrow() bool { return m.width < 100 }
-
-// tiny drops Compression and Saved too, for windows under 75 columns.
+// tiny drops the Compression column, for windows under 75 columns.
 func (m *Model) tiny() bool { return m.width < 75 }
 
 func (m *Model) layoutColumns() {
 	w := max(60, m.width)
-	sizeW, pctW, compW, keepW := 10, 7, 11, 17
+	sizeW, compW, keepW := 10, 11, 17
 	// The facts first, in fixed columns, and the file name last, where a
-	// long path has room.
+	// long path has room. No column for the kept copy's size or the saving:
+	// Keep says which copy stays, so those only repeated Original or AV1,
+	// and Compression or 0.
 	cols := []table.Column{
 		{Title: "Keep", Width: keepW},
 		{Title: "Original", Width: sizeW},
@@ -425,12 +424,6 @@ func (m *Model) layoutColumns() {
 	}
 	if !m.tiny() {
 		cols = append(cols, table.Column{Title: "Compression", Width: compW})
-	}
-	if !m.narrow() {
-		cols = append(cols, table.Column{Title: "Kept", Width: sizeW})
-	}
-	if !m.tiny() {
-		cols = append(cols, table.Column{Title: "Saved", Width: pctW})
 	}
 	used := 0
 	for _, c := range cols {
@@ -473,10 +466,6 @@ func (m *Model) fillTable() {
 	m.layoutColumns()
 	rows := make([]table.Row, 0, len(m.plan.Decisions))
 	for _, d := range m.plan.Decisions {
-		pct := "–"
-		if p, ok := d.SavedPercent(); ok {
-			pct = fmt.Sprintf("%.1f%%", p)
-		}
 		comp := "–"
 		if c, ok := d.CompressionPercent(); ok {
 			comp = fmt.Sprintf("%.1f%%", c)
@@ -484,12 +473,6 @@ func (m *Model) fillTable() {
 		row := table.Row{keepLabel(d), sizeCell(d.Original), sizeCell(d.New)}
 		if !m.tiny() {
 			row = append(row, comp)
-		}
-		if !m.narrow() {
-			row = append(row, sizeCell(d.Winner))
-		}
-		if !m.tiny() {
-			row = append(row, pct)
 		}
 		rows = append(rows, append(row, d.Name()))
 	}
