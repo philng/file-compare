@@ -80,6 +80,7 @@ type EncodeOptions struct {
 	// MinCRF and MaxCRF bound the search.
 	MinCRF, MaxCRF int
 	// CloseEnoughVMAF ends the search at the first CRF that passes the
+	// target by at most this (on the tighter of the mean and the worst 5%),
 	// target by less than this, instead of testing its neighbours.
 	CloseEnoughVMAF float64
 	// MaxEncodeRatio is the encode-time budget, as a multiple of the
@@ -152,7 +153,7 @@ func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 	o := EncodeOptions{
 		FFmpeg: "ffmpeg", FFprobe: "ffprobe",
 		Preset: 4, TargetVMAF: 93, LowVMAFMargin: 5, CRF: 30, MinCRF: 10, MaxCRF: 45,
-		CloseEnoughVMAF: 0.25, MaxEncodeRatio: 4, EncodeRatioPerGB: 2,
+		CloseEnoughVMAF: 0.5, MaxEncodeRatio: 4, EncodeRatioPerGB: 2,
 		MinSizeBytes: 50 << 20, LeanBitsPerPixel: 0.05,
 		FilmGrain: 8, KeyframeSeconds: 10,
 		Samples: 4, SampleSeconds: 20, ThresholdPercent: DefaultThresholdPercent, Batch: true,
@@ -1417,9 +1418,9 @@ func (s *searcher) search(ctx context.Context, lo, hi, start int) (int, sampleRe
 		if s.trials == 1 && s.tooSlow(r) && encodeRatio(r) > s.o.EncodeRatioLimit(s.fileBytes)*earlySwitchMargin {
 			return mid, r, errTooSlow
 		}
-		if pass && s.slack(r) < s.o.CloseEnoughVMAF {
+		if pass && s.o.CloseEnoughVMAF > 0 && s.slack(r) <= s.o.CloseEnoughVMAF {
 			best = mid
-			s.note(fmt.Sprintf("CRF %d passes by less than %g: close enough, the search stops", mid, s.o.CloseEnoughVMAF))
+			s.note(fmt.Sprintf("CRF %d passes by %.2f, within %g: close enough, the search stops", mid, s.slack(r), s.o.CloseEnoughVMAF))
 			break
 		}
 		if pass {

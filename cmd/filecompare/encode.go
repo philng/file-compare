@@ -70,7 +70,7 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	alwaysEncode := fs.Bool("always-encode", false, "encode every file, even small, lean or predicted to lose the comparison")
 	minSizeMB := fs.Float64("min-size-mb", float64(def.MinSizeBytes)/(1<<20), "skip files smaller than this many `MB` (0 encodes all sizes)")
 	leanBPP := fs.Float64("lean-bpp", def.LeanBitsPerPixel, "skip files already below this many `bits` per pixel per frame (H.264 scale; HEVC/VP9 count 0.6×, MPEG-2 1.6×); 0 turns it off")
-	closeEnough := fs.Float64("close-enough-vmaf", def.CloseEnoughVMAF, "stop the search at a CRF that passes the target by less than this many `points`")
+	closeEnough := fs.Float64("close-enough-vmaf", def.CloseEnoughVMAF, "stop the search at a CRF that passes the target by at most this many `points` (a slightly smaller file isn't worth more tries)")
 	maxRatio := fs.Float64("max-encode-ratio", def.MaxEncodeRatio, "encode 2 speed steps faster (up to 8) when a file would take more than this `multiple` of the video's running time (0 turns it off)")
 	ratioPerGB := fs.Float64("encode-ratio-per-gb", def.EncodeRatioPerGB, "scale -max-encode-ratio with the original's size: this `multiple` per GiB, at least 2.5× (0 uses -max-encode-ratio for every file)")
 	batch := fs.Bool("batch", true, "reuse the CRF found for similar files (same codec, size, frame rate, HDR, bitrate, or a folder holding a "+engine.BatchMarker+" file); -batch=false searches every file")
