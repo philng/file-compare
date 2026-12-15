@@ -443,20 +443,22 @@ func (m Model) renderEncode(b *strings.Builder) {
 		if s.CheckShort > 0 {
 			fmt.Fprintf(b, "\n%s", warnStyle.Render(fmt.Sprintf("%d encoded but short of the target in the quality check: see the report", s.CheckShort)))
 		}
-		b.WriteString("\n\n" + m.report.View() + "\n")
+		var f strings.Builder
 		switch {
 		case m.enc.reportErr != nil:
-			b.WriteString(errStyle.Render("Report not written: "+m.enc.reportErr.Error()) + "\n")
+			f.WriteString(errStyle.Render("Report not written: "+m.enc.reportErr.Error()) + "\n")
 		case m.enc.htmlPath != "":
-			b.WriteString(dimStyle.Render("Report: ") + m.enc.htmlPath + "\n" + dimStyle.Render("        ") + m.enc.csvPath + "\n")
+			f.WriteString(dimStyle.Render("Report: ") + m.enc.htmlPath + "\n" + dimStyle.Render("        ") + m.enc.csvPath + "\n")
 		}
 		if m.enc.searchLog != "" {
-			b.WriteString(dimStyle.Render("Search log: ") + m.enc.searchLog + "\n")
+			f.WriteString(dimStyle.Render("Search log: ") + m.enc.searchLog + "\n")
 		}
 		if m.enc.dashboard != "" {
-			b.WriteString(dimStyle.Render("Dashboard: ") + m.enc.dashboard + "\n")
+			f.WriteString(dimStyle.Render("Dashboard: ") + m.enc.dashboard + "\n")
 		}
-		b.WriteString(help("↑↓", "scroll", "enter", "compare now", "q", "quit"))
+		f.WriteString(help("↑↓", "scroll", "enter", "compare now", "q", "quit"))
+		b.WriteString("\n\n" + m.reportView(b.String()+"\n\n", f.String()) + "\n")
+		b.WriteString(f.String())
 	}
 }
 

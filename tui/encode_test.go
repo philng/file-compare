@@ -407,3 +407,20 @@ func TestFitHeightKeepsTheBottom(t *testing.T) {
 		t.Error("short screen changed")
 	}
 }
+
+func TestEncodeDoneScreenFitsSmallWindow(t *testing.T) {
+	f := setup(t)
+	mk(t, filepath.Join(f.o, "c.mkv"), 100000)
+	mk(t, filepath.Join(f.o, "d.mkv"), 100000)
+	m, _ := press(t, f.encodeModel(t), "enter", "enter", "enter", "e", "enter", "y")
+	if m.step != stepEncodeDone {
+		t.Fatalf("step %d", m.step)
+	}
+	for _, size := range []tea.WindowSizeMsg{{Width: 40, Height: 40}, {Width: 60, Height: 30}, {Width: 120, Height: 40}} {
+		mm, _ := m.Update(size)
+		s := mm.(Model).View().Content
+		if !strings.Contains(s, "Dashboard:") || !strings.Contains(s, "quit") || strings.Contains(s, "lines hidden") {
+			t.Errorf("%dx%d: paths or key help off screen:\n%s", size.Width, size.Height, s)
+		}
+	}
+}
