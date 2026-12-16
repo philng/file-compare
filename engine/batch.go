@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -164,7 +165,7 @@ func (b *batchState) pointsFor(j *EncodeJob, efp string) []samplePoint {
 type batchState struct {
 	cachePath string
 	cache     crfCache
-	groups    map[string]groupChoice
+	groups    map[string]*groupChoice
 	grouping  *Grouper
 	// checks are each group's quality-check results this run, oldest
 	// first (see safeMargin).
@@ -235,12 +236,18 @@ func (b *batchState) safeMargin(j *EncodeJob, root string) (gap, lowGap float64,
 		fails, len(last), gap-redoGapMargin, lowGap-redoGapMargin, gap, lowGap)
 }
 
-// remember records the CRF and speed a group's file settled on, for
-// the rest of the group to start from.
-func (b *batchState) remember(group string, crf, speed int, lost bool) {
-	if crf >= 0 && !lost {
-		b.groups[group] = groupChoice{CRF: crf, Speed: speed}
+// remember records the CRF a group's file settled on, for the rest of
+// the group to start from.
+func (b *batchState) remember(group, rel string, crf int, lost bool) {
+	if crf < 0 || lost {
+		return
 	}
+	g := b.groups[group]
+	if g == nil {
+		g = &groupChoice{CRFs: map[string]int{}}
+		b.groups[group] = g
+	}
+	g.CRFs[rel] = crf
 }
 
 func (b *batchState) grouper(root string) *Grouper {
@@ -250,10 +257,27 @@ func (b *batchState) grouper(root string) *Grouper {
 	return b.grouping
 }
 
-// groupChoice is what the first searched file of a batch group settled
-// on, for the rest of the group to check.
+// groupChoice is what the group's files settled on so far, by path, for
+// the rest of the group to start from.
 type groupChoice struct {
-	CRF, Speed int
+	CRFs map[string]int
+}
+
+// start is the median of the group's CRFs (the mean of the middle two,
+// rounded, for an even count): one file that needed an unusually high or
+// low CRF doesn't move the next file's start, as following the last
+// file's CRF did.
+func (g *groupChoice) start() int {
+	v := make([]int, 0, len(g.CRFs))
+	for _, c := range g.CRFs {
+		v = append(v, c)
+	}
+	sort.Ints(v)
+	n := len(v)
+	if n%2 == 1 {
+		return v[n/2]
+	}
+	return int(math.Round(float64(v[n/2-1]+v[n/2]) / 2))
 }
 
 // fingerprint captures every setting that changes the search result.
@@ -264,7 +288,7 @@ func (o EncodeOptions) fingerprint() string {
 }
 
 func loadBatchState(plan *EncodePlan) *batchState {
-	b := &batchState{cachePath: filepath.Join(plan.NewRoot, CacheFile), groups: map[string]groupChoice{}}
+	b := &batchState{cachePath: filepath.Join(plan.NewRoot, CacheFile), groups: map[string]*groupChoice{}}
 	if data, err := os.ReadFile(b.cachePath); err == nil {
 		_ = json.Unmarshal(data, &b.cache) // a damaged cache is simply rebuilt
 	}
@@ -275,9 +299,9 @@ func loadBatchState(plan *EncodePlan) *batchState {
 		b.cache.SpeedCost = map[string]speedCost{}
 	}
 	fp := plan.Options.fingerprint()
-	for _, e := range b.cache.Entries {
+	for rel, e := range b.cache.Entries {
 		if e.Settings == fp && e.Group != "" {
-			b.remember(e.Group, e.CRF, e.Speed, e.Lost)
+			b.remember(e.Group, rel, e.CRF, e.Lost)
 		}
 	}
 	return b
@@ -299,7 +323,7 @@ func (b *batchState) store(j *EncodeJob, fp, group string, crf int) error {
 		Lost: j.lost, TimeRatio: j.TimeRatio,
 	}
 	b.cache.Entries[j.Source.Rel] = e
-	b.remember(group, crf, j.Speed, j.lost)
+	b.remember(group, j.Source.Rel, crf, j.lost)
 	return b.save()
 }
 
@@ -422,7 +446,7 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 		j.LowVMAF, j.sizes, j.ExtraSamples = e.LowVMAF, e.Samples, e.Extra
 		j.Speed, j.Settled, j.lost = e.Speed, e.Settled, e.Lost
 		j.TimeRatio = e.TimeRatio
-		b.remember(group, e.CRF, e.Speed, e.Lost)
+		b.remember(group, j.Source.Rel, e.CRF, e.Lost)
 		emit(EncodeEvent{Kind: EncodeSearchNote, Stage: fmt.Sprintf("from the cache: CRF %d at speed %d, found by an earlier run with the same settings", e.CRF, e.Speed)})
 		return e.CRF, nil
 	}
@@ -432,8 +456,11 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 	start, from := SearchStartCRF(j.Info), FromSearch
 	why := fmt.Sprintf("start (suits %s)", ResolutionClass(j.Info.Width, j.Info.Height))
 	if g, known := b.groups[group]; o.Batch && known {
-		start, from = g.CRF, FromBatch
+		start, from = g.start(), FromBatch
 		why = "start (the CRF its batch group landed on)"
+		if len(g.CRFs) > 1 {
+			why = fmt.Sprintf("start (the median CRF of the %d files of its batch group so far)", len(g.CRFs))
+		}
 	}
 	if startAt > 0 {
 		start, why = startAt, "start, one below the CRF that fell short"

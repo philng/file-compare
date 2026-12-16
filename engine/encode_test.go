@@ -572,7 +572,7 @@ func TestCheckVMAF(t *testing.T) {
 // Samples are capped at MaxSampleShare of the running time: shorter
 // first, down to MinSampleSeconds, then fewer, never under 2.
 func TestSamplePlan(t *testing.T) {
-	o := DefaultEncodeOptions() // 4 × 20 s, 12%, whole below 160 s
+	o := DefaultEncodeOptions() // 4 × 20 s, 12%, whole below 40 s
 	for _, tc := range []struct {
 		dur  float64
 		n    int
@@ -585,12 +585,24 @@ func TestSamplePlan(t *testing.T) {
 		{300, 3, 12},   // 36 s: 4 × 9 s would be under 10 s
 		{200, 2, 12},   // 24 s
 		{170, 2, 10.2}, // 20.4 s
-		{150, 4, 20},   // sampled whole, as before
+		{150, 2, 10},   // 18 s: two at the 10 s minimum
+		{65, 2, 10},    // a one-minute clip: 2 × 10 s, not the whole file
+		{41, 2, 10},    // the samples still cover under half
+		{39, 4, 20},    // they'd cover half: sampled whole (keeps the settings)
 	} {
-		n, secs := o.samplePlan(&MediaInfo{Duration: tc.dur})
+		info := &MediaInfo{Duration: tc.dur}
+		n, secs := o.samplePlan(info)
 		if n != tc.n || math.Abs(secs-tc.secs) > 1e-9 {
 			t.Errorf("%g s: %d × %g s, want %d × %g s", tc.dur, n, secs, tc.n, tc.secs)
 		}
+		if whole := wholeFileSample(o, info); whole != (tc.dur < 40) {
+			t.Errorf("%g s: whole %v", tc.dur, whole)
+		}
+	}
+	// Without the cap, the samples cover half of anything under 160 s.
+	o.MaxSampleShare = 0
+	if !wholeFileSample(o, &MediaInfo{Duration: 150}) || wholeFileSample(o, &MediaInfo{Duration: 170}) {
+		t.Error("uncapped: whole below 160 s")
 	}
 	o.MaxSampleShare = 0
 	if n, secs := o.samplePlan(&MediaInfo{Duration: 300}); n != 4 || secs != 20 {
@@ -599,5 +611,35 @@ func TestSamplePlan(t *testing.T) {
 	o.MaxSampleShare = 1.5
 	if o.validate() == nil {
 		t.Error("a share over 1 is accepted")
+	}
+}
+
+// A one-minute clip is searched on two 10-second samples: each CRF tried
+// costs a third of a whole encode, not all of it.
+func TestShortClipSearchedOnSamples(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeVideoFile(t, filepath.Join(o, "clip.mkv"), 110, 100000)
+	t.Setenv(fakeff.EnvDuration, "65")
+	opts, cmds := fakeOptions(t, fakeDefaults())
+	opts.AlwaysEncode = true
+	plan, err := BuildEncodePlan(o, n, "", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RunEncode(context.Background(), plan, EncodeRunOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	var cuts []string
+	for _, c := range cmds() {
+		if argValue(c, "-c:v") == "copy" && strings.Contains(strings.Join(c, " "), "sample") {
+			cuts = append(cuts, argValue(c, "-t"))
+		}
+	}
+	if len(cuts) != 2 || cuts[0] != "10.000" || cuts[1] != "10.000" {
+		t.Errorf("sample cuts %q, want two of 10 s", cuts)
+	}
+	if j := plan.Jobs[0]; j.Status != EncodeDone {
+		t.Errorf("%s: %s", j.Status, j.Note)
 	}
 }
