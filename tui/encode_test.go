@@ -255,6 +255,10 @@ func TestEncodeCancelAndErrors(t *testing.T) {
 		model, cmd = m.Update(next)
 		m = model.(Model)
 	}
+	// The running encode says where its live dashboard is.
+	if !strings.Contains(screen(m), "Live dashboard (updated after each file)") {
+		t.Errorf("no live dashboard line:\n%s", screen(m))
+	}
 	// One stray key doesn't stop it: esc asks, anything but y carries on.
 	m, _ = press(t, m, "esc")
 	if m.enc.stopKey != "esc" || !strings.Contains(screen(m), "Stop encoding (esc pressed)?") {
@@ -339,6 +343,9 @@ func TestEncodeEstimateKeys(t *testing.T) {
 	m = model.(Model)
 	if m.step != stepEncoding || !m.enc.estimating || !strings.Contains(screen(m), "Estimating the whole folder") {
 		t.Fatalf("estimate not started: step %d\n%s", m.step, screen(m))
+	}
+	if strings.Contains(screen(m), "Live dashboard") {
+		t.Error("an estimate doesn't update the dashboard as it goes")
 	}
 	sawTable := false
 	for m.enc.estimating {
