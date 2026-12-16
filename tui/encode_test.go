@@ -77,7 +77,7 @@ func TestEncodeScreenEncodesMissingFiles(t *testing.T) {
 	if !strings.Contains(s, "Dashboard: ") {
 		t.Errorf("no dashboard on the done screen:\n%s", s)
 	}
-	if !strings.Contains(m.encodeReportText(), "checked on every 5th frame") {
+	if !strings.Contains(m.encodeReportText(), "checked on every 10th frame") {
 		t.Errorf("no quality check on the done screen:\n%s", m.encodeReportText())
 	}
 	if !strings.Contains(s, "Encoding finished.") || !strings.Contains(m.encodeReportText(), "d.mkv") || !strings.Contains(m.encodeReportText(), "VMAF") {
@@ -163,7 +163,7 @@ func TestEncodeSettingsPage(t *testing.T) {
 	m, _ = press(t, m, "enter")
 	m = gotoSetting(t, m, "Quality check")
 	m, _ = press(t, m, "left")
-	if m.enc.opts.Batch || m.enc.opts.CheckEvery != 4 {
+	if m.enc.opts.Batch || m.enc.opts.CheckEvery != 9 {
 		t.Errorf("batch %v check %d", m.enc.opts.Batch, m.enc.opts.CheckEvery)
 	}
 
@@ -172,11 +172,11 @@ func TestEncodeSettingsPage(t *testing.T) {
 	c := saved.Encode
 	if saved.EncodePreset != "small" || saved.EncodeTargetVMAF != 93.5 || c.LowVMAFMargin == nil || *c.LowVMAFMargin != 4.5 ||
 		c.MaxCRF == nil || *c.MaxCRF != 54 || c.MaxEncodeRatio == nil || *c.MaxEncodeRatio != 3.5 || c.Speed == nil || *c.Speed != 4 ||
-		c.FilmGrain == nil || *c.FilmGrain != engine.FilmGrainKeep || !c.BatchOff || c.CheckEvery == nil || *c.CheckEvery != 4 {
+		c.FilmGrain == nil || *c.FilmGrain != engine.FilmGrainKeep || !c.BatchOff || c.CheckEvery == nil || *c.CheckEvery != 9 {
 		t.Errorf("saved %+v %+v", saved, c)
 	}
 	m2 := f.encodeModel(t)
-	if o := m2.enc.opts; o.TargetVMAF != 93.5 || o.LowVMAFMargin != 4.5 || o.MaxCRF != 54 || o.Preset != 4 || !o.FixedSpeed || o.Batch || o.CheckEvery != 4 {
+	if o := m2.enc.opts; o.TargetVMAF != 93.5 || o.LowVMAFMargin != 4.5 || o.MaxCRF != 54 || o.Preset != 4 || !o.FixedSpeed || o.Batch || o.CheckEvery != 9 {
 		t.Errorf("restored %+v", o)
 	}
 
@@ -197,7 +197,7 @@ func TestEncodeSettingsPage(t *testing.T) {
 	// A preset resets the settings to its own; d does the same.
 	m = gotoSetting(t, m, "Preset")
 	m, _ = press(t, m, "enter")
-	if o := m.enc.opts; m.enc.preset != engine.PresetStrict || o.TargetVMAF != 94 || o.FixedSpeed || !o.Batch || o.CheckEvery != 5 {
+	if o := m.enc.opts; m.enc.preset != engine.PresetStrict || o.TargetVMAF != 94 || o.FixedSpeed || !o.Batch || o.CheckEvery != 10 {
 		t.Errorf("strict %+v", o)
 	}
 	m = gotoSetting(t, m, "Film grain")

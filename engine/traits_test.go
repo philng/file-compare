@@ -125,8 +125,10 @@ func TestTelemetrySourceMachineAndSpread(t *testing.T) {
 	if file.PixFmt != "yuv420p" || file.BitDepth != 8 || file.FrameRate < 23 || file.BitrateKbps <= 0 || file.BitsPerPixel <= 0 {
 		t.Errorf("source %+v", file)
 	}
-	if tr := file.Traits; tr == nil || tr.SI < 40 || tr.TI < 10 || tr.Noise < 2 || tr.Frames != 5*opts.Samples || file.AnalyzeSec <= 0 {
-		t.Errorf("traits %+v, %gs", file.Traits, file.AnalyzeSec)
+	// Measured in the quality check's pass: the fake's 3 pairs of frames,
+	// TI from the second of each pair only.
+	if tr := file.Traits; tr == nil || tr.SI != 42.5 || tr.TI != 15 || tr.TIMax != 15 || tr.Noise != 2.5 || tr.Frames != 6 {
+		t.Errorf("traits %+v", file.Traits)
 	}
 	sp := file.CheckSpread
 	if sp == nil || sp.Min > sp.P1 || sp.P1 > sp.P5 || sp.P5 > file.CheckVMAF || len(sp.Worst) == 0 {
@@ -138,12 +140,12 @@ func TestTelemetrySourceMachineAndSpread(t *testing.T) {
 
 	d := AnalyzeTelemetry(recs)
 	if len(d.Spreads) != 1 || len(d.Sources) != 1 || len(d.Machines) != 1 || d.Machines[0].Runs != 1 || d.Machines[0].Encoded != 1 ||
-		d.Machines[0].Versions[0] != "1.2.3" || d.Time.Analyze <= 0 {
-		t.Errorf("spreads %d, sources %d, machines %+v, analyze %g", len(d.Spreads), len(d.Sources), d.Machines, d.Time.Analyze)
+		d.Machines[0].Versions[0] != "1.2.3" {
+		t.Errorf("spreads %d, sources %d, machines %+v", len(d.Spreads), len(d.Sources), d.Machines)
 	}
 	page := RenderDashboard(d, n, time.Now())
 	for _, want := range []string{"Do the samples see the hardest parts?", "Worst stretch inside a sample", "0 of 1", "0:00: ",
-		"not sampled", "What the sources are like", "Detail (SI)", "Machines and versions", "v9.9.9", "1.2.3", "Picture analysis"} {
+		"not sampled", "What the sources are like", "Detail (SI)", "Machines and versions", "v9.9.9", "1.2.3"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("dashboard lacks %q", want)
 		}
@@ -162,15 +164,25 @@ func TestAnalyzeContentReal(t *testing.T) {
 		}
 	}
 	ctx := context.Background()
-	c, err := analyzeContent(ctx, opts.FFmpeg, []sample{{path: clean}})
-	if err != nil {
-		t.Fatal(err)
+	measure := func(p string) *ContentTraits {
+		work := t.TempDir()
+		// The branch the quality check adds, on its own here (this
+		// ffmpeg may have no libvmaf).
+		cmd := exec.Command(opts.FFmpeg, "-hide_banner", "-nostdin", "-i", p, "-lavfi", "[0:v]split[o][pic];"+traitsBranch("pic"),
+			"-map", "[o]", "-f", "null", "-")
+		cmd.Dir = work
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		tr := readTraits(work)
+		if tr == nil {
+			t.Fatal("nothing measured")
+		}
+		return tr
 	}
-	nz, err := analyzeContent(ctx, opts.FFmpeg, []sample{{path: noisy}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c.SI <= 0 || c.TI <= 0 || c.Frames < 40 || nz.Noise < 3*c.Noise || nz.Noise < 2 {
+	c, nz := measure(clean), measure(noisy)
+	// 2 s at 25 fps: frames 0, 1, 24, 25, 48 and 49.
+	if c.SI <= 0 || c.TI <= 0 || c.Frames != 6 || nz.Noise < 3*c.Noise || nz.Noise < 2 {
 		t.Errorf("clean %+v, noisy %+v", c, nz)
 	}
 	m := machineInfo(ctx, opts.FFmpeg)

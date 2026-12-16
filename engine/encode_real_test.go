@@ -99,6 +99,9 @@ func TestRealFFmpegTargetQuality(t *testing.T) {
 	opts.TargetVMAF = 90
 	opts.AlwaysEncode = true
 	opts.FixedSpeed = true // see TestRealFFmpegTargetQuality
+	// Every 10th frame of a 3-second clip is 8 frames: too few to agree
+	// with the search's every-frame score. Every 2nd is enough.
+	opts.CheckEvery = 2
 	base := t.TempDir()
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	makeVideo(t, filepath.Join(o, "clip.mp4"), "3")
@@ -126,8 +129,12 @@ func TestRealFFmpegTargetQuality(t *testing.T) {
 	t.Logf("chose CRF %d (VMAF %.2f)", j.CRF, j.VMAF)
 	// The whole-file check ran with real libvmaf and agrees with the
 	// search (the clip is short enough to be sampled whole).
-	if j.CheckedEvery != DefaultCheckEvery || j.CheckVMAF <= 0 || math.Abs(j.CheckVMAF-j.VMAF) > 2 {
+	if j.CheckedEvery != opts.CheckEvery || j.CheckVMAF <= 0 || math.Abs(j.CheckVMAF-j.VMAF) > 2 {
 		t.Errorf("check: every %d, VMAF %.2f / %.2f (search %.2f), note %q", j.CheckedEvery, j.CheckVMAF, j.CheckLowVMAF, j.VMAF, j.Note)
+	}
+	// The picture was measured in the same pass, beside real libvmaf.
+	if tr := j.Traits; tr == nil || tr.SI <= 0 || tr.Frames < 4 {
+		t.Errorf("traits %+v", j.Traits)
 	}
 	t.Logf("checked: VMAF %.2f, worst 5%% %.2f", j.CheckVMAF, j.CheckLowVMAF)
 	checkAV1(t, filepath.Join(n, "clip.mkv"))
