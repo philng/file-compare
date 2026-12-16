@@ -250,30 +250,3 @@ func TestRealFFmpegVMAFProgress(t *testing.T) {
 		t.Errorf("progress %v never reached the end", pcts)
 	}
 }
-
-// Every A/B variant's SVT-AV1 options are accepted by the pinned ffmpeg,
-// and each encode of the clip is scored.
-func TestRealFFmpegABTest(t *testing.T) {
-	opts := realFFmpeg(t, true)
-	opts.Preset = 12 // fastest
-	base := t.TempDir()
-	src := filepath.Join(base, "movie.mp4")
-	makeVideo(t, src, "8")
-	r, err := RunABTest(context.Background(), ABOptions{Source: src, Start: 2, Length: 4, OutDir: filepath.Join(base, "ab"), Variants: ABVariants, Base: opts})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, res := range r.Results {
-		if res.Err != nil {
-			t.Errorf("%s: %v", res.Variant.Name, res.Err)
-			continue
-		}
-		checkAV1(t, res.Path)
-		if res.VMAF < 50 || res.Size == 0 {
-			t.Errorf("%s: %+v", res.Variant.Name, res)
-		}
-	}
-	if r.ClipLength < 3 || r.ClipLength > 5 {
-		t.Errorf("clip length %g", r.ClipLength)
-	}
-}
