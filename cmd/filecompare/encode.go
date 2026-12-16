@@ -60,6 +60,7 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	targetVMAF := fs.Float64("target-vmaf", def.TargetVMAF, "VMAF `score` each file should reach (0 turns the search off)")
 	crf := fs.Int("crf", def.CRF, "fixed CRF for every file; turns the search off (lower = better quality, bigger)")
 	speed := fs.Int("speed", def.Preset, "SVT-AV1 preset `0-13` for every file (lower is slower and smaller); without it each file starts at 4 and goes to 6 or 8 if it would go over its time budget")
+	temporalFilter := fs.Bool("temporal-filter", def.TemporalFilter, "keep SVT-AV1's temporal filtering on: smaller files, but softer fine texture such as skin; -temporal-filter=false for high-quality sources")
 	grain := fs.String("film-grain", "", "film-grain synthesis `level` 0-50, or keep (no synthesis, keep the real grain; bigger files)")
 	lowMargin := fs.Float64("low-vmaf-margin", def.LowVMAFMargin, "the worst 5% of frames must score at least -target-vmaf minus this")
 	minCRF := fs.Int("min-crf", def.MinCRF, "lowest CRF the search may choose")
@@ -152,6 +153,9 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		opts.FilmGrain = g
+	}
+	if set["temporal-filter"] {
+		opts.TemporalFilter = *temporalFilter
 	}
 	if set["check-every"] {
 		opts.CheckEvery = *checkEvery

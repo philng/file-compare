@@ -55,7 +55,7 @@ func TestEncodeCommand(t *testing.T) {
 	mk(t, filepath.Join(o, "done.mkv"), 1000)
 	mk(t, filepath.Join(out, "done.mkv"), 500)
 	ff, log := fakeFF(t)
-	t.Setenv(fakeff.EnvVMAFBase, "108.5") // VMAF 93.5 at CRF 30
+	t.Setenv(fakeff.EnvVMAFBase, "108") // VMAF 93 at CRF 30
 
 	var stdout, stderr bytes.Buffer
 	if code := run(append(append([]string{"encode", o, n, out, "-n"}, tiny...), ff...), &stdout, &stderr); code != 0 {
@@ -79,7 +79,7 @@ func TestEncodeCommand(t *testing.T) {
 		t.Fatalf("exit %d: %s\n%s", code, stderr.String(), stdout.String())
 	}
 	s := stdout.String()
-	for _, want := range []string{"target VMAF 93", "CRF  speed    VMAF  worst 5%", " 30      4   93.50     91.50", "→  30      4   93.50", "Encoded: CRF 30 (search), VMAF 93.5", "checked on every 11th frame: VMAF 93.50, worst 5% 91.50", "Encoded:        1", "Skipped:        1"} {
+	for _, want := range []string{"target VMAF 93", "CRF  speed    VMAF  worst 5%", " 30      4   93.00     91.00", "→  30      4   93.00", "Encoded: CRF 30 (search), VMAF 93.0", "checked on every 11th frame: VMAF 93.00, worst 5% 91.00", "Encoded:        1", "Skipped:        1"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in:\n%s", want, s)
 		}
@@ -135,14 +135,15 @@ func TestEncodeToggleAndPresets(t *testing.T) {
 		want []string
 		not  []string
 	}{
-		{"fixed crf turns search off", []string{"-crf", "27"}, []string{"-crf 27", "enable-tf=0:film-grain=8", "-preset 4"}, []string{"libvmaf"}},
+		{"fixed crf turns search off", []string{"-crf", "27"}, []string{"-crf 27", "enable-variance-boost=1:film-grain=8", "-preset 4"}, []string{"libvmaf", "enable-tf"}},
 		{"target 0 uses preset crf", []string{"-target-vmaf", "0"}, []string{"-crf 30"}, []string{"libvmaf"}},
 		{"small preset", []string{"-preset", "small", "-crf", "30"}, []string{"-preset 4", "film-grain=8"}, []string{"libvmaf"}},
-		{"override speed and grain", []string{"-preset", "small", "-speed", "8", "-film-grain", "0", "-crf", "30"}, []string{"-preset 8", "enable-variance-boost=1:enable-tf=0 "}, []string{"film-grain"}},
+		{"override speed and grain", []string{"-preset", "small", "-speed", "8", "-film-grain", "0", "-crf", "30"}, []string{"-preset 8", "enable-variance-boost=1 "}, []string{"film-grain", "enable-tf"}},
 		{"search", nil, []string{"libvmaf", "-preset 4"}, nil},
 		{"speed 6", []string{"-speed", "6", "-crf", "30"}, []string{"-preset 6"}, nil},
 		{"keep real grain", []string{"-film-grain", "keep", "-crf", "30"}, []string{"enable-tf=0"}, []string{"film-grain="}},
 		{"batch off", []string{"-batch=false"}, []string{"libvmaf"}, nil},
+		{"temporal filtering off", []string{"-temporal-filter=false", "-crf", "30"}, []string{"enable-variance-boost=1:enable-tf=0:film-grain=8"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base := t.TempDir()
@@ -229,7 +230,7 @@ func TestEncodeSkipsFilesThatWouldLose(t *testing.T) {
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	mk(t, filepath.Join(o, "a.mkv"), 100000)
 	ff, _ := fakeFF(t)
-	t.Setenv(fakeff.EnvVMAFBase, "101.5") // VMAF 93.5 at CRF 16: 88% of the original, a 13.6% margin
+	t.Setenv(fakeff.EnvVMAFBase, "101") // VMAF 93 at CRF 16: 88% of the original, a 13.6% margin
 
 	var stdout, stderr bytes.Buffer
 	if code := run(append(append([]string{"encode", o, n}, tiny...), ff...), &stdout, &stderr); code != 0 {
@@ -265,13 +266,13 @@ func TestEncodeEstimate(t *testing.T) {
 	mk(t, filepath.Join(o, "show", "e3.mkv"), 102000)
 	mk(t, filepath.Join(o, "film.mkv"), 900000)
 	ff, log := fakeFF(t)
-	t.Setenv(fakeff.EnvVMAFBase, "108.5") // VMAF 93.5 at CRF 30
+	t.Setenv(fakeff.EnvVMAFBase, "108") // VMAF 93 at CRF 30
 	var stdout, stderr bytes.Buffer
 	if code := run(append(append([]string{"encode", o, n, "-estimate"}, tiny...), ff...), &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d: %s\n%s", code, stderr.String(), stdout.String())
 	}
 	s := stdout.String()
-	for _, want := range []string{"DRY RUN", "[1/2] film.mkv", "[2/2] show/e2.mkv", "CRF  speed    VMAF  worst 5%", "→  30      4   93.50",
+	for _, want := range []string{"DRY RUN", "[1/2] film.mkv", "[2/2] show/e2.mkv", "CRF  speed    VMAF  worst 5%", "→  30      4   93.00",
 		"Would encode",
 		"Estimate for the whole folder, from 2 tested file(s)", "Encode  4 files  1.15 MB -> about", "of encoding", "time/run  file", "  show/e2.mkv"} {
 		if !strings.Contains(s, want) {
@@ -400,7 +401,7 @@ func TestSearchLog(t *testing.T) {
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	mk(t, filepath.Join(o, "a.mkv"), 100000)
 	ff, _ := fakeFF(t)
-	t.Setenv(fakeff.EnvVMAFBase, "108.5") // VMAF 93.5 at CRF 30
+	t.Setenv(fakeff.EnvVMAFBase, "108") // VMAF 93 at CRF 30
 	for _, args := range [][]string{{"-estimate"}, nil} {
 		var stdout, stderr bytes.Buffer
 		if code := run(append(append(append([]string{"encode", o, n}, args...), tiny...), ff...), &stdout, &stderr); code != 0 {
@@ -412,8 +413,8 @@ func TestSearchLog(t *testing.T) {
 		}
 		b, _ := os.ReadFile(logs[len(logs)-1])
 		what := map[bool]string{true: "Estimate searches", false: "Encode searches"}[args != nil]
-		result := map[bool]string{true: "Would encode: CRF 30 (search), speed 4, VMAF 93.50, about", false: "Encoded: CRF 30 (search), speed 4"}[args != nil]
-		for _, want := range []string{what, "[1/1] a.mkv", "CRF  speed    VMAF  worst 5%", "✓ pass", "→  30      4   93.50", result} {
+		result := map[bool]string{true: "Would encode: CRF 30 (search), speed 4, VMAF 93.00, about", false: "Encoded: CRF 30 (search), speed 4"}[args != nil]
+		for _, want := range []string{what, "[1/1] a.mkv", "CRF  speed    VMAF  worst 5%", "✓ pass", "→  30      4   93.00", result} {
 			if !strings.Contains(string(b), want) {
 				t.Errorf("%v: log lacks %q:\n%s", args, want, b)
 			}
@@ -442,16 +443,16 @@ func TestEncodeQualityCheck(t *testing.T) {
 		drop       string
 		want, lack []string
 	}{
-		{nil, "2", []string{"↳ CRF 30 fell short on the whole file (VMAF 91.50", "Redo 1: CRF 30 scored VMAF 91.50", "Redone:         1"}, []string{"SHORT OF THE TARGET", "Short in check"}},
-		{nil, "40", []string{"checked on every 11th frame: VMAF 53.50", "SHORT OF THE TARGET", "Short in check: 1"}, []string{"Redone:"}},
+		{nil, "2", []string{"↳ CRF 30 fell short on the whole file (VMAF 91.00", "Redo 1: CRF 30 scored VMAF 91.00", "Redone:         1"}, []string{"SHORT OF THE TARGET", "Short in check"}},
+		{nil, "40", []string{"checked on every 11th frame: VMAF 53.00", "SHORT OF THE TARGET", "Short in check: 1"}, []string{"Redone:"}},
 		{[]string{"-check-every", "0"}, "2", nil, []string{"checked on", "Short in check"}},
-		{[]string{"-check-every", "1"}, "0", []string{"checked on every frame: VMAF 93.50"}, []string{"Short in check"}},
+		{[]string{"-check-every", "1"}, "0", []string{"checked on every frame: VMAF 93.00"}, []string{"Short in check"}},
 	} {
 		base := t.TempDir()
 		o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 		mk(t, filepath.Join(o, "a.mkv"), 100000)
 		ff, _ := fakeFF(t)
-		t.Setenv(fakeff.EnvVMAFBase, "108.5") // VMAF 93.5 at CRF 30
+		t.Setenv(fakeff.EnvVMAFBase, "108") // VMAF 93 at CRF 30
 		t.Setenv(fakeff.EnvFullVMAFDrop, tc.drop)
 		var stdout, stderr bytes.Buffer
 		if code := run(append(append(append([]string{"encode", o, n}, tc.args...), tiny...), ff...), &stdout, &stderr); code != 0 {
@@ -499,7 +500,7 @@ func TestEncodeUsesSavedSettings(t *testing.T) {
 	}{
 		{nil, []string{"target VMAF 94.5", "film grain 12", "every 3rd frame", "Using the settings saved in the app"}, nil},
 		{[]string{"-film-grain", "4"}, []string{"target VMAF 94.5", "film grain 4"}, nil},
-		{[]string{"-defaults"}, []string{"target VMAF 93.5,", "film grain 8"}, []string{"Using the settings saved"}},
+		{[]string{"-defaults"}, []string{"target VMAF 93,", "film grain 8"}, []string{"Using the settings saved"}},
 		{[]string{"-preset", "strict"}, []string{"target VMAF 94,", "film grain 8"}, nil},
 	} {
 		var stdout, stderr bytes.Buffer

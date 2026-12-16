@@ -103,7 +103,16 @@ type samplePoint struct {
 // budget) are left out, so measurements outlive changes to them.
 func (o EncodeOptions) encoderFingerprint(grain int, info *MediaInfo) string {
 	n, secs := o.samplePlan(info) // the samples this file is measured on
-	return fmt.Sprintf("p2 grain=%d kf=%g samples=%dx%g sub=%d", grain, o.KeyframeSeconds, n, secs, searchSubsample)
+	return fmt.Sprintf("p2 grain=%d kf=%g samples=%dx%g sub=%d", grain, o.KeyframeSeconds, n, secs, searchSubsample) + o.tfFingerprint(grain)
+}
+
+// tfFingerprint marks results measured with temporal filtering on. Off
+// adds nothing, so results from 0.4.10, when it was always off, still count.
+func (o EncodeOptions) tfFingerprint(grain int) string {
+	if o.TemporalFilter && grain != FilmGrainKeep {
+		return " tf=on"
+	}
+	return ""
 }
 
 // knownPoint returns a saved measurement of j at this speed and CRF,
@@ -314,7 +323,7 @@ func (g *groupChoice) start() int {
 func (o EncodeOptions) fingerprint() string {
 	return fmt.Sprintf("v10 vmaf=%g low=%g crf=%d-%d speed=%d grain=%d kf=%g samples=%dx%g close=%g ratio=%g pergb=%g",
 		o.TargetVMAF, o.LowVMAFMargin, o.MinCRF, o.MaxCRF, o.Preset, o.FilmGrain, o.KeyframeSeconds, o.Samples, o.SampleSeconds,
-		o.CloseEnoughVMAF, o.MaxEncodeRatio, o.EncodeRatioPerGB) + fmt.Sprintf(" fixed=%v share=%g aim=%g lowclose=%g", o.FixedSpeed, o.MaxSampleShare, o.SearchAim, o.CloseEnoughLow)
+		o.CloseEnoughVMAF, o.MaxEncodeRatio, o.EncodeRatioPerGB) + fmt.Sprintf(" fixed=%v share=%g aim=%g lowclose=%g", o.FixedSpeed, o.MaxSampleShare, o.SearchAim, o.CloseEnoughLow) + o.tfFingerprint(o.FilmGrain)
 }
 
 func loadBatchState(plan *EncodePlan) *batchState {
@@ -671,6 +680,17 @@ func findBatchMarker(originalRoot, rel string) (dir string, settings map[string]
 	}
 }
 
+// parseOnOff reads on/off, yes/no, true/false or 1/0.
+func parseOnOff(v string) (bool, error) {
+	switch strings.ToLower(v) {
+	case "on", "yes", "true", "1":
+		return true, nil
+	case "off", "no", "false", "0":
+		return false, nil
+	}
+	return false, fmt.Errorf("must be on or off, not %q", v)
+}
+
 // ParseFilmGrain reads a film-grain setting: a level 0-50 or "keep".
 func ParseFilmGrain(v string) (int, error) {
 	switch v {
@@ -685,7 +705,7 @@ func ParseFilmGrain(v string) (int, error) {
 }
 
 // applyBatchSettings returns o with the overrides of the file's batch
-// marker (grain=) applied.
+// marker (grain=, temporal-filter=) applied.
 func applyBatchSettings(o EncodeOptions, originalRoot, rel string) (EncodeOptions, error) {
 	_, settings, ok := findBatchMarker(originalRoot, rel)
 	if !ok {
@@ -699,8 +719,14 @@ func applyBatchSettings(o EncodeOptions, originalRoot, rel string) (EncodeOption
 				return o, fmt.Errorf("%s: %w", BatchMarker, err)
 			}
 			o.FilmGrain = g
+		case "temporal-filter", "temporal_filter", "tf":
+			on, err := parseOnOff(v)
+			if err != nil {
+				return o, fmt.Errorf("%s: temporal-filter %w", BatchMarker, err)
+			}
+			o.TemporalFilter = on
 		default:
-			return o, fmt.Errorf("%s: unknown setting %q (only grain= is supported)", BatchMarker, k)
+			return o, fmt.Errorf("%s: unknown setting %q (only grain= and temporal-filter= are supported)", BatchMarker, k)
 		}
 	}
 	return o, nil

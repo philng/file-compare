@@ -94,7 +94,7 @@ var settingRows = []settingRow{
 		label: "VMAF target",
 		value: func(m Model) string { return fmt.Sprint(m.enc.opts.TargetVMAF) },
 		hint: func(Model) string {
-			return "the mean VMAF every file must reach (93.5 is hard to tell from the original on a TV)"
+			return "the mean VMAF every file must reach (93 is hard to tell from the original on a TV)"
 		},
 		change: func(m *Model, d int) {
 			m.enc.opts.TargetVMAF = stepF(m.enc.opts.TargetVMAF, 0.5*float64(d), 80, 99.5)
@@ -220,6 +220,19 @@ var settingRows = []settingRow{
 				o.FilmGrain = min(50, o.FilmGrain+d)
 			}
 		},
+	},
+	{
+		label: "Temporal filtering",
+		value: func(m Model) string {
+			if m.enc.opts.FilmGrain == engine.FilmGrainKeep {
+				return "off (keeping the real grain)"
+			}
+			return onOff(m.enc.opts.TemporalFilter)
+		},
+		hint: func(Model) string {
+			return "blends neighbouring frames: smaller files, but softer fine texture such as skin; turn it off for high-quality sources (a folder's .filecompare-batch temporal-filter= still wins)"
+		},
+		change: func(m *Model, _ int) { m.enc.opts.TemporalFilter = !m.enc.opts.TemporalFilter },
 	},
 	{
 		label: "Batch similar files",

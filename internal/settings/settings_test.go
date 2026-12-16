@@ -109,3 +109,20 @@ func TestEncodeChanges(t *testing.T) {
 		t.Error("unknown preset not replaced")
 	}
 }
+
+func TestTemporalFilterSaved(t *testing.T) {
+	var s Settings
+	o := engine.DefaultEncodeOptions()
+	s.SetEncode(engine.PresetSmall, o)
+	if s.Encode.TemporalFilter != nil || s.EncodeChanged() {
+		t.Error("the default (on) was saved as a change")
+	}
+	o.TemporalFilter = false
+	s.SetEncode(engine.PresetSmall, o)
+	if s.Encode.TemporalFilter == nil || *s.Encode.TemporalFilter || !s.EncodeChanged() {
+		t.Errorf("off not saved: %+v", s.Encode)
+	}
+	if s.EncodeOptions("").TemporalFilter {
+		t.Error("off not restored")
+	}
+}

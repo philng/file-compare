@@ -128,6 +128,9 @@ func TestBatchFileGrainOverride(t *testing.T) {
 		{"grain=12\n", "film-grain=12", "film-grain=20", ""},
 		{"# animation\ngrain = 0\n", "tune=0", "film-grain", ""},
 		{"grain=keep", "enable-tf=0", "film-grain", ""},
+		{"temporal-filter=off", "enable-tf=0", "film-grain=8", ""},
+		{"grain=0\ntemporal-filter = on", "tune=0", "enable-tf", ""},
+		{"tf=maybe", "", "", "must be on or off"},
 		{"grain=lots", "", "", "film grain must be"},
 		{"speed=2", "", "", "unknown setting"},
 	} {
@@ -193,7 +196,7 @@ func TestPercentile(t *testing.T) {
 // close enough, however far its mean is above the target: the search
 // doesn't push the worst frames lower for a slightly smaller file.
 func TestCloseEnoughOnWorstFrames(t *testing.T) {
-	if d := DefaultEncodeOptions(); d.CloseEnoughLow != 1.5 || d.TargetVMAF-d.LowVMAFMargin+d.CloseEnoughLow != 90 {
+	if d := DefaultEncodeOptions(); d.CloseEnoughLow != 1.5 || d.TargetVMAF-d.LowVMAFMargin+d.CloseEnoughLow != 89.5 {
 		t.Errorf("default %g: stops at a worst 5%% of %g", d.CloseEnoughLow, d.TargetVMAF-d.LowVMAFMargin+d.CloseEnoughLow)
 	}
 	base := t.TempDir()
@@ -222,5 +225,36 @@ func TestCloseEnoughOnWorstFrames(t *testing.T) {
 		return strings.Contains(s, "CRF 22 passes with its worst 5% at 91.00, within 1.5 of the 90 floor: close enough")
 	}) {
 		t.Errorf("notes %q", notes)
+	}
+}
+
+// Temporal filtering is on by default; off adds enable-tf=0, and results
+// measured with it on are cached apart from those with it off (which
+// match 0.4.10's, when it was always off).
+func TestTemporalFilterSetting(t *testing.T) {
+	info := &MediaInfo{FrameRate: 25}
+	on := DefaultEncodeOptions()
+	if !on.TemporalFilter || strings.Contains(argValue(videoArgs(on, info, 30, 8), "-svtav1-params"), "enable-tf") {
+		t.Error("default should keep temporal filtering on")
+	}
+	off := on
+	off.TemporalFilter = false
+	if p := argValue(videoArgs(off, info, 30, 8), "-svtav1-params"); p != "tune=0:enable-variance-boost=1:enable-tf=0:film-grain=8" {
+		t.Errorf("off: %s", p)
+	}
+	if p := argValue(videoArgs(on, info, 30, FilmGrainKeep), "-svtav1-params"); !strings.Contains(p, "enable-tf=0") {
+		t.Errorf("keep grain: %s", p)
+	}
+	if on.fingerprint() == off.fingerprint() || on.encoderFingerprint(8, info) == off.encoderFingerprint(8, info) {
+		t.Error("fingerprints ignore temporal filtering")
+	}
+	if strings.Contains(off.fingerprint(), "tf=") || strings.Contains(off.encoderFingerprint(8, info), "tf=") {
+		t.Error("off changed the 0.4.10 fingerprints")
+	}
+	if on.encoderFingerprint(FilmGrainKeep, info) != off.encoderFingerprint(FilmGrainKeep, info) {
+		t.Error("keep grain encodes the same either way")
+	}
+	if strings.Contains(on.Mode(), "temporal") || !strings.Contains(off.Mode(), "temporal filtering off") {
+		t.Errorf("modes: %s / %s", on.Mode(), off.Mode())
 	}
 }
