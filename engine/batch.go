@@ -601,11 +601,11 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 		s.known, s.record = nil, nil
 		if redo.calibrate != nil {
 			s.why = "the CRF that fell short, with the hardest stretches sampled too"
-			r, err := s.try(ctx, redo.failed)
-			if err != nil {
+			if _, err := s.try(ctx, redo.failed); err != nil {
 				return 0, err
 			}
-			if r, err = s.rescore(ctx, redo.failed); err != nil {
+			r, err := s.rescore(ctx, redo.failed)
+			if err != nil {
 				return 0, err
 			}
 			s.o.TargetVMAF, s.o.LowVMAFMargin = redo.calibrate(r)
