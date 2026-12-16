@@ -84,10 +84,11 @@ func TestSearchOnCurvedScores(t *testing.T) {
 }
 
 // searchDefaults are the defaults the synthetic-curve tests were laid out
-// for: target 93, guesses aimed at the target itself.
+// for: target 93, guesses aimed at the target itself, no close enough on
+// the worst 5%.
 func searchDefaults() EncodeOptions {
 	o := DefaultEncodeOptions()
-	o.TargetVMAF, o.SearchAim = 93, 0
+	o.TargetVMAF, o.SearchAim, o.CloseEnoughLow = 93, 0, 0
 	return o
 }
 
@@ -152,5 +153,23 @@ func TestSearchAimLandsHigh(t *testing.T) {
 	t.Logf("picks at least 0.2 above the target: aim 0: %d (%.2f tries); aim 0.3: %d (%.2f tries)", h0, t0, h3, t3)
 	if float64(h3) < 1.2*float64(h0) || t3 > t0+0.05 {
 		t.Errorf("aim 0.3: %d high picks (aim 0: %d), %.2f tries (aim 0: %.2f)", h3, h0, t3, t0)
+	}
+}
+
+// A real search (Philip's log, 0.4.11) where the mean was never in doubt
+// but the worst 5% bound: it went on to CRF 47, 0.07 above the floor,
+// and fell short in the check. With close enough on the worst 5% it stops
+// at 46, its worst 5% at 89.39 (within 1.5 of 88.5), a try sooner.
+func TestCloseEnoughOnWorstFramesRealSearch(t *testing.T) {
+	mean := piecewise(map[int]float64{38: 97.67, 44: 95.92, 46: 95.10, 47: 94.75, 49: 93.67})
+	low := piecewise(map[int]float64{38: 92.92, 44: 90.62, 46: 89.39, 47: 88.57, 49: 86.11})
+	o := DefaultEncodeOptions()
+	crf, tries := simSearch(t, o, 38, mean, low)
+	if crf != 46 || len(tries) > 4 {
+		t.Errorf("CRF %d after tries %v, want 46 in 4 at most", crf, tries)
+	}
+	o.CloseEnoughLow = 0
+	if crf, tries := simSearch(t, o, 38, mean, low); crf != 47 {
+		t.Errorf("without it: CRF %d after tries %v, want 47", crf, tries)
 	}
 }

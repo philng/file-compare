@@ -83,6 +83,11 @@ type EncodeOptions struct {
 	// target by at most this (on the tighter of the mean and the worst 5%),
 	// target by less than this, instead of testing its neighbours.
 	CloseEnoughVMAF float64
+	// CloseEnoughLow also ends the search at a passing CRF whose worst 5%
+	// is within this of its floor (90 or below for a floor of 88.5, by
+	// default), however far its mean is above the target: pushing the
+	// CRF higher would cost the worst frames more. 0 turns it off.
+	CloseEnoughLow float64
 	// SearchAim is how far above the target the search's guesses aim
 	// (93.8 by default, the upper part of the close-enough stop's 93.5–94), so
 	// its picks tend to land in the upper part of the tolerance, leaving
@@ -166,7 +171,7 @@ func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 	o := EncodeOptions{
 		FFmpeg: "ffmpeg", FFprobe: "ffprobe",
 		Preset: 4, TargetVMAF: 93.5, LowVMAFMargin: 5, CRF: 30, MinCRF: 10, MaxCRF: 55,
-		CloseEnoughVMAF: 0.5, SearchAim: 0.3, MaxEncodeRatio: 4, EncodeRatioPerGB: 2,
+		CloseEnoughVMAF: 0.5, CloseEnoughLow: 1.5, SearchAim: 0.3, MaxEncodeRatio: 4, EncodeRatioPerGB: 2,
 		LeanBitsPerPixel: 0.05,
 		FilmGrain:        8, KeyframeSeconds: 10,
 		Samples: 2, SampleSeconds: 20, MaxSampleShare: DefaultMaxSampleShare, ThresholdPercent: DefaultThresholdPercent, Batch: true,
@@ -206,6 +211,8 @@ func (o EncodeOptions) validate() error {
 		return errors.New("the low-VMAF margin must be zero or positive")
 	case o.ThresholdPercent < 0:
 		return errors.New("the threshold must be zero or positive")
+	case o.CloseEnoughLow < 0:
+		return errors.New("the worst-5% close-enough margin must be zero or positive")
 	case o.CloseEnoughVMAF < 0:
 		return errors.New("the close-enough margin must be zero or positive")
 	case o.SearchAim < 0:
@@ -1722,6 +1729,11 @@ func (s *searcher) search(ctx context.Context, lo, hi, start int) (int, sampleRe
 		if pass && s.o.CloseEnoughVMAF > 0 && s.slack(r) <= s.o.CloseEnoughVMAF {
 			best = mid
 			s.note(fmt.Sprintf("CRF %d passes by %.2f, within %g: close enough, the search stops", mid, s.slack(r), s.o.CloseEnoughVMAF))
+			break
+		}
+		if floor := s.o.TargetVMAF - s.o.LowVMAFMargin; pass && s.o.CloseEnoughLow > 0 && r.low-floor <= s.o.CloseEnoughLow {
+			best = mid
+			s.note(fmt.Sprintf("CRF %d passes with its worst 5%% at %.2f, within %g of the %g floor: close enough, the search stops", mid, r.low, s.o.CloseEnoughLow, floor))
 			break
 		}
 		if pass {
