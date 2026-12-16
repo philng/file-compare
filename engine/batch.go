@@ -508,8 +508,13 @@ func (g *Grouper) Key(src *FileEntry, info *MediaInfo) string {
 // a file is short enough to be sampled whole, the encode at the chosen CRF
 // is left there as j.reuse for the full encode.
 //
-// startAt, above 0, starts the search there instead (a redo).
-func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *batchState, j *EncodeJob, work string, emit func(EncodeEvent), startAt int) (int, error) {
+// redo, if set, searches again after a CRF fell short on the whole file
+// (see redoSearch), starting one below it.
+func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *batchState, j *EncodeJob, work string, emit func(EncodeEvent), redo *redoPlan) (int, error) {
+	startAt := 0
+	if redo != nil {
+		startAt = redo.failed - 1
+	}
 	fp := o.fingerprint()
 	group := b.grouper(plan.OriginalRoot).Key(j.Source, j.Info)
 	j.Group = group
@@ -589,6 +594,24 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 			}
 			return c / a, true
 		}}
+	if redo != nil && len(redo.hard) > 0 {
+		// Other samples than the usual: nothing saved applies, and
+		// nothing is saved.
+		s.loadSamples = func() ([]sample, error) { return extractRedoSamples(ctx, o, j.Source.Path, j.Info, work, redo.hard) }
+		s.known, s.record = nil, nil
+		if redo.calibrate != nil {
+			s.why = "the CRF that fell short, with the hardest stretches sampled too"
+			if _, err := s.try(ctx, redo.failed); err != nil {
+				return 0, err
+			}
+			r, err := s.rescore(ctx, redo.failed)
+			if err != nil {
+				return 0, err
+			}
+			s.o.TargetVMAF, s.o.LowVMAFMargin = redo.calibrate(r)
+			o.TargetVMAF, o.LowVMAFMargin = s.o.TargetVMAF, s.o.LowVMAFMargin
+		}
+	}
 	crf, r, note, err := s.quality(ctx, o.MinCRF, o.MaxCRF, start)
 	j.ReusedTries, j.NewTries = j.ReusedTries+s.reused, j.NewTries+s.ran
 	if err != nil {

@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -249,7 +250,8 @@ func TestShortFileIsRedone(t *testing.T) {
 		t.Errorf("%d checks", len(checkCmds(cmds())))
 	}
 	joined := strings.Join(notes, "\n")
-	if !strings.Contains(joined, "CRF 30 fell short on the whole file (VMAF 92.00") || !strings.Contains(joined, "samples needing VMAF 98.10") {
+	if !strings.Contains(joined, "CRF 30 fell short on the whole file (VMAF 92.00") || !strings.Contains(joined, "1 more sample at the hardest stretch the check found") ||
+		!strings.Contains(joined, "the samples need VMAF 98.10") {
 		t.Errorf("notes:\n%s", joined)
 	}
 	if s := SummarizeEncode(plan); s.CheckShort != 0 || s.Encoded != 1 || s.Redone != 1 {
@@ -371,5 +373,124 @@ func TestUnreachableMarginFallsBack(t *testing.T) {
 func TestDefaultCheckEveryIsOdd(t *testing.T) {
 	if DefaultCheckEvery%2 == 0 || DefaultEncodeOptions().CheckEvery != DefaultCheckEvery {
 		t.Errorf("DefaultCheckEvery %d", DefaultCheckEvery)
+	}
+}
+
+// When the whole file's worst 5% falls well short of the samples' (they
+// missed its hardest stretch), the redo adds a sample at the stretch the
+// check found hardest, scores the CRF that fell short on them, and finds
+// the highest CRF that holds, without a close-enough stop on the way.
+func TestRedoSamplesTheHardestStretch(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000)
+	opts, cmds := fakeOptions(t, fakeDefaults())
+	// Samples: VMAF 110 - 0.5 × CRF, worst 5% 2 lower; the whole file has
+	// the same mean but its worst 5% is 8 lower; the hard sample scores 4
+	// lower. CRF 30 passes on the samples (95, 93), not on the whole
+	// file (87 against the floor of 90); the whole file holds up to 24.
+	t.Setenv(fakeff.EnvFullVMAFDip, "8")
+	t.Setenv(fakeff.EnvHardVMAFDrop, "4")
+	plan, err := BuildEncodePlan(o, n, "", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var notes []string
+	var steps []EncodeEvent
+	if err := RunEncode(context.Background(), plan, EncodeRunOptions{OnEvent: func(e EncodeEvent) {
+		switch e.Kind {
+		case EncodeSearchNote:
+			notes = append(notes, e.Stage)
+		case EncodeSearchStep:
+			steps = append(steps, e)
+		}
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	j := plan.Jobs[0]
+	// The redo's bar is the floor plus the 6 the samples overrated it
+	// by, plus 0.1: worst 5% 96.1 on the samples, CRF 23.
+	if j.Status != EncodeDone || j.Redos != 1 || j.CheckShort || j.CRF != 23 {
+		t.Fatalf("%s, redos %d, short %v, CRF %d: %s", j.Status, j.Redos, j.CheckShort, j.CRF, j.Note)
+	}
+	var hard [][]string
+	for _, c := range cmds() {
+		if strings.HasPrefix(filepath.Base(c[len(c)-1]), "hard") && argValue(c, "-c:v") == "copy" {
+			hard = append(hard, c)
+		}
+	}
+	if len(hard) != 1 {
+		t.Fatalf("%d hard samples taken", len(hard))
+	}
+	// The check's worst stretch is at the start, which no sample covers.
+	if ss := argValue(hard[0], "-ss"); ss != "0.000" {
+		t.Errorf("hard sample at %s", ss)
+	}
+	joined := strings.Join(notes, "\n")
+	for _, want := range []string{
+		"searching below it, with 1 more sample at the hardest stretch the check found (0:01)",
+		"with them, CRF 30 scores VMAF 94.88, worst 5% 93.00 on the samples (95.00 and 87.00 on the whole file): the samples need VMAF 95.10 and worst 5% 96.10",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("no note %q in:\n%s", want, joined)
+		}
+	}
+	if strings.Count(joined, "close enough") != 1 { // the first search only
+		t.Errorf("notes:\n%s", joined)
+	}
+	// The redo's tries mark the hard sample, for the telemetry.
+	last := steps[len(steps)-1]
+	if n := len(last.Samples); n != 5 || !last.Samples[4].Hard || last.Samples[0].Hard {
+		t.Errorf("last try's samples %+v", last.Samples)
+	}
+}
+
+// A redo's hard samples sit at the check's worst stretches that no sample
+// covered, at most maxHardSamples, a sample apart; none for a file
+// sampled whole.
+func TestHardSpots(t *testing.T) {
+	o := DefaultEncodeOptions() // 2 × 20 s from 333 s up
+	info := &MediaInfo{Duration: 600}
+	sp := &VMAFSpread{Worst: []WorstSpot{
+		{Start: 198, InSample: true}, {Start: 2}, {Start: 14}, {Start: 590}, {Start: 300},
+	}}
+	got := hardSpots(o, info, sp)
+	// 2 → 3 s; 14 → 15 s is within 20 s of it; 590 → 591 s.
+	if len(got) != 2 || math.Abs(got[0]*600-3) > 1e-9 || math.Abs(got[1]*600-591) > 1e-9 {
+		t.Errorf("spots %v", got)
+	}
+	if got := hardSpots(o, &MediaInfo{Duration: 30}, sp); got != nil {
+		t.Errorf("sampled whole: %v", got)
+	}
+	if got := hardSpots(o, info, nil); got != nil {
+		t.Errorf("no check: %v", got)
+	}
+}
+
+// With hard samples each stands for its own stretch of the file, the
+// usual samples for the rest; without them every frame counts the same.
+func TestPoolScores(t *testing.T) {
+	reg := []float64{90, 92, 94, 96}
+	hardV := []float64{80, 82}
+	info := &MediaInfo{Duration: 100}
+	plain := []sample{{seconds: 10}, {seconds: 10}}
+	if v, low := poolScores(plain, [][]float64{reg, hardV}, info); math.Abs(v-89) > 1e-9 || low != 80 {
+		t.Errorf("plain: %.2f %.2f", v, low)
+	}
+	withHard := []sample{{seconds: 10}, {seconds: 10, hard: true}}
+	// 90 s of the file at the usual samples' 93, 10 s at 81: 91.8.
+	v, low := poolScores(withHard, [][]float64{reg, hardV}, info)
+	if math.Abs(v-91.8) > 1e-9 {
+		t.Errorf("mean %.3f", v)
+	}
+	// The worst 5 s: the hard sample's 80 (5 s) reaches it.
+	if low != 80 {
+		t.Errorf("low %.2f", low)
+	}
+	// 1 s of hard frames in 100: the worst 5% reaches into the usual
+	// samples' 90.
+	short := []sample{{seconds: 10}, {seconds: 1, hard: true}}
+	if _, low := poolScores(short, [][]float64{reg, {80}}, info); low != 90 {
+		t.Errorf("short hard sample: low %.2f", low)
 	}
 }

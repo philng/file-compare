@@ -1044,14 +1044,16 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 		so := o
 		if gap, lowGap, why := batch.safeMargin(j, plan.OriginalRoot); gap > 0 {
 			so.TargetVMAF = o.TargetVMAF + gap
-			so.LowVMAFMargin = max(0, o.LowVMAFMargin+gap-lowGap) // the floor rises by lowGap
+			// The floor rises by lowGap; past the target (a negative margin)
+			// when the worst 5% is overrated by more than the mean.
+			so.LowVMAFMargin = o.LowVMAFMargin + gap - lowGap
 			emit(EncodeEvent{Kind: EncodeSearchNote, Stage: why})
 		}
-		crf, err := chooseQuality(ctx, so, plan, batch, j, work, emit, 0)
+		crf, err := chooseQuality(ctx, so, plan, batch, j, work, emit, nil)
 		if err == nil && crf < 0 && so.TargetVMAF != o.TargetVMAF {
 			// Out of reach with the margin: settle for the target.
 			emit(EncodeEvent{Kind: EncodeSearchNote, Stage: "the margin is out of reach: searching for the target itself"})
-			crf, err = chooseQuality(ctx, o, plan, batch, j, work, emit, 0)
+			crf, err = chooseQuality(ctx, o, plan, batch, j, work, emit, nil)
 		}
 		if err != nil {
 			return err
@@ -1251,30 +1253,126 @@ const maxRedos = 2
 // file's scores when a redo raises what the samples must reach.
 const redoGapMargin = 0.1
 
+// maxHardSamples is how many of the stretches the quality check found
+// hardest a redo adds to the samples.
+const maxHardSamples = 2
+
+// redoPlan is how a redo searches: below failed, the CRF that fell short
+// on the whole file, on the usual samples plus one at each of hard (where
+// in the file, 0 to 1; see hardSpots). With hard samples, the samples are
+// first scored at failed, and calibrate turns that into the target and
+// LowVMAFMargin the search must reach.
+type redoPlan struct {
+	failed    int
+	hard      []float64
+	calibrate func(r sampleResult) (target, lowMargin float64)
+}
+
+// hardSpots are where a redo adds samples: the middle of each of the worst
+// stretches the quality check found (sp.Worst, worst first) that no sample
+// covered, at most maxHardSamples, a sample's length apart. The samples
+// usually sit away from the start and the end, where the hardest parts of
+// a clip often are; a miss there is what makes the whole file's worst 5%
+// fall well short of the samples'. None for a file sampled whole.
+func hardSpots(o EncodeOptions, info *MediaInfo, sp *VMAFSpread) []float64 {
+	if sp == nil || info == nil || info.Duration <= 0 || wholeFileSample(o, info) {
+		return nil
+	}
+	_, secs := o.samplePlan(info)
+	var mids []float64
+	for _, w := range sp.Worst {
+		if len(mids) == maxHardSamples {
+			break
+		}
+		if w.InSample {
+			continue
+		}
+		mid := w.Start + WorstSpotSeconds/2
+		near := false
+		for _, m := range mids {
+			if math.Abs(m-mid) < secs {
+				near = true
+			}
+		}
+		if !near {
+			mids = append(mids, mid)
+		}
+	}
+	var at []float64
+	for _, m := range mids {
+		at = append(at, math.Min(1, m/info.Duration))
+	}
+	return at
+}
+
+// clockTime writes seconds as m:ss.
+func clockTime(sec float64) string {
+	t := int(math.Round(sec))
+	return fmt.Sprintf("%d:%02d", t/60, t%60)
+}
+
 // redoSearch searches j again after its encode at j.CRF fell short in the
-// quality check: the samples overrated the whole file by the gap between
-// their scores and the check's, so they must now reach the target plus
-// that gap, at a CRF below j.CRF. It returns the new CRF, or -1 when none
-// below j.CRF reaches it.
+// quality check, at a CRF below j.CRF. It returns the new CRF, or -1 when
+// none below j.CRF reaches the target.
+//
+// The samples overrated the whole file, most often because they missed
+// its hardest stretch: the search then adds samples at the stretches the
+// check found hardest (hardSpots), scores them all at j.CRF, and the
+// samples must beat the target by what is left of the gap to the whole
+// file's scores. Without such stretches, they must beat it by the whole
+// gap. Either way the search finds the highest CRF that reaches that,
+// without stopping early at a close-enough pass: a redo is rare, and a
+// jump down that stops there can cost a third more size.
 func redoSearch(ctx context.Context, o EncodeOptions, plan *EncodePlan, batch *batchState, j *EncodeJob, emit func(EncodeEvent)) (int, error) {
 	work, err := os.MkdirTemp("", "filecompare-redo-")
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = os.RemoveAll(work) }()
-	gap := max(0, j.VMAF-j.CheckVMAF) + redoGapMargin
-	lowGap := max(0, j.LowVMAF-j.CheckLowVMAF) + redoGapMargin
 	r := o
-	r.TargetVMAF = o.TargetVMAF + gap
-	r.LowVMAFMargin = max(0, o.LowVMAFMargin+gap-lowGap) // the floor rises by lowGap
 	r.MaxCRF = j.CRF - 1
 	r.MinCRF = min(o.MinCRF, r.MaxCRF)
 	r.FixedSpeed, r.Batch, r.AlwaysEncode = true, false, true
-	emit(EncodeEvent{Kind: EncodeSearchNote, Stage: fmt.Sprintf(
-		"CRF %d fell short on the whole file (VMAF %.2f, worst 5%% %.2f; the samples said %.2f and %.2f): searching below it, with the samples needing VMAF %.2f and worst 5%% %.2f",
-		j.CRF, j.CheckVMAF, j.CheckLowVMAF, j.VMAF, j.LowVMAF, r.TargetVMAF, r.TargetVMAF-r.LowVMAFMargin)})
+	r.CloseEnoughVMAF, r.CloseEnoughLow = 0, 0
+	redo := &redoPlan{failed: j.CRF, hard: hardSpots(o, j.Info, j.Spread)}
+	failedAt := fmt.Sprintf("CRF %d fell short on the whole file (VMAF %.2f, worst 5%% %.2f; the samples said %.2f and %.2f)",
+		j.CRF, j.CheckVMAF, j.CheckLowVMAF, j.VMAF, j.LowVMAF)
+	// barFor is the target and LowVMAFMargin for samples that score
+	// vmaf and low where the whole file scored j.CheckVMAF and
+	// j.CheckLowVMAF: the target plus the gap, the floor plus its own.
+	checkVMAF, checkLow := j.CheckVMAF, j.CheckLowVMAF
+	barFor := func(vmaf, low float64) (float64, float64) {
+		gap := max(0, vmaf-checkVMAF) + redoGapMargin
+		lowGap := max(0, low-checkLow) + redoGapMargin
+		// The floor rises by lowGap, past the target (a negative margin)
+		// when the worst 5% is overrated by more than the mean.
+		return o.TargetVMAF + gap, o.LowVMAFMargin + gap - lowGap
+	}
+	if len(redo.hard) == 0 {
+		r.TargetVMAF, r.LowVMAFMargin = barFor(j.VMAF, j.LowVMAF)
+		emit(EncodeEvent{Kind: EncodeSearchNote, Stage: fmt.Sprintf("%s: searching below it, with the samples needing VMAF %.2f and worst 5%% %.2f",
+			failedAt, r.TargetVMAF, r.TargetVMAF-r.LowVMAFMargin)})
+	} else {
+		var at []string
+		for _, f := range redo.hard {
+			at = append(at, clockTime(f*j.Info.Duration))
+		}
+		more := "1 more sample at the hardest stretch"
+		if len(redo.hard) > 1 {
+			more = fmt.Sprintf("%d more samples at the hardest stretches", len(redo.hard))
+		}
+		emit(EncodeEvent{Kind: EncodeSearchNote, Stage: fmt.Sprintf("%s: searching below it, with %s the check found (%s)",
+			failedAt, more, strings.Join(at, ", "))})
+		redo.calibrate = func(s sampleResult) (float64, float64) {
+			target, margin := barFor(s.vmaf, s.low)
+			emit(EncodeEvent{Kind: EncodeSearchNote, Stage: fmt.Sprintf(
+				"with them, CRF %d scores VMAF %.2f, worst 5%% %.2f on the samples (%.2f and %.2f on the whole file): the samples need VMAF %.2f and worst 5%% %.2f",
+				j.CRF, s.vmaf, s.low, checkVMAF, checkLow, target, target-margin)})
+			return target, margin
+		}
+	}
 	failed := *j
-	crf, err := chooseQuality(ctx, r, plan, batch, j, work, emit, j.CRF-1)
+	crf, err := chooseQuality(ctx, r, plan, batch, j, work, emit, redo)
 	if err != nil || crf < 0 {
 		// Keep what the failed encode had: its scores and prediction.
 		j.VMAF, j.LowVMAF, j.PredictedPercent, j.CRFFrom = failed.VMAF, failed.LowVMAF, failed.PredictedPercent, failed.CRFFrom
@@ -1508,6 +1606,11 @@ type sample struct {
 	seconds float64
 	// start is where it begins in the original, in seconds.
 	start float64
+	// hard marks a sample a redo added at a stretch the quality check
+	// found hardest (see hardSpots): its frames count for the stretch it
+	// stands for (see poolScores), and its size is left out of the
+	// prediction.
+	hard bool
 }
 
 // extractSamples copies short stretches of the video stream, spread across
@@ -1522,6 +1625,23 @@ func extractSamples(ctx context.Context, o EncodeOptions, src string, info *Medi
 		at[i] = float64(i+1) / float64(n+1)
 	}
 	return extractSamplesAt(ctx, o, src, info, work, "sample", at)
+}
+
+// extractRedoSamples takes the usual samples plus a hard one centred at
+// each of hard (see hardSpots).
+func extractRedoSamples(ctx context.Context, o EncodeOptions, src string, info *MediaInfo, work string, hard []float64) ([]sample, error) {
+	smp, err := extractSamples(ctx, o, src, info, work)
+	if err != nil {
+		return nil, err
+	}
+	more, err := extractSamplesAt(ctx, o, src, info, work, "hard", hard)
+	if err != nil {
+		return nil, err
+	}
+	for i := range more {
+		more[i].hard = true
+	}
+	return append(smp, more...), nil
 }
 
 // wholeFileSample reports whether a file is too short to sample: it is
@@ -1568,7 +1688,8 @@ func extractSamplesAt(ctx context.Context, o EncodeOptions, src string, info *Me
 		args := []string{"-hide_banner", "-nostdin", "-y"}
 		length, start := info.Duration, 0.0
 		if !whole {
-			start = math.Max(0, info.Duration*at[i]-secs/2)
+			// Centred on the spot, but kept inside the file.
+			start = math.Max(0, math.Min(info.Duration*at[i]-secs/2, info.Duration-secs))
 			length = math.Min(secs, info.Duration-start)
 			args = append(args, "-ss", strconv.FormatFloat(start, 'f', 3, 64), "-t", strconv.FormatFloat(secs, 'f', 3, 64))
 		}
@@ -1632,6 +1753,8 @@ type SampleScore struct {
 	// EncodeSec and VMAFSec: how long encoding and scoring it took.
 	EncodeSec float64 `json:"encode_seconds"`
 	VMAFSec   float64 `json:"vmaf_seconds"`
+	// Hard: a redo added it at a stretch the quality check found hardest.
+	Hard bool `json:"hard,omitempty"`
 }
 
 type searcher struct {
@@ -2062,7 +2185,7 @@ func (s *searcher) rescore(ctx context.Context, crf int) (sampleResult, error) {
 			files = r.encodes
 		}
 	}
-	var frames []float64
+	var scored [][]float64
 	per := append([]SampleScore(nil), r.perSample...)
 	for i, p := range files {
 		scoreStart := time.Now()
@@ -2070,7 +2193,7 @@ func (s *searcher) rescore(ctx context.Context, crf int) (sampleResult, error) {
 		if err != nil {
 			return r, err
 		}
-		frames = append(frames, v...)
+		scored = append(scored, v)
 		if i < len(per) { // the encode is the same; the scores are now from every frame
 			per[i].VMAF, per[i].LowVMAF, per[i].Frames = mean(v), percentile(v, 5), len(v)
 			per[i].EncodeSec, per[i].VMAFSec = 0, time.Since(scoreStart).Seconds()
@@ -2080,7 +2203,8 @@ func (s *searcher) rescore(ctx context.Context, crf int) (sampleResult, error) {
 	for _, p := range r.scratch {
 		_ = os.Remove(p)
 	}
-	r.vmaf, r.low, r.scratch, r.subsampled = mean(frames), percentile(frames, 5), nil, false
+	r.vmaf, r.low = poolScores(s.samples, scored, s.info)
+	r.scratch, r.subsampled = nil, false
 	s.tried[crf] = r
 	if s.record != nil {
 		s.record(s.o.Preset, crf, r)
@@ -2361,7 +2485,7 @@ func (s *searcher) try(ctx context.Context, crf int) (sampleResult, error) {
 	if err := s.ensureSamples(); err != nil {
 		return sampleResult{}, err
 	}
-	var frames []float64
+	var scored [][]float64
 	var sizes sampleSizes
 	var encodes, scratch []string
 	var per []SampleScore
@@ -2398,12 +2522,15 @@ func (s *searcher) try(ctx context.Context, crf int) (sampleResult, error) {
 		default:
 			_ = os.Remove(enc)
 		}
-		frames = append(frames, v...)
-		sizes = sizes.add(sampleSizes{Src: smp.size, Enc: st.Size(), Seconds: smp.seconds})
+		scored = append(scored, v)
+		if !smp.hard { // a hard stretch would skew the size prediction
+			sizes = sizes.add(sampleSizes{Src: smp.size, Enc: st.Size(), Seconds: smp.seconds})
+		}
 		per = append(per, SampleScore{Start: smp.start, Seconds: smp.seconds, VMAF: mean(v), LowVMAF: percentile(v, 5), Frames: len(v),
-			SrcBytes: smp.size, EncBytes: st.Size(), EncodeSec: encTook.Seconds(), VMAFSec: scoreTook.Seconds()})
+			SrcBytes: smp.size, EncBytes: st.Size(), EncodeSec: encTook.Seconds(), VMAFSec: scoreTook.Seconds(), Hard: smp.hard})
 	}
-	r := sampleResult{vmaf: mean(frames), low: percentile(frames, 5), percent: sizes.percent(), sizes: sizes, encodeTime: took,
+	vm, low := poolScores(s.samples, scored, s.info)
+	r := sampleResult{vmaf: vm, low: low, percent: sizes.percent(), sizes: sizes, encodeTime: took,
 		encodes: encodes, scratch: scratch, subsampled: s.subsample > 1, perSample: per}
 	s.tried[crf] = r
 	s.trials++
@@ -2434,6 +2561,84 @@ func mean(v []float64) float64 {
 		sum += x
 	}
 	return sum / float64(len(v))
+}
+
+// poolScores is the mean and worst 5% of the samples' frame scores, v[i]
+// being samples[i]'s. Every frame counts the same, unless a redo added hard
+// samples (see hardSpots): each of those then stands for its own stretch
+// of the file and the regular samples for the rest, so the hardest
+// stretches weigh about as much as they do in the whole file, and not a
+// third or half of it.
+func poolScores(samples []sample, v [][]float64, info *MediaInfo) (vmaf, low float64) {
+	var hardSecs, regFrames float64
+	hard := false
+	for i, smp := range samples {
+		if i >= len(v) {
+			break
+		}
+		if smp.hard {
+			hard, hardSecs = true, hardSecs+smp.seconds
+		} else {
+			regFrames += float64(len(v[i]))
+		}
+	}
+	if !hard || info == nil || info.Duration <= hardSecs || regFrames == 0 {
+		var all []float64
+		for _, x := range v {
+			all = append(all, x...)
+		}
+		return mean(all), percentile(all, 5)
+	}
+	var scores, weights []float64
+	for i, x := range v {
+		if len(x) == 0 {
+			continue
+		}
+		w := (info.Duration - hardSecs) / regFrames
+		if i < len(samples) && samples[i].hard {
+			w = samples[i].seconds / float64(len(x))
+		}
+		for _, f := range x {
+			scores, weights = append(scores, f), append(weights, w)
+		}
+	}
+	return weightedMean(scores, weights), weightedPercentile(scores, weights, 5)
+}
+
+func weightedMean(v, w []float64) float64 {
+	var sum, total float64
+	for i, x := range v {
+		sum += x * w[i]
+		total += w[i]
+	}
+	if total == 0 {
+		return 0
+	}
+	return sum / total
+}
+
+// weightedPercentile is the p-th percentile of v, each value counting
+// its weight in w: the lowest value at which the weights so far reach p%
+// of the total (nearest rank, as percentile).
+func weightedPercentile(v, w []float64, p float64) float64 {
+	if len(v) == 0 {
+		return 0
+	}
+	idx := make([]int, len(v))
+	var total float64
+	for i := range idx {
+		idx[i] = i
+		total += w[i]
+	}
+	sort.SliceStable(idx, func(a, b int) bool { return v[idx[a]] < v[idx[b]] })
+	need, sum := p/100*total, 0.0
+	for _, i := range idx {
+		sum += w[i]
+		if sum >= need {
+			return v[i]
+		}
+	}
+	return v[idx[len(idx)-1]]
 }
 
 // percentile is the p-th percentile (nearest rank) of v.
