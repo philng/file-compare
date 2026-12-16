@@ -238,7 +238,7 @@ func TestFixedCRFEncode(t *testing.T) {
 	for _, want := range []string{
 		"-c:v libsvtav1", "-preset 4", "-crf 30", "-pix_fmt yuv420p10le",
 		"-g 240", // 23.976 fps × 10 s
-		"-svtav1-params tune=0:enable-variance-boost=1:film-grain=8",
+		"-svtav1-params tune=0:enable-variance-boost=1:enable-tf=0:film-grain=8",
 		"-map 0:v:1", // the main video, not the cover art
 		"-map 0:a?", "-map 0:s?", "-c:a copy", "-c:s copy", "-c:s:0 srt", "-map_chapters 0",
 		"-color_primaries bt709", "-f matroska",
@@ -501,7 +501,7 @@ func TestParseProbe(t *testing.T) {
 	if _, err := parseProbe([]byte(`{"streams":[{"codec_type":"audio"}]}`)); err == nil {
 		t.Error("no video accepted")
 	}
-	if g := videoArgs(DefaultEncodeOptions(), info, 30, 0); argValue(g, "-g") != "250" || argValue(g, "-svtav1-params") != "tune=0:enable-variance-boost=1" {
+	if g := videoArgs(DefaultEncodeOptions(), info, 30, 0); argValue(g, "-g") != "250" || argValue(g, "-svtav1-params") != "tune=0:enable-variance-boost=1:enable-tf=0" {
 		t.Errorf("args %v", g)
 	}
 }

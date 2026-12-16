@@ -56,8 +56,8 @@ func (p EncodePreset) Describe() string {
 }
 
 // FilmGrainKeep turns film-grain synthesis off and keeps the source's real
-// grain, at the cost of a bigger file: SVT-AV1's temporal filtering, which
-// smooths grain away, is turned off too.
+// grain, at the cost of a bigger file (temporal filtering, which would
+// smooth it away, is off in every encode).
 const FilmGrainKeep = -2
 
 // EncodeOptions control encoding.
@@ -1467,11 +1467,12 @@ func videoArgs(o EncodeOptions, info *MediaInfo, crf, grain int) []string {
 	// Variance boost spends more bits on flat and dark areas, which keeps
 	// gradients from banding; VMAF barely sees banding, so the search
 	// alone wouldn't protect them.
-	params := "tune=0:enable-variance-boost=1"
+	// Temporal filtering is off: it blends neighbouring frames into the
+	// reference frames, which smooths fine texture such as skin, and VMAF
+	// barely notices.
+	params := "tune=0:enable-variance-boost=1:enable-tf=0"
 	if grain > 0 {
 		params += fmt.Sprintf(":film-grain=%d", grain)
-	} else if grain == FilmGrainKeep {
-		params += ":enable-tf=0"
 	}
 	// HDR10 static metadata, which ffmpeg does not always pass on itself.
 	if info.MasteringDisplay != "" {

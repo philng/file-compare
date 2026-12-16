@@ -138,7 +138,7 @@ VMAF is the mean and the worst 5% of frames; size is predicted for the whole fil
 
 The speed doesn't change the quality, because the search reaches the target either way; a slower speed reaches it with a smaller file (speed 4 is a few percent smaller than 6, at about twice the time), which is why each file gets the slowest speed its budget allows. (Until 0.4.1 there was a `fast` preset at speed 6; `--speed 6` pins every file there.) VMAF 93 is hard to tell from the original on a TV; strict, or a higher `--target-vmaf`, gives more headroom.
 
-All presets use film grain 8 and also turn on SVT-AV1's variance boost, which gives flat and dark areas (skies, walls, night scenes) more bits so gradients don't band. VMAF barely notices banding, so the search alone wouldn't protect those scenes. It costs a few percent of size.
+All presets use film grain 8 and also turn on SVT-AV1's variance boost, which gives flat and dark areas (skies, walls, night scenes) more bits so gradients don't band. VMAF barely notices banding, so the search alone wouldn't protect those scenes. It costs a few percent of size. Temporal filtering is turned off too: SVT-AV1 normally blends neighbouring frames into its reference frames, which smooths fine texture such as skin, fabric and hair, and VMAF barely notices the loss. Keeping it off costs a little size at the same VMAF.
 
 **Estimate the whole folder first.** Add `--estimate` to the dry run to see what a run would save and how long it would take:
 

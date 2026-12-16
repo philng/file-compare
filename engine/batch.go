@@ -103,7 +103,7 @@ type samplePoint struct {
 // budget) are left out, so measurements outlive changes to them.
 func (o EncodeOptions) encoderFingerprint(grain int, info *MediaInfo) string {
 	n, secs := o.samplePlan(info) // the samples this file is measured on
-	return fmt.Sprintf("p1 grain=%d kf=%g samples=%dx%g sub=%d", grain, o.KeyframeSeconds, n, secs, searchSubsample)
+	return fmt.Sprintf("p2 grain=%d kf=%g samples=%dx%g sub=%d", grain, o.KeyframeSeconds, n, secs, searchSubsample)
 }
 
 // knownPoint returns a saved measurement of j at this speed and CRF,
@@ -312,7 +312,7 @@ func (g *groupChoice) start() int {
 
 // fingerprint captures every setting that changes the search result.
 func (o EncodeOptions) fingerprint() string {
-	return fmt.Sprintf("v9 vmaf=%g low=%g crf=%d-%d speed=%d grain=%d kf=%g samples=%dx%g close=%g ratio=%g pergb=%g",
+	return fmt.Sprintf("v10 vmaf=%g low=%g crf=%d-%d speed=%d grain=%d kf=%g samples=%dx%g close=%g ratio=%g pergb=%g",
 		o.TargetVMAF, o.LowVMAFMargin, o.MinCRF, o.MaxCRF, o.Preset, o.FilmGrain, o.KeyframeSeconds, o.Samples, o.SampleSeconds,
 		o.CloseEnoughVMAF, o.MaxEncodeRatio, o.EncodeRatioPerGB) + fmt.Sprintf(" fixed=%v share=%g margin=%g", o.FixedSpeed, o.MaxSampleShare, o.SampleMargin)
 }
