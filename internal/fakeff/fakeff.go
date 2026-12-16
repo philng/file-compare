@@ -178,6 +178,15 @@ func Main(args []string, stdout, stderr io.Writer) int {
 				}
 			}
 		}
+		if has(args, "-progress") {
+			// Like the real thing: setpts=N counts frames in microseconds,
+			// so out_time barely moves while frame climbs to the 100 that
+			// -count_packets reports.
+			for i := 1; i <= 4; i++ {
+				fmt.Fprintf(stdout, "frame=%d\nout_time_us=%d\nspeed=2.5x\nprogress=continue\n", i*25, i*25)
+			}
+			fmt.Fprintln(stdout, "progress=end")
+		}
 		data, _ := json.Marshal(map[string]any{"frames": frames})
 		if logPath == "" {
 			fmt.Fprintln(stderr, "fakeff: no log_path")

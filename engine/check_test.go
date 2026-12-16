@@ -67,6 +67,44 @@ func TestQualityCheckScoresWholeFile(t *testing.T) {
 	}
 }
 
+// The check's progress climbs with the frames scored, not 0% then 100%:
+// the filter's setpts=N leaves ffmpeg's out_time near 0 until the end.
+func TestQualityCheckReportsProgress(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000)
+	opts, _ := fakeOptions(t, fakeDefaults())
+	plan, err := BuildEncodePlan(o, n, "", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pcts []float64
+	if err := RunEncode(context.Background(), plan, EncodeRunOptions{OnEvent: func(e EncodeEvent) {
+		if e.Kind == EncodeCheck {
+			pcts = append(pcts, e.Percent)
+		}
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	// The last 100 is the check's own, once the scores are read.
+	want := []float64{0, 25, 50, 75, 100, 100}
+	if fmt.Sprint(pcts) != fmt.Sprint(want) {
+		t.Errorf("check progress %v, want %v", pcts, want)
+	}
+}
+
+func TestProgressFrames(t *testing.T) {
+	var got []float64
+	on := progressFrames(200, func(pct float64) { got = append(got, pct) })
+	for _, l := range []string{"frame=0", "out_time_us=5", "frame=1", "frame=50", "frame=51", "frame=bad", "frame=200", "progress=end", "frame=200", "frame=250"} {
+		on(l)
+	}
+	if want := []float64{0, 25, 100}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	progressFrames(0, func(float64) { t.Error("reported with no frame count") })("frame=10")
+}
+
 // A file whose whole-file score comes in under the target, even after
 // the redos (here no CRF can make up a 40-point gap), is kept but
 // flagged, in the note, the summary and the reports.

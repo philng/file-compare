@@ -227,3 +227,26 @@ func TestRealFFmpegHasVMAFModels(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Real ffmpeg's progress for a VMAF pass reaches the end of the frames.
+// The filter's setpts=N leaves out_time near 0, which once made the
+// whole-file check sit at 0% until it finished.
+func TestRealFFmpegVMAFProgress(t *testing.T) {
+	opts := realFFmpeg(t, true)
+	dir := t.TempDir()
+	clip := filepath.Join(dir, "clip.mp4")
+	makeVideo(t, clip, "3")
+	info, err := Probe(context.Background(), opts.FFprobe, clip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pcts []float64
+	if _, err := scoreVMAF(context.Background(), vmafRun{o: opts, info: info, work: dir, log: "v.json",
+		encoded: clip, ref: clip, refStream: info.VideoIndex, subsample: 10,
+		report: func(pct float64) { pcts = append(pcts, pct) }}); err != nil {
+		t.Fatal(err)
+	}
+	if len(pcts) == 0 || pcts[len(pcts)-1] < 99 {
+		t.Errorf("progress %v never reached the end", pcts)
+	}
+}
