@@ -47,31 +47,9 @@ func piecewise(pts map[int]float64) func(c float64) float64 {
 func TestSearchOnCurvedScores(t *testing.T) {
 	// The curves below are built around VMAF 95. This tests the search
 	// for the highest passing CRF, so it doesn't stop at close enough.
-	o := DefaultEncodeOptions()
+	o := searchDefaults()
 	o.TargetVMAF, o.CloseEnoughVMAF = 95, 0
-	type curve struct {
-		name      string
-		mean, low func(c float64) float64
-	}
-	var curves []curve
-	// Scores from a real search of a 1080p video (fast, Windows): VMAF
-	// falls more slowly at low CRFs than a straight line predicts.
-	real := piecewise(map[int]float64{15: 95.91, 19: 95.15, 20: 94.83, 21: 94.65, 24: 94.07, 30: 92.12})
-	curves = append(curves, curve{"real", real, func(c float64) float64 { return real(c) - 2 }})
-	// 95 at CRF `at`, falling slope points per CRF there, bent by the
-	// power p: below 1 it flattens at high CRFs, above 1 it steepens.
-	for _, p := range []float64{0.5, 0.75, 1, 1.5, 2} {
-		for _, slope := range []float64{0.2, 0.35, 0.5, 0.8} {
-			for _, at := range []float64{12, 17, 23, 29, 34, 41, 50} {
-				for _, gap := range []float64{2, 5.5} { // worst 5% close, or binding
-					p, slope, at, gap := p, slope, at, gap
-					amp := slope / (p * math.Pow(at, p-1))
-					f := func(c float64) float64 { return 95 - amp*(math.Pow(c, p)-math.Pow(at, p)) }
-					curves = append(curves, curve{"synthetic", f, func(c float64) float64 { return f(c) - gap - 0.03*(c-at) }})
-				}
-			}
-		}
-	}
+	curves := searchCurves()
 	total, worst := 0, 0
 	for _, cv := range curves {
 		want := -1
@@ -102,5 +80,77 @@ func TestSearchOnCurvedScores(t *testing.T) {
 	t.Logf("%d curves: average %.2f tries, worst %d", len(curves), avg, worst)
 	if avg > 4.1 || worst > 5 {
 		t.Errorf("average %.2f, worst %d", avg, worst)
+	}
+}
+
+// searchDefaults are the defaults the synthetic-curve tests were laid out
+// for: target 93, guesses aimed at the target itself.
+func searchDefaults() EncodeOptions {
+	o := DefaultEncodeOptions()
+	o.TargetVMAF, o.SearchAim = 93, 0
+	return o
+}
+
+type simCurve struct {
+	name      string
+	mean, low func(c float64) float64
+}
+
+// searchCurves are VMAF curves of many shapes, built around VMAF 95.
+func searchCurves() []simCurve {
+	var curves []simCurve
+	// Scores from a real search of a 1080p video (fast, Windows): VMAF
+	// falls more slowly at low CRFs than a straight line predicts.
+	real := piecewise(map[int]float64{15: 95.91, 19: 95.15, 20: 94.83, 21: 94.65, 24: 94.07, 30: 92.12})
+	curves = append(curves, simCurve{"real", real, func(c float64) float64 { return real(c) - 2 }})
+	// 95 at CRF `at`, falling slope points per CRF there, bent by the
+	// power p: below 1 it flattens at high CRFs, above 1 it steepens.
+	for _, p := range []float64{0.5, 0.75, 1, 1.5, 2} {
+		for _, slope := range []float64{0.2, 0.35, 0.5, 0.8} {
+			for _, at := range []float64{12, 17, 23, 29, 34, 41, 50} {
+				for _, gap := range []float64{2, 5.5} { // worst 5% close, or binding
+					p, slope, at, gap := p, slope, at, gap
+					amp := slope / (p * math.Pow(at, p-1))
+					f := func(c float64) float64 { return 95 - amp*(math.Pow(c, p)-math.Pow(at, p)) }
+					curves = append(curves, simCurve{"synthetic", f, func(c float64) float64 { return f(c) - gap - 0.03*(c-at) }})
+				}
+			}
+		}
+	}
+	return curves
+}
+
+// Aiming the guesses above the target lands more close-enough picks in
+// the upper part of the tolerance, for no more tries; every pick still
+// passes. (Many of these curves reach the target exactly at a whole CRF,
+// which no aim avoids.)
+func TestSearchAimLandsHigh(t *testing.T) {
+	o := searchDefaults()
+	o.TargetVMAF = 95
+	run := func(aim float64) (high int, avgTries float64) {
+		o.SearchAim = aim
+		tries := 0
+		curves := searchCurves()
+		for _, cv := range curves {
+			crf, tr := simSearch(t, o, o.CRF, cv.mean, cv.low)
+			tries += len(tr)
+			if crf < 0 {
+				continue
+			}
+			slack := math.Min(cv.mean(float64(crf)), cv.low(float64(crf))+o.LowVMAFMargin) - o.TargetVMAF
+			if slack < 0 {
+				t.Errorf("aim %g: CRF %d fails (%.2f)", aim, crf, slack)
+			}
+			if slack >= 0.2 {
+				high++
+			}
+		}
+		return high, float64(tries) / float64(len(curves))
+	}
+	h0, t0 := run(0)
+	h3, t3 := run(0.3)
+	t.Logf("picks at least 0.2 above the target: aim 0: %d (%.2f tries); aim 0.3: %d (%.2f tries)", h0, t0, h3, t3)
+	if float64(h3) < 1.2*float64(h0) || t3 > t0+0.05 {
+		t.Errorf("aim 0.3: %d high picks (aim 0: %d), %.2f tries (aim 0: %.2f)", h3, h0, t3, t0)
 	}
 }

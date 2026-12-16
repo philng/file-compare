@@ -28,7 +28,7 @@ func curveSearcher(o EncodeOptions, mean func(c int) float64, size func(c int) i
 // The search stops at a CRF that passes by at most the close-enough
 // margin (0.5 by default) instead of testing its neighbours.
 func TestCloseEnoughStopsEarly(t *testing.T) {
-	o := DefaultEncodeOptions()
+	o := searchDefaults()
 	o.FixedSpeed = true                                              // one speed: counting tries
 	mean := func(c int) float64 { return 93.2 - 0.35*float64(c-22) } // 93.2 at the first try
 	s, tries := curveSearcher(o, mean, func(c int) int64 { return int64(1000 * (70 - c)) }, func(int) float64 { return 1 })
@@ -42,7 +42,7 @@ func TestCloseEnoughStopsEarly(t *testing.T) {
 		t.Errorf("off: CRF %d, tries %v, %v", crf, *tries, err)
 	}
 	// 0.5 is the default: 93.45 at the first try stops there, 93.6 doesn't.
-	o = DefaultEncodeOptions()
+	o = searchDefaults()
 	o.FixedSpeed = true
 	if o.CloseEnoughVMAF != 0.5 {
 		t.Fatalf("default close enough %g", o.CloseEnoughVMAF)
@@ -132,7 +132,7 @@ func TestPredictedOverBudgetStartsFaster(t *testing.T) {
 // A CRF that fails the target with samples that already lose the
 // comparison ends the search: lower CRFs would only be bigger.
 func TestSearchStopsWhenSkipIsCertain(t *testing.T) {
-	o := DefaultEncodeOptions()
+	o := searchDefaults()
 	mean := func(c int) float64 { return 100 - 0.5*float64(c) } // 93 at CRF 14
 	size := func(c int) int64 { return int64(1000 * (70 - c)) }
 	s, tries := curveSearcher(o, mean, size, func(int) float64 { return 1 })
@@ -196,7 +196,7 @@ func TestEncodeRatioScalesWithSize(t *testing.T) {
 }
 
 func TestTooLeanToEncode(t *testing.T) {
-	o := DefaultEncodeOptions() // no size cut-off, 0.05 bits per pixel for H.264
+	o := searchDefaults() // no size cut-off, 0.05 bits per pixel for H.264
 	if o.MinSizeBytes != 0 {
 		t.Fatalf("small files should be encoded by default, not skipped under %d bytes", o.MinSizeBytes)
 	}
@@ -275,7 +275,7 @@ func TestReportShowsSettledAndSpeed(t *testing.T) {
 // The pick is scored again on every frame; if it falls short there, the
 // CRF steps down until it holds.
 func TestFullRescoreStepsDown(t *testing.T) {
-	o := DefaultEncodeOptions()
+	o := searchDefaults()
 	mean := func(c int) float64 { return 100 - 0.25*float64(c) } // 93 at CRF 28
 	s, _ := curveSearcher(o, mean, func(c int) int64 { return int64(1000 * (70 - c)) }, func(int) float64 { return 1 })
 	inner := s.measure
@@ -298,7 +298,7 @@ func TestFullRescoreStepsDown(t *testing.T) {
 // The search's rows carry whether each CRF passed: the mean against the
 // target, the worst 5% against the target minus the margin.
 func TestSearchStepsSayPassOrFail(t *testing.T) {
-	o := DefaultEncodeOptions()                                   // 93, worst 5% ≥ 88
+	o := searchDefaults()                                         // 93, worst 5% ≥ 88
 	o.CloseEnoughVMAF = 0.25                                      // so the first try (93.5) isn't the last
 	mean := func(c int) float64 { return 100.1 - 0.3*float64(c) } // 93 at CRF 23.7: 24 fails
 	s, _ := curveSearcher(o, mean, func(c int) int64 { return int64(1000 * (70 - c)) }, func(int) float64 { return 1 })
@@ -326,7 +326,7 @@ func TestSearchStepsSayPassOrFail(t *testing.T) {
 // The pick is the smallest passing file: the highest passing CRF, unless
 // the samples say a lower passing CRF came out smaller.
 func TestPickIsSmallestPassingFile(t *testing.T) {
-	o := DefaultEncodeOptions()
+	o := searchDefaults()
 	o.CloseEnoughVMAF = 0
 	mean := func(c int) float64 { return 100 - 0.25*float64(c) } // passes up to CRF 28
 	// Sizes fall with CRF, except that 27 came out smaller than 28.
@@ -352,7 +352,7 @@ func TestPickIsSmallestPassingFile(t *testing.T) {
 // over (a low CRF is the slowest) doesn't switch speed when the pick fits;
 // a pick still over does; a first try far over switches at once.
 func TestBudgetJudgedAtThePick(t *testing.T) {
-	o, _ := EncodeOptionsFor(PresetSmall)
+	o := searchDefaults()
 	o.EncodeRatioPerGB, o.MaxEncodeRatio, o.Preset = 0, 2.5, 6
 	o.CloseEnoughVMAF = 0.25                                     // the search goes on past 26 (0.5 above)
 	mean := func(c int) float64 { return 100 - 0.25*float64(c) } // passes up to 28
@@ -391,7 +391,7 @@ func TestBudgetJudgedAtThePick(t *testing.T) {
 // when the slower speed should fit its budget, and keeps it only if it
 // does; a fixed speed stays put.
 func TestTimeToSpareGoesSlower(t *testing.T) {
-	o, _ := EncodeOptionsFor(PresetSmall)
+	o := searchDefaults()
 	o.EncodeRatioPerGB, o.MaxEncodeRatio, o.Preset = 0, 2.5, 6
 	o.CloseEnoughVMAF = 0.25 // the search goes on past 26 (0.5 above)
 	mean := func(c int) float64 { return 100 - 0.25*float64(c) }

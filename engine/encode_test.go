@@ -41,10 +41,10 @@ func fakeOptions(t *testing.T, o EncodeOptions) (EncodeOptions, func() [][]strin
 	o.FFmpeg, o.FFprobe = exe, exe
 	o.MinSizeBytes, o.LeanBitsPerPixel = 0, 0 // the test files are tiny
 	// The fake's scores are laid out around the target itself, and most
-	// tests count 4 samples; the margin and the 2-sample default have
+	// tests count 4 samples; the search aim and the 2-sample default have
 	// their own tests.
-	if o.SampleMargin == DefaultEncodeOptions().SampleMargin {
-		o.SampleMargin = 0
+	if o.SearchAim == DefaultEncodeOptions().SearchAim {
+		o.SearchAim = 0
 	}
 	if o.Samples == DefaultEncodeOptions().Samples {
 		o.Samples = 4
@@ -89,7 +89,7 @@ func fixedCRF(crf int) EncodeOptions {
 
 func TestPresets(t *testing.T) {
 	c, err := EncodeOptionsFor(PresetSmall)
-	if err != nil || c.Preset != 4 || c.FixedSpeed || c.TargetVMAF != 93 || c.FilmGrain != 8 || c.KeyframeSeconds != 10 ||
+	if err != nil || c.Preset != 4 || c.FixedSpeed || c.TargetVMAF != 93.5 || c.FilmGrain != 8 || c.KeyframeSeconds != 10 ||
 		c.MaxEncodeRatio != 4 || c.EncodeRatioPerGB != 2 || c.MinCRF != 10 || c.MaxCRF != 55 || !reflect.DeepEqual(c, DefaultEncodeOptions()) {
 		t.Errorf("small = %+v, %v", c, err)
 	}
@@ -686,26 +686,48 @@ func TestSearchReachesAboveOldCap(t *testing.T) {
 	}
 }
 
-// The samples must clear the target by SampleMargin (93.2–93.5 by
-// default); the quality check still judges the target, and a file that
-// can't reach the margin is searched for the target itself.
-func TestSampleMargin(t *testing.T) {
+// Any try reaching the target (93.5 by default) passes, but the
+// search's guesses aim SearchAim above it (93.8), the upper part of the
+// close-enough range 93.5–94.
+func TestSearchAim(t *testing.T) {
 	d := DefaultEncodeOptions()
-	if d.SampleMargin != 0.2 || d.Samples != 2 || d.CheckEvery != 11 || d.CloseEnoughVMAF != 0.5 {
-		t.Errorf("defaults: margin %g, %d samples, check every %d, close enough %g", d.SampleMargin, d.Samples, d.CheckEvery, d.CloseEnoughVMAF)
+	if d.TargetVMAF != 93.5 || d.SearchAim != 0.3 || d.Samples != 2 || d.CheckEvery != 11 || d.CloseEnoughVMAF != 0.5 || d.TargetVMAF-d.LowVMAFMargin != 88.5 {
+		t.Errorf("defaults: target %g, aim %g, %d samples, check every %d, close enough %g", d.TargetVMAF, d.SearchAim, d.Samples, d.CheckEvery, d.CloseEnoughVMAF)
 	}
-	if m := d.Mode(); !strings.Contains(m, "samples aiming for VMAF 93.2–93.5") {
+	if m := d.Mode(); !strings.Contains(m, "target VMAF 93.5") || !strings.Contains(m, "search aiming for VMAF 93.8") {
 		t.Errorf("mode %q", m)
 	}
-	if w := d.withSampleMargin(); w.TargetVMAF != 93.2 || math.Abs(w.CloseEnoughVMAF-0.3) > 1e-9 || w.TargetVMAF-w.LowVMAFMargin != 88 {
-		t.Errorf("search options: target %g, close enough %g, floor %g", w.TargetVMAF, w.CloseEnoughVMAF, w.TargetVMAF-w.LowVMAFMargin)
+	// VMAF falls 0.5 per CRF from 95 at CRF 20: 93.5 is reached up to
+	// CRF 23, 93.8 at CRF 22.4.
+	line := func(crf int) sampleResult {
+		v := 95 - 0.5*float64(crf-20)
+		return sampleResult{vmaf: v, low: v - 2}
 	}
-	run := func(margin float64, minCRF, maxCRF int) *EncodeJob {
+	s := &searcher{o: d, tried: map[int]sampleResult{20: line(20), 26: line(26)}}
+	if crf, _ := s.guess(21, 25, 0, false); crf != 22 {
+		t.Errorf("interpolated guess with the aim: CRF %d, want 22 (VMAF 94.0)", crf)
+	}
+	s.o.SearchAim = 0
+	if crf, _ := s.guess(21, 25, 0, false); crf != 23 {
+		t.Errorf("interpolated guess without the aim: CRF %d, want 23 (VMAF 93.5)", crf)
+	}
+	// All failed: the guess aims past the aim, for a pass.
+	s.o.SearchAim = d.SearchAim
+	s.tried = map[int]sampleResult{26: line(26)}
+	if !s.passes(line(23)) || s.passes(line(24)) {
+		t.Error("anything from 93.5 passes")
+	}
+	// A pass just over the target is still a pass, and close enough.
+	if r := (sampleResult{vmaf: 93.51, low: 89}); !s.passes(r) || s.slack(r) > d.CloseEnoughVMAF {
+		t.Errorf("93.51 passes: %v, slack %g", s.passes(r), s.slack(r))
+	}
+
+	run := func(aim float64) *EncodeJob {
 		base := t.TempDir()
 		o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 		makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000) // VMAF 95 (the target) at CRF 30
 		opts, _ := fakeOptions(t, fakeDefaults())
-		opts.AlwaysEncode, opts.SampleMargin, opts.MinCRF, opts.MaxCRF = true, margin, minCRF, maxCRF
+		opts.AlwaysEncode, opts.SearchAim = true, aim
 		plan, err := BuildEncodePlan(o, n, "", opts)
 		if err != nil {
 			t.Fatal(err)
@@ -715,13 +737,10 @@ func TestSampleMargin(t *testing.T) {
 		}
 		return plan.Jobs[0]
 	}
-	if j := run(0, 10, 55); j.CRF != 30 {
-		t.Errorf("no margin: CRF %d, want 30", j.CRF)
+	if j := run(0); j.CRF != 30 || j.Status != EncodeDone {
+		t.Errorf("no aim: CRF %d %s, want 30", j.CRF, j.Status)
 	}
-	if j := run(0.2, 10, 55); j.CRF != 29 || j.VMAF < 95.2 || j.CheckShort {
-		t.Errorf("margin 0.2: CRF %d, VMAF %.2f, short %v; want 29 (95.5)", j.CRF, j.VMAF, j.CheckShort)
-	}
-	if j := run(0.2, 30, 30); j.CRF != 30 || j.Status != EncodeDone {
-		t.Errorf("margin out of reach: CRF %d %s (%s); want the target's 30", j.CRF, j.Status, j.Note)
+	if j := run(0.3); j.VMAF < 95 || j.Status != EncodeDone {
+		t.Errorf("aim 0.3: CRF %d, VMAF %.2f %s", j.CRF, j.VMAF, j.Status)
 	}
 }

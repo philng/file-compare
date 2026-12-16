@@ -260,7 +260,7 @@ func TestSearchStartCRFByResolution(t *testing.T) {
 	}
 	// The search starts there for each size.
 	base := t.TempDir()
-	opts, cmds := fakeOptions(t, DefaultEncodeOptions())
+	opts, cmds := fakeOptions(t, searchDefaults())
 	for _, w := range []struct{ w, h string }{{"1280", "720"}, {"3840", "2160"}} {
 		t.Setenv(fakeff.EnvWidth, w.w)
 		t.Setenv(fakeff.EnvHeight, w.h)
@@ -286,7 +286,7 @@ func TestSearchStartCRFByResolution(t *testing.T) {
 // The default speed is 4, and a file over its time budget there still
 // goes faster.
 func TestDefaultSpeedFourGoesFasterOverBudget(t *testing.T) {
-	o := DefaultEncodeOptions()
+	o := searchDefaults()
 	if o.Preset != 4 || o.FixedSpeed {
 		t.Fatalf("default speed %d, fixed %v", o.Preset, o.FixedSpeed)
 	}
@@ -308,7 +308,7 @@ func TestDefaultSpeedFourGoesFasterOverBudget(t *testing.T) {
 // Every CRF the search tries says why it was tried, and every change of
 // speed is explained between the rows.
 func TestSearchExplainsEachTry(t *testing.T) {
-	o := DefaultEncodeOptions()
+	o := searchDefaults()
 	o.CloseEnoughVMAF = 0
 	mean := func(c int) float64 { return 100 - 0.25*float64(c) } // passes up to 28
 	size := func(c int) int64 { return int64(1000 * (70 - c)) }

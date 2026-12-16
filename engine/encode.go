@@ -31,7 +31,7 @@ import (
 type EncodePreset string
 
 const (
-	// PresetSmall is the default: the smallest file that reaches VMAF 93,
+	// PresetSmall is the default: the smallest file that reaches VMAF 93.5,
 	// at the slowest speed of 4, 6 and 8 that fits the file's time budget.
 	PresetSmall EncodePreset = "small"
 	// PresetStrict is small with a higher minimum, VMAF 94, and more
@@ -51,7 +51,7 @@ func (p EncodePreset) Describe() string {
 	case PresetStrict:
 		return "small with a higher bar: VMAF 94 minimum, time budget up to 6× the running time"
 	default:
-		return "smallest file at VMAF 93 or better, film grain 8, at the slowest speed of 4, 6 or 8 that fits the file's time budget (2.5× the running time up to 1.25 GB, up to 4× from 2 GB)"
+		return "smallest file at VMAF 93.5 or better, film grain 8, at the slowest speed of 4, 6 or 8 that fits the file's time budget (2.5× the running time up to 1.25 GB, up to 4× from 2 GB)"
 	}
 }
 
@@ -83,12 +83,12 @@ type EncodeOptions struct {
 	// target by at most this (on the tighter of the mean and the worst 5%),
 	// target by less than this, instead of testing its neighbours.
 	CloseEnoughVMAF float64
-	// SampleMargin is how far the samples' mean VMAF must clear the
-	// target: the search aims for TargetVMAF+SampleMargin up to
-	// TargetVMAF+CloseEnoughVMAF (93.2–93.5 by default), leaving a little
+	// SearchAim is how far above the target the search's guesses aim
+	// (93.8 by default, the upper part of the close-enough stop's 93.5–94), so
+	// its picks tend to land in the upper part of the tolerance, leaving
 	// room for the samples rating the file slightly higher than the whole
-	// of it scores. The quality check still judges the target itself.
-	SampleMargin float64
+	// of it scores. Any try reaching the target still passes.
+	SearchAim float64
 	// MaxEncodeRatio is the encode-time budget, as a multiple of the
 	// video's running time, judged from the first sample encode: a file
 	// that would take longer is searched and encoded 2 speed steps
@@ -165,8 +165,8 @@ func DefaultEncodeOptions() EncodeOptions {
 func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 	o := EncodeOptions{
 		FFmpeg: "ffmpeg", FFprobe: "ffprobe",
-		Preset: 4, TargetVMAF: 93, LowVMAFMargin: 5, CRF: 30, MinCRF: 10, MaxCRF: 55,
-		CloseEnoughVMAF: 0.5, SampleMargin: 0.2, MaxEncodeRatio: 4, EncodeRatioPerGB: 2,
+		Preset: 4, TargetVMAF: 93.5, LowVMAFMargin: 5, CRF: 30, MinCRF: 10, MaxCRF: 55,
+		CloseEnoughVMAF: 0.5, SearchAim: 0.3, MaxEncodeRatio: 4, EncodeRatioPerGB: 2,
 		LeanBitsPerPixel: 0.05,
 		FilmGrain:        8, KeyframeSeconds: 10,
 		Samples: 2, SampleSeconds: 20, MaxSampleShare: DefaultMaxSampleShare, ThresholdPercent: DefaultThresholdPercent, Batch: true,
@@ -208,8 +208,8 @@ func (o EncodeOptions) validate() error {
 		return errors.New("the threshold must be zero or positive")
 	case o.CloseEnoughVMAF < 0:
 		return errors.New("the close-enough margin must be zero or positive")
-	case o.SampleMargin < 0:
-		return errors.New("the sample margin must be zero or positive")
+	case o.SearchAim < 0:
+		return errors.New("the search aim must be zero or positive")
 	case o.MinSizeBytes < 0 || o.LeanBitsPerPixel < 0:
 		return errors.New("the minimum size and lean bits per pixel must be zero (off) or positive")
 	case o.MaxEncodeRatio < 0 || o.EncodeRatioPerGB < 0:
@@ -283,11 +283,8 @@ func (o EncodeOptions) Mode() string {
 	grain := GrainLabel(o.FilmGrain)
 	if o.TargetVMAF > 0 {
 		m := fmt.Sprintf("target VMAF %g, worst 5%% of frames ≥ %g (CRF %d–%d), speed %d, film grain %s", o.TargetVMAF, o.TargetVMAF-o.LowVMAFMargin, o.MinCRF, o.MaxCRF, o.Preset, grain)
-		if o.SampleMargin > 0 {
-			m += fmt.Sprintf(", samples aiming for VMAF %g", o.TargetVMAF+o.SampleMargin)
-			if o.CloseEnoughVMAF > o.SampleMargin {
-				m += fmt.Sprintf("–%g", o.TargetVMAF+o.CloseEnoughVMAF)
-			}
+		if o.SearchAim > 0 {
+			m += fmt.Sprintf(", search aiming for VMAF %g", o.TargetVMAF+o.SearchAim)
 		}
 		if o.MaxEncodeRatio > 0 {
 			if o.EncodeRatioPerGB > 0 {
@@ -1022,9 +1019,8 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 		fp := o.fingerprint()
 		// The search may have to beat the target by a margin; the
 		// quality check and the rest still judge the target itself.
-		so := o.withSampleMargin()
-		if gap, lowGap, why := batch.safeMargin(j, plan.OriginalRoot); gap > o.SampleMargin {
-			so = o
+		so := o
+		if gap, lowGap, why := batch.safeMargin(j, plan.OriginalRoot); gap > 0 {
 			so.TargetVMAF = o.TargetVMAF + gap
 			so.LowVMAFMargin = max(0, o.LowVMAFMargin+gap-lowGap) // the floor rises by lowGap
 			emit(EncodeEvent{Kind: EncodeSearchNote, Stage: why})
@@ -1229,22 +1225,6 @@ func encodeAndCheck(ctx context.Context, o EncodeOptions, j *EncodeJob, tmp stri
 // check is searched and encoded again.
 const maxRedos = 2
 
-// withSampleMargin is o as the search uses it: the samples' mean must
-// reach TargetVMAF+SampleMargin, the close-enough stop stays at
-// TargetVMAF+CloseEnoughVMAF, and the worst-5% floor is unchanged.
-func (o EncodeOptions) withSampleMargin() EncodeOptions {
-	m := o.SampleMargin
-	if m <= 0 || o.TargetVMAF <= 0 {
-		return o
-	}
-	o.TargetVMAF += m
-	o.LowVMAFMargin += m
-	if o.CloseEnoughVMAF > 0 {
-		o.CloseEnoughVMAF = max(0.05, o.CloseEnoughVMAF-m)
-	}
-	return o
-}
-
 // redoGapMargin is added to the gap between the samples' and the whole
 // file's scores when a redo raises what the samples must reach.
 const redoGapMargin = 0.1
@@ -1260,7 +1240,7 @@ func redoSearch(ctx context.Context, o EncodeOptions, plan *EncodePlan, batch *b
 		return 0, err
 	}
 	defer func() { _ = os.RemoveAll(work) }()
-	gap := max(o.SampleMargin, max(0, j.VMAF-j.CheckVMAF)+redoGapMargin)
+	gap := max(0, j.VMAF-j.CheckVMAF) + redoGapMargin
 	lowGap := max(0, j.LowVMAF-j.CheckLowVMAF) + redoGapMargin
 	r := o
 	r.TargetVMAF = o.TargetVMAF + gap
@@ -2195,19 +2175,22 @@ func (s *searcher) guess(lo, hi, same int, lastPassed bool) (int, string) {
 		if sa-sb <= 0 {
 			return mid("scores don't fall as the CRF rises")
 		}
-		// Rounded, not floored: the next try then tends to land just
-		// past the answer as often as just before it.
-		return clampGuess(float64(pass)+sa/(sa-sb)*float64(fail-pass)+0.5, lo, hi),
+		// Aim SearchAim above the target (but no further than halfway
+		// from the target to the pass's score), so the pick lands in the
+		// upper part of the tolerance. Rounded, not floored: the next try
+		// then tends to land just past the aim as often as just before it.
+		e := math.Min(s.o.SearchAim, sa/2)
+		return clampGuess(float64(pass)+(sa-e)/(sa-sb)*float64(fail-pass)+0.5, lo, hi),
 			fmt.Sprintf("interpolated between CRF %d ✓ and %d ✗", pass, fail)
 	case fail < 0: // all passed: look higher, aiming for a fail
-		aim = -bracketAim
+		aim = s.o.SearchAim - bracketAim
 		if len(crfs) >= 2 {
 			a, b = crfs[len(crfs)-2], crfs[len(crfs)-1]
 		} else {
 			a, b = crfs[0], -1
 		}
 	default: // all failed: look lower, aiming for a pass
-		aim = bracketAim
+		aim = s.o.SearchAim + bracketAim
 		if len(crfs) >= 2 {
 			a, b = crfs[0], crfs[1]
 		} else {

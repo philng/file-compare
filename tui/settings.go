@@ -94,7 +94,7 @@ var settingRows = []settingRow{
 		label: "VMAF target",
 		value: func(m Model) string { return fmt.Sprint(m.enc.opts.TargetVMAF) },
 		hint: func(Model) string {
-			return "the mean VMAF every file must reach (93 is hard to tell from the original on a TV)"
+			return "the mean VMAF every file must reach (93.5 is hard to tell from the original on a TV)"
 		},
 		change: func(m *Model, d int) {
 			m.enc.opts.TargetVMAF = stepF(m.enc.opts.TargetVMAF, 0.5*float64(d), 80, 99.5)
