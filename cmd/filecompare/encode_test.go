@@ -97,6 +97,10 @@ func TestEncodeCommand(t *testing.T) {
 	if !strings.Contains(s, "Dashboard:      "+dash) {
 		t.Errorf("no dashboard line in:\n%s", s)
 	}
+	// Its path is shown before the files too, as it updates as they go.
+	if live := "Dashboard:      " + dash + "  (updated after each file"; !strings.Contains(s, live) || strings.Index(s, live) > strings.Index(s, "Encoded:") {
+		t.Errorf("no live dashboard line before the summary in:\n%s", s)
+	}
 	page, err := os.ReadFile(dash)
 	if err != nil || !strings.Contains(string(page), "Where the time goes") {
 		t.Errorf("dashboard: %v", err)
@@ -108,7 +112,7 @@ func TestEncodeCommand(t *testing.T) {
 
 func TestDashboardCommand(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"dashboard"}, &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "Usage: filecompare dashboard NEW") {
+	if code := run([]string{"dashboard"}, &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "Usage: filecompare dashboard [--serve [--addr HOST:PORT]] NEW") {
 		t.Errorf("no folder: exit %d, %s", code, stderr.String())
 	}
 	dir := t.TempDir()

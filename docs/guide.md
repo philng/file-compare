@@ -198,7 +198,15 @@ Any option overrides the preset, e.g. `--preset small --speed 5`. The settings s
 - `try`: every CRF a search tried, with its VMAF, worst 5%, predicted size and encode time, plus each sample's own position in the file, length, VMAF, worst 5%, frames scored, sizes before and after, and encode and scoring time.
 - `estimate`: each estimate's prediction for every file it would encode (size and encode time), for comparing with the encodes that follow.
 
-From that log, each run rebuilds `filecompare-dashboard.html` in New. It's one self-contained page that works offline, and its path is printed at the end. `filecompare dashboard NEW` rebuilds it at any time. It shows:
+From that log, each run rebuilds `filecompare-dashboard.html` in New. It's one self-contained page that works offline. `filecompare dashboard NEW` rebuilds it at any time, and `filecompare dashboard --serve NEW` serves it fresh on every reload (below).
+
+**While an encode runs**, the dashboard is rewritten after every file, so you can open it before the run ends. Its path is shown when the encode starts (in the terminal UI, under the progress bars). A page written mid-run says so at the top and reloads itself every 30 seconds; the running encode shows as *in progress* in the run table. The page written when the run ends doesn't reload. A run that crashed also stays *in progress*, as nothing recorded its end.
+
+**Served, always fresh.** A page opened from disk can't read other files, so the file above only changes when filecompare rewrites it. For a page that reads the log again every time you reload it, run `filecompare dashboard --serve NEW`. It writes nothing; it serves the dashboard at `http://127.0.0.1:8484/` until `Ctrl+C`. On a headless server, `--addr 0.0.0.0:8484` lets other computers open it (there's no password, so only do that on a network you trust).
+
+**Versions.** When the log holds records from more than one filecompare version, the page opens on the latest version and has a picker at the top to show any other version on its own, or all of them together. Under the picker, *Versions side by side* compares each version's own runs: files encoded, AV1 size as a share of the originals, search time per file and its share of all time, how far the samples' predicted size and VMAF were from the finished file's (median), and how many checked files were short in the check (the whole file under the VMAF target, or its worst 5% under their floor). Records from a build without a version (`go run`, a local build) count as `dev`. The choice is kept in the address (`#show-v0`, `#show-all`), so a reload keeps it.
+
+It shows:
 
 - **Where the time goes:** each step's share of all the time recorded, each run split into search, full encode, quality check and other, CRFs encoded per search, search time by batch group, and the slowest searches.
 - **Batch group CRF: hits and misses:** for files whose search started at their group's CRF, how often that CRF was the answer, how often the file could go higher (and the space that saved), and how often it would have fallen short of the target, by group, against the time spent searching.

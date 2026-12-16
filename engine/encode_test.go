@@ -435,7 +435,7 @@ func TestEncodeCancel(t *testing.T) {
 	}
 	entries, _ := os.ReadDir(n)
 	for _, e := range entries {
-		if e.Name() == TelemetryFile { // the run's telemetry is kept
+		if e.Name() == TelemetryFile || e.Name() == DashboardFile { // the run's telemetry and its dashboard are kept
 			continue
 		}
 		t.Errorf("left in New: %s", e.Name())

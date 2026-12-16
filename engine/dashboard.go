@@ -585,15 +585,210 @@ func pctErr(pred, actual float64) float64 { return (pred/actual - 1) * 100 }
 // WriteDashboard reads newRoot's telemetry and writes the dashboard
 // beside it, returning its path.
 func WriteDashboard(newRoot string, when time.Time) (string, error) {
+	return writeDashboard(newRoot, when, false)
+}
+
+// writeDashboard writes the dashboard; live marks one written while an
+// encode is still going (see DashboardPage).
+func writeDashboard(newRoot string, when time.Time, live bool) (string, error) {
 	recs, err := ReadTelemetry(newRoot)
 	if err != nil {
 		return "", err
 	}
 	path := filepath.Join(newRoot, DashboardFile)
-	if err := os.WriteFile(path, []byte(RenderDashboard(AnalyzeTelemetry(recs), newRoot, when)), 0o644); err != nil {
+	// Written beside it and renamed, so a browser refreshing mid-run never
+	// loads half a page.
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(DashboardPage(recs, newRoot, when, live)), 0o644); err != nil {
 		return "", err
 	}
+	if err := os.Rename(tmp, path); err != nil {
+		// Windows can refuse while something holds the page open: write
+		// it in place instead.
+		_ = os.Remove(tmp)
+		if err := os.WriteFile(path, []byte(DashboardPage(recs, newRoot, when, live)), 0o644); err != nil {
+			return "", err
+		}
+	}
 	return path, nil
+}
+
+// LiveRefreshSec is how often a dashboard written mid-run reloads itself.
+const LiveRefreshSec = 30
+
+// recVersion is the filecompare version a record was written by.
+func recVersion(r TelemetryRecord) string {
+	if r.Version == "" {
+		return "dev"
+	}
+	return r.Version
+}
+
+// TelemetryVersions are the versions that wrote recs, newest first (by
+// when each was last used).
+func TelemetryVersions(recs []TelemetryRecord) []string {
+	last := map[string]time.Time{}
+	var vs []string
+	for _, r := range recs {
+		v := recVersion(r)
+		if _, ok := last[v]; !ok {
+			vs = append(vs, v)
+		}
+		if r.When.After(last[v]) {
+			last[v] = r.When
+		}
+	}
+	sort.SliceStable(vs, func(i, j int) bool { return last[vs[i]].After(last[vs[j]]) })
+	return vs
+}
+
+// RecordsOfVersion are the records version v wrote.
+func RecordsOfVersion(recs []TelemetryRecord, v string) []TelemetryRecord {
+	var out []TelemetryRecord
+	for _, r := range recs {
+		if recVersion(r) == v {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// VersionSummary is one version's headline figures, for comparing
+// versions side by side.
+type VersionSummary struct {
+	Version string
+	Last    time.Time
+	Runs    int
+	// Encoded files and their sizes before and after.
+	Encoded                  int
+	SourceBytes, OutputBytes int64
+	// Searched files and the time their searches took.
+	Searched  int
+	SearchSec float64
+	// Checked files, and those short in the check: the whole file scored
+	// under the VMAF target, or its worst 5% under their floor.
+	Checked, CheckShort int
+	Data                DashboardData
+}
+
+// SummarizeVersion works out v's summary from its own records.
+func SummarizeVersion(v string, recs []TelemetryRecord) VersionSummary {
+	s := VersionSummary{Version: v, Data: AnalyzeTelemetry(recs)}
+	s.Runs = s.Data.Runs
+	for _, r := range recs {
+		if r.When.After(s.Last) {
+			s.Last = r.When
+		}
+		if r.Kind != "file" || r.File == nil {
+			continue
+		}
+		f := r.File
+		if f.TriesNew > 0 {
+			s.Searched++
+			s.SearchSec += f.SearchSec
+		}
+		if r.RunKind != "encode" || f.Status != string(EncodeDone) {
+			continue
+		}
+		s.Encoded++
+		s.SourceBytes += f.SourceBytes
+		s.OutputBytes += f.OutputBytes
+		if f.CheckEvery > 0 && f.CheckVMAF > 0 {
+			s.Checked++
+			if f.CheckShort {
+				s.CheckShort++
+			}
+		}
+	}
+	return s
+}
+
+// DashboardPage is the dashboard for recs. With more than one version in
+// them it has a picker: all versions together, or one at a time, plus a
+// table comparing them. live marks a page written while an encode runs:
+// it says so and reloads itself every LiveRefreshSec seconds.
+func DashboardPage(recs []TelemetryRecord, newRoot string, when time.Time, live bool) string {
+	esc := html.EscapeString
+	var b strings.Builder
+	b.WriteString(HTMLHead("filecompare dashboard"))
+	b.WriteString("<style>" + dashboardCSS + "</style>\n")
+	if live {
+		// The page reloads itself; the script keeps the chosen version
+		// in the address, so it survives the reload.
+		fmt.Fprintf(&b, "<script>setTimeout(function(){location.reload()},%d000)</script>\n", LiveRefreshSec)
+	}
+	b.WriteString("<h1>filecompare dashboard</h1>\n")
+	all := AnalyzeTelemetry(recs)
+	fmt.Fprintf(&b, "<div class=\"meta\">%s · New: %s · %d runs recorded in %s (raw data, one JSON record per line)</div>\n", when.Format("2006-01-02 15:04:05"), esc(newRoot), all.Runs, TelemetryFile)
+	if live {
+		fmt.Fprintf(&b, "<div class='banner'>An encode is running. This page is rewritten after each file and reloads itself every %d seconds; the run's own row says <b>in progress</b> until it ends.</div>\n", LiveRefreshSec)
+	}
+	if all.Runs == 0 {
+		b.WriteString("<p class='empty'>No telemetry yet. Run an estimate or an encode into this folder and the dashboard fills in.</p></body></html>\n")
+		return b.String()
+	}
+	versions := TelemetryVersions(recs)
+	if len(versions) < 2 {
+		renderDashboardBody(&b, all)
+		b.WriteString("</body></html>\n")
+		return b.String()
+	}
+	var sums []VersionSummary
+	for _, v := range versions {
+		sums = append(sums, SummarizeVersion(v, RecordsOfVersion(recs, v)))
+	}
+	b.WriteString("<div class='picker'><label for='ver'>Show </label><select id='ver'>")
+	for i, v := range versions {
+		fmt.Fprintf(&b, "<option value='v%d'>version %s%s</option>", i, esc(v), map[bool]string{true: " (latest)"}[i == 0])
+	}
+	b.WriteString("<option value='all'>all versions together</option></select></div>\n")
+	renderVersions(&b, sums)
+	for i, s := range sums {
+		fmt.Fprintf(&b, "<section class='ver' id='v%d'><h2 class='vh'>Version %s</h2>\n", i, esc(s.Version))
+		renderDashboardBody(&b, s.Data)
+		b.WriteString("</section>\n")
+	}
+	b.WriteString("<section class='ver' id='all'><h2 class='vh'>All versions together</h2>\n")
+	renderDashboardBody(&b, all)
+	b.WriteString("</section>\n")
+	// Without the script every version shows, one after another.
+	b.WriteString(`<script>
+(function(){var s=document.getElementById('ver');
+function show(id){var secs=document.querySelectorAll('section.ver');var ok=false;
+for(var i=0;i<secs.length;i++){if(secs[i].id===id){ok=true}}
+if(!ok){id=secs[0].id}
+for(var i=0;i<secs.length;i++){secs[i].style.display=secs[i].id===id?'':'none'}
+s.value=id;if(location.hash!=='#show-'+id){history.replaceState(null,'','#show-'+id)}}
+s.addEventListener('change',function(){show(s.value)});
+show(location.hash.replace(/^#show-/,''));})();
+</script>
+`)
+	b.WriteString("</body></html>\n")
+	return b.String()
+}
+
+// renderVersions is the table comparing versions.
+func renderVersions(b *strings.Builder, sums []VersionSummary) {
+	b.WriteString("<h2>Versions side by side</h2>\n<p>Each version's own runs only, newest first. Pick a version above to see its full dashboard.</p>\n")
+	b.WriteString("<table><tr><th>Version</th><th>Last used</th><th class='n'>Runs</th><th class='n'>Encoded</th><th class='n'>AV1 size</th>" +
+		"<th class='n'>Search per file</th><th class='n'>Search share</th><th class='n'>Samples vs file size (median)</th>" +
+		"<th class='n'>Samples vs whole-file VMAF (median)</th><th class='n'>Short in check</th></tr>\n")
+	for _, s := range sums {
+		size, perFile, below := "–", "–", "–"
+		if s.SourceBytes > 0 {
+			size = fmt.Sprintf("%.1f%% of original", float64(s.OutputBytes)/float64(s.SourceBytes)*100)
+		}
+		if s.Searched > 0 {
+			perFile = secs(s.SearchSec / float64(s.Searched))
+		}
+		if s.Checked > 0 {
+			below = fmt.Sprintf("%d of %d checked", s.CheckShort, s.Checked)
+		}
+		fmt.Fprintf(b, "<tr><td>%s</td><td class='n'>%s</td><td class='n'>%d</td><td class='n'>%d</td><td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td></tr>\n",
+			html.EscapeString(s.Version), s.Last.Format("2006-01-02 15:04"), s.Runs, s.Encoded, size, perFile,
+			share(s.Data.Time.Search, s.Data.Time.Total()), medianText(s.Data.SampleSize, "%"), medianText(s.Data.VMAFGap, ""), below)
+	}
+	b.WriteString("</table>\n")
 }
 
 // Chart colours: validated as a set on the report's dark surface.
@@ -620,9 +815,11 @@ details{margin:.4rem 0 0}summary{cursor:pointer;color:#9198a1;font-size:.85rem}
 .bad{color:#f0883e;border:1px solid #f0883e;border-radius:4px;padding:0 .3rem;margin-left:.3rem;font-size:.8rem}
 .viz{overflow-x:auto}
 td.n{white-space:nowrap}
+.picker{margin:0 0 1rem;font-size:1rem}.picker select{font-size:1rem;background:#161b22;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:.25rem .5rem}
+section.ver h2.vh{border:0;font-size:1.4rem;margin-top:2rem}
 `
 
-// RenderDashboard is the dashboard page.
+// RenderDashboard is the dashboard page for one set of figures.
 func RenderDashboard(d DashboardData, newRoot string, when time.Time) string {
 	esc := html.EscapeString
 	var b strings.Builder
@@ -633,16 +830,21 @@ func RenderDashboard(d DashboardData, newRoot string, when time.Time) string {
 		b.WriteString("<p class='empty'>No telemetry yet. Run an estimate or an encode into this folder and the dashboard fills in.</p></body></html>\n")
 		return b.String()
 	}
-	renderTime(&b, d)
-	renderSavings(&b, d)
-	renderSamples(&b, d)
-	renderAccuracy(&b, d)
-	renderSpread(&b, d)
-	renderSources(&b, d)
-	renderSkipped(&b, d)
-	renderMachines(&b, d)
+	renderDashboardBody(&b, d)
 	b.WriteString("</body></html>\n")
 	return b.String()
+}
+
+// renderDashboardBody is every section of the dashboard for d.
+func renderDashboardBody(b *strings.Builder, d DashboardData) {
+	renderTime(b, d)
+	renderSavings(b, d)
+	renderSamples(b, d)
+	renderAccuracy(b, d)
+	renderSpread(b, d)
+	renderSources(b, d)
+	renderSkipped(b, d)
+	renderMachines(b, d)
 }
 
 func secs(s float64) string {
@@ -719,6 +921,10 @@ func renderTime(b *strings.Builder, d DashboardData) {
 	b.WriteString("<details><summary>Table</summary><table><tr><th>Run</th><th>Outcome</th><th class='n'>Files</th><th class='n'>Encoded</th><th class='n'>Skipped</th><th class='n'>Search</th><th class='n'>Encode</th><th class='n'>Check</th><th class='n'>Other</th><th class='n'>Search share</th></tr>")
 	for _, r := range d.RunTimes {
 		out := r.Outcome
+		if out == "" {
+			// No run record yet: still going, or it crashed.
+			out = "in progress (or ended without finishing)"
+		}
 		if r.Reason != "" {
 			out += ": " + r.Reason
 		}
