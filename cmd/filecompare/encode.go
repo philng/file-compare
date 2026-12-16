@@ -74,6 +74,7 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	minSizeMB := fs.Float64("min-size-mb", float64(def.MinSizeBytes)/(1<<20), "skip files smaller than this many `MB` (0 encodes all sizes)")
 	leanBPP := fs.Float64("lean-bpp", def.LeanBitsPerPixel, "skip files already below this many `bits` per pixel per frame (H.264 scale; HEVC/VP9 count 0.6×, MPEG-2 1.6×); 0 turns it off")
 	searchAim := fs.Float64("search-aim", def.SearchAim, "aim the search's guesses this many `points` above the target, so picks land in the upper part of the close-enough range (any CRF reaching the target still passes; 0: aim at the target itself)")
+	spreadMargin := fs.Float64("spread-margin", def.SpreadMargin, "make the samples' mean beat the target by this `multiple` of how far apart the samples' own means are, since samples that disagree pin the file down less well (0 turns it off)")
 	closeEnoughLow := fs.Float64("close-enough-low", def.CloseEnoughLow, "also stop the search at a passing CRF whose worst 5% is within this many `points` of its floor, however high its mean (0 turns it off)")
 	closeEnough := fs.Float64("close-enough-vmaf", def.CloseEnoughVMAF, "stop the search at a CRF that passes the target by at most this many `points` (a slightly smaller file isn't worth more tries)")
 	maxRatio := fs.Float64("max-encode-ratio", def.MaxEncodeRatio, "encode 2 speed steps faster (up to 8) when a file would take more than this `multiple` of the video's running time (0 turns it off)")
@@ -188,6 +189,9 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	}
 	if set["lean-bpp"] {
 		opts.LeanBitsPerPixel = *leanBPP
+	}
+	if set["spread-margin"] {
+		opts.SpreadMargin = *spreadMargin
 	}
 	if set["search-aim"] {
 		opts.SearchAim = *searchAim

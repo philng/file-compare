@@ -494,3 +494,74 @@ func TestPoolScores(t *testing.T) {
 		t.Errorf("short hard sample: low %.2f", low)
 	}
 }
+
+// Samples that disagree must beat the target by SpreadMargin times how
+// far apart their means are, so the search settles lower.
+func TestSpreadMarginRaisesTheBar(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000)
+	opts, _ := fakeOptions(t, fakeDefaults())
+	if opts.SpreadMargin != 0.3 {
+		t.Fatalf("default spread margin %g", opts.SpreadMargin)
+	}
+	// Mean 110 - 0.5 × CRF, the samples 2 apart: the bar is 95.6, so
+	// CRF 28 (96) rather than 30 (95).
+	t.Setenv(fakeff.EnvSampleSpread, "2")
+	var done []string
+	plan, err := BuildEncodePlan(o, n, "", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RunEncode(context.Background(), plan, EncodeRunOptions{OnEvent: func(e EncodeEvent) {
+		if e.Kind == EncodeSearchDone {
+			done = append(done, e.Stage)
+		}
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	j := plan.Jobs[0]
+	if j.Status != EncodeDone || j.CRF != 28 || j.Redos != 0 {
+		t.Fatalf("%s, CRF %d, redos %d: %s", j.Status, j.CRF, j.Redos, j.Note)
+	}
+	if len(done) != 1 || !strings.Contains(done[0], "highest CRF reaching VMAF 95.6 (the target plus 0.3 × the samples' spread of 2.00)") {
+		t.Errorf("done %q", done)
+	}
+	// Off: back to CRF 30.
+	n2 := filepath.Join(base, "n2")
+	opts.SpreadMargin = 0
+	if j := runFake(t, o, n2, opts).Jobs[0]; j.CRF != 30 {
+		t.Errorf("without the margin: CRF %d", j.CRF)
+	}
+}
+
+func TestMeanSpread(t *testing.T) {
+	smp := []sample{{}, {}, {hard: true}}
+	v := [][]float64{{90, 92}, {94, 96}, {50}}
+	if got := meanSpread(smp, v); got != 4 {
+		t.Errorf("spread %g", got)
+	}
+	if got := meanSpread(smp[:1], v[:1]); got != 0 {
+		t.Errorf("one sample: %g", got)
+	}
+}
+
+// A measurement saved before the spread was recorded isn't reused while
+// a spread margin is on (its bar can't be told); one with it is.
+func TestSavedPointsKeepTheSpread(t *testing.T) {
+	b := &batchState{}
+	dir := t.TempDir()
+	src := filepath.Join(dir, "a.mkv")
+	if err := os.WriteFile(src, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	j := &EncodeJob{Source: &FileEntry{Rel: "a.mkv", Path: src, Size: 1}}
+	b.recordPoint(j, "efp", 4, 30, sampleResult{vmaf: 95, spread: 1.5, spreadKnown: true})
+	b.recordPoint(j, "efp", 4, 31, sampleResult{vmaf: 94})
+	if r, ok := b.knownPoint(j, "efp", 4, 30); !ok || !r.spreadKnown || r.spread != 1.5 {
+		t.Errorf("CRF 30: %+v %v", r, ok)
+	}
+	if r, ok := b.knownPoint(j, "efp", 4, 31); !ok || r.spreadKnown {
+		t.Errorf("CRF 31: %+v %v", r, ok)
+	}
+}
