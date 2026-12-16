@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/philng/file-compare/internal/safety"
 )
 
 func telemetryOf(t *testing.T, n string) []TelemetryRecord {
@@ -453,5 +455,85 @@ func TestQuantile(t *testing.T) {
 	v := []float64{5, 1, 4, 2, 3}
 	if quantile(v, 0) != 1 || quantile(v, 0.5) != 3 || quantile(v, 0.9) != 5 || quantile(v, 1) != 5 || quantile(nil, 0.5) != 0 {
 		t.Error(quantile(v, 0), quantile(v, 0.5), quantile(v, 0.9))
+	}
+}
+
+// A restart skips the files already done before it starts: the run log
+// counts them by reason, and the telemetry run record and the dashboard
+// show them.
+func TestSkippedBeforeStartRecorded(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeVideoFile(t, filepath.Join(o, "e1.mkv"), 110, 100000)
+	makeVideoFile(t, filepath.Join(o, "e2.mkv"), 110, 100000)
+	opts, _ := fakeOptions(t, fakeDefaults())
+	opts.AlwaysEncode = true
+	encode := func(log *safety.RunLog) {
+		t.Helper()
+		plan, err := BuildEncodePlan(o, n, "", opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := RunEncode(context.Background(), plan, EncodeRunOptions{Log: log}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	encode(nil)
+	makeVideoFile(t, filepath.Join(o, "e3.mkv"), 110, 100000)
+	logDir := t.TempDir()
+	l, err := safety.OpenRunLog(logDir, "encode", time.Now(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encode(l)
+	if err := l.Close("", nil); err != nil {
+		t.Fatal(err)
+	}
+	logText, err := os.ReadFile(l.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(logText), "Skipping 2 files before starting: 2 already done") {
+		t.Errorf("run log:\n%s", logText)
+	}
+	var last *RunTelemetry
+	for _, r := range telemetryOf(t, n) {
+		if r.Kind == "run" {
+			last = r.Run
+		}
+	}
+	if last == nil || last.Files != 1 || last.Encoded != 1 || last.Skipped != 0 || last.SkippedBefore != 2 || last.SkipReasons[SkipAlreadyDone] != 2 {
+		t.Errorf("run %+v", last)
+	}
+	page := RenderDashboard(AnalyzeTelemetry(telemetryOf(t, n)), n, time.Now())
+	for _, want := range []string{"What was skipped", "skipped <b>2</b> files: 2 already done", "0 + 2 before"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("dashboard is missing %q", want)
+		}
+	}
+}
+
+func TestSkipReason(t *testing.T) {
+	for _, c := range []struct {
+		j    EncodeJob
+		want string
+	}{
+		{EncodeJob{Status: EncodeDone}, ""},
+		{EncodeJob{Status: EncodeSkipped, Note: "Already done: found in New"}, SkipAlreadyDone},
+		{EncodeJob{Status: EncodeSkipped, Note: "Already AV1; not re-encoded"}, SkipAV1},
+		{EncodeJob{Status: EncodeSkipped, NotWorth: true, Note: "Not worth encoding: …"}, SkipNotWorth},
+		{EncodeJob{Status: EncodeSkipped, NotWorth: true, Note: "Too small"}, SkipNotWorth},
+		{EncodeJob{Status: EncodeSkipped, Note: "Ambiguous: several files"}, SkipAmbiguous},
+		{EncodeJob{Status: EncodeSkipped, Note: "VMAF 93 not reached even at CRF 10"}, SkipOutOfReach},
+		{EncodeJob{Status: EncodeSkipped, Note: "Destination already exists; not overwritten"}, SkipDestExists},
+		{EncodeJob{Status: EncodeSkipped, Note: "Dolby Vision profile 5"}, SkipDolbyVision},
+		{EncodeJob{Status: EncodeSkipped, Note: "something else"}, SkipOther},
+	} {
+		if got := SkipReason(&c.j); got != c.want {
+			t.Errorf("%q: %q, want %q", c.j.Note, got, c.want)
+		}
+	}
+	if s := SkipText(map[string]int{"b": 2, "a": 2, "c": 5}); s != "5 c, 2 a, 2 b" {
+		t.Errorf("%q", s)
 	}
 }

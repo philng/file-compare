@@ -59,12 +59,15 @@ type encodeState struct {
 	total   int
 	steps   []engine.EncodeEvent
 	// group describes the file an estimate tests for its batch group.
-	group   string
-	prog    engine.EncodeEvent
-	stage   engine.EncodeEvent // what the quality search is running
-	done    float64            // of the current file, 0 to 1
-	runErr  error
-	started time.Time
+	group string
+	prog  engine.EncodeEvent
+	stage engine.EncodeEvent // what the quality search is running
+	done  float64            // of the current file, 0 to 1
+	// skipped: files skipped so far this run; skippedBefore: files the
+	// plan skipped before it started (already done).
+	skipped, skippedBefore int
+	runErr                 error
+	started                time.Time
 
 	htmlPath, csvPath string
 	reportErr         error
@@ -132,6 +135,7 @@ func (m *Model) startEncode() tea.Cmd {
 	m.enc.cancel, m.step, m.enc.stopKey, m.enc.stopped = cancel, stepEncoding, "", ""
 	m.enc.current, m.enc.steps, m.enc.prog, m.enc.index, m.enc.runErr = nil, nil, engine.EncodeEvent{}, 0, nil
 	m.enc.total = len(m.enc.plan.Queued())
+	m.enc.skipped, m.enc.skippedBefore = 0, len(m.enc.plan.Jobs)-m.enc.total
 	m.enc.started = m.now()
 	ch := make(chan tea.Msg, 64)
 	m.enc.events = ch
@@ -161,6 +165,7 @@ func (m *Model) startEstimate() tea.Cmd {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	m.enc.cancel, m.step, m.enc.estimating, m.enc.stopKey, m.enc.stopped = cancel, stepEncoding, true, "", ""
 	m.enc.current, m.enc.steps, m.enc.prog, m.enc.index, m.enc.total = nil, nil, engine.EncodeEvent{}, 0, 0
+	m.enc.skipped, m.enc.skippedBefore = 0, 0
 	m.enc.estimate, m.enc.estimateErr = nil, nil
 	m.enc.started = m.now()
 	ch := make(chan tea.Msg, 64)
@@ -207,6 +212,10 @@ func (m Model) updateEncode(msg tea.Msg) (Model, tea.Cmd, bool) {
 			m.enc.stage = e
 		case engine.EncodeProgress, engine.EncodeCheck:
 			m.enc.prog, m.enc.stage = e, engine.EncodeEvent{}
+		case engine.EncodeJobFinished:
+			if e.Job != nil && e.Job.Status == engine.EncodeSkipped {
+				m.enc.skipped++
+			}
 		}
 		if e.Kind == engine.EncodeStage || e.Kind == engine.EncodeSearchStep || e.Kind == engine.EncodeProgress || e.Kind == engine.EncodeCheck {
 			m.enc.done = max(m.enc.done, e.Done)
@@ -402,7 +411,7 @@ func (m Model) renderEncode(b *strings.Builder) {
 			done += m.enc.done
 		}
 		frac := done / float64(max(1, m.enc.total))
-		b.WriteString("\nOverall " + dimStyle.Render(fmt.Sprintf("%d files", m.enc.total)+etaText(m.now().Sub(m.enc.started), frac)) + "\n")
+		b.WriteString("\nOverall " + dimStyle.Render(fmt.Sprintf("%d files", m.enc.total)+m.skippedText()+etaText(m.now().Sub(m.enc.started), frac)) + "\n")
 		b.WriteString(m.bar.ViewAs(frac) + "\n\n")
 		if m.enc.stopKey != "" {
 			b.WriteString(warnStyle.Render(fmt.Sprintf("Stop encoding (%s pressed)? The file in progress is discarded; finished files are kept. y/n", m.enc.stopKey)) + "\n")
@@ -623,4 +632,17 @@ func (m *Model) stopKeyPressed(key string) {
 	case stopKey:
 		m.enc.stopKey = key
 	}
+}
+
+// skippedText is the files skipped so far and before the run, for the
+// overall progress line.
+func (m Model) skippedText() string {
+	t := ""
+	if m.enc.skipped > 0 {
+		t += fmt.Sprintf(" · %d skipped", m.enc.skipped)
+	}
+	if m.enc.skippedBefore > 0 {
+		t += fmt.Sprintf(" · %d already done or skipped before starting", m.enc.skippedBefore)
+	}
+	return t
 }

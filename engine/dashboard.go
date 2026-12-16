@@ -166,7 +166,11 @@ type RunTime struct {
 	ID, Kind, Outcome, Reason string
 	When                      time.Time
 	Files, Encoded            int
-	Time                      TimeSplit
+	// Skipped: files the run skipped; SkippedBefore, files skipped
+	// before it started (already done); SkipReasons, both by reason.
+	Skipped, SkippedBefore int
+	SkipReasons            map[string]int
+	Time                   TimeSplit
 }
 
 // GroupSearch is a batch group's search time.
@@ -301,6 +305,7 @@ func AnalyzeTelemetry(recs []TelemetryRecord) DashboardData {
 			}
 			rt := runFor(r)
 			rt.Outcome, rt.Reason, rt.Files, rt.Encoded = r.Run.Outcome, r.Run.Reason, r.Run.Files, r.Run.Encoded
+			rt.Skipped, rt.SkippedBefore, rt.SkipReasons = r.Run.Skipped, r.Run.SkippedBefore, r.Run.SkipReasons
 			if !r.Run.Started.IsZero() {
 				rt.When = r.Run.Started
 			}
@@ -634,6 +639,7 @@ func RenderDashboard(d DashboardData, newRoot string, when time.Time) string {
 	renderAccuracy(&b, d)
 	renderSpread(&b, d)
 	renderSources(&b, d)
+	renderSkipped(&b, d)
 	renderMachines(&b, d)
 	b.WriteString("</body></html>\n")
 	return b.String()
@@ -710,14 +716,14 @@ func renderTime(b *strings.Builder, d DashboardData) {
 		rows = append(rows, stackRow{Label: label, Values: []float64{r.Time.Search, r.Time.Encode, r.Time.Check, r.Time.Other}})
 	}
 	b.WriteString(stackedBars(rows, []string{"Search", "Full encode", "Quality check", "Other"}, []string{colSearch, colEncode, colCheck, colOther}, secs))
-	b.WriteString("<details><summary>Table</summary><table><tr><th>Run</th><th>Outcome</th><th class='n'>Files</th><th class='n'>Encoded</th><th class='n'>Search</th><th class='n'>Encode</th><th class='n'>Check</th><th class='n'>Other</th><th class='n'>Search share</th></tr>")
+	b.WriteString("<details><summary>Table</summary><table><tr><th>Run</th><th>Outcome</th><th class='n'>Files</th><th class='n'>Encoded</th><th class='n'>Skipped</th><th class='n'>Search</th><th class='n'>Encode</th><th class='n'>Check</th><th class='n'>Other</th><th class='n'>Search share</th></tr>")
 	for _, r := range d.RunTimes {
 		out := r.Outcome
 		if r.Reason != "" {
 			out += ": " + r.Reason
 		}
-		fmt.Fprintf(b, "<tr><td>%s %s</td><td>%s</td><td class='n'>%d</td><td class='n'>%d</td><td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td></tr>",
-			r.When.Format("2006-01-02 15:04"), r.Kind, html.EscapeString(out), r.Files, r.Encoded, secs(r.Time.Search), secs(r.Time.Encode), secs(r.Time.Check), secs(r.Time.Other), share(r.Time.Search, r.Time.Total()))
+		fmt.Fprintf(b, "<tr><td>%s %s</td><td>%s</td><td class='n'>%d</td><td class='n'>%d</td><td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td></tr>",
+			r.When.Format("2006-01-02 15:04"), r.Kind, html.EscapeString(out), r.Files, r.Encoded, skippedCell(r), secs(r.Time.Search), secs(r.Time.Encode), secs(r.Time.Check), secs(r.Time.Other), share(r.Time.Search, r.Time.Total()))
 	}
 	b.WriteString("</table></details></div>\n")
 
@@ -1186,4 +1192,52 @@ func renderMachines(b *strings.Builder, d DashboardData) {
 			esc(strings.Join(m.Versions, ", ")), m.Runs, m.Encoded, speed, search)
 	}
 	b.WriteString("</table></div>\n")
+}
+
+// skippedCell is a run's skipped files: "3", or "3 + 120 before" with
+// the ones skipped before it started.
+func skippedCell(r RunTime) string {
+	if r.SkippedBefore > 0 {
+		return fmt.Sprintf("%d + %d before", r.Skipped, r.SkippedBefore)
+	}
+	return fmt.Sprint(r.Skipped)
+}
+
+// renderSkipped shows what the latest encode skipped, by reason.
+func renderSkipped(b *strings.Builder, d DashboardData) {
+	b.WriteString("<h2>What was skipped</h2>\n")
+	var last *RunTime
+	for i := range d.RunTimes {
+		if r := &d.RunTimes[i]; r.Kind == "encode" && r.SkipReasons != nil {
+			last = r
+		}
+	}
+	if last == nil {
+		b.WriteString("<p class='empty'>No data yet: encodes record this from this version on.</p>\n")
+		return
+	}
+	total := 0
+	for _, n := range last.SkipReasons {
+		total += n
+	}
+	fmt.Fprintf(b, "<p class='answer'>The latest encode (%s) skipped <b>%d</b> files: %s. Of those, %d were skipped before it started and %d while it ran.</p>\n",
+		last.When.Format("Jan 2 15:04"), total, html.EscapeString(SkipText(last.SkipReasons)), last.SkippedBefore, last.Skipped)
+	keys := make([]string, 0, len(last.SkipReasons))
+	for k := range last.SkipReasons {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(a, c int) bool {
+		if last.SkipReasons[keys[a]] != last.SkipReasons[keys[c]] {
+			return last.SkipReasons[keys[a]] > last.SkipReasons[keys[c]]
+		}
+		return keys[a] < keys[c]
+	})
+	var bars []hbar
+	for _, k := range keys {
+		n := last.SkipReasons[k]
+		bars = append(bars, hbar{Label: k, Value: float64(n), Text: fmt.Sprintf("%d files (%s of the skipped)", n, share(float64(n), float64(total)))})
+	}
+	b.WriteString("<div class='viz'><h3>Skipped files by reason</h3><div class='sub'>The latest encode, counting files skipped before it started.</div>")
+	b.WriteString(hbars(bars, colOther, func(v float64) string { return fmt.Sprintf("%.0f", v) }))
+	b.WriteString("</div>\n")
 }

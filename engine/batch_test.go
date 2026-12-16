@@ -422,3 +422,72 @@ func TestBatchStartsAtGroupMedian(t *testing.T) {
 		t.Errorf("%q", notes)
 	}
 }
+
+// A restart no longer sees the files already done, yet the next file of
+// their group still starts at the group's median, and so does a file
+// after a change of settings (from the earlier settings' CRFs).
+func TestBatchMedianSurvivesRestart(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	for i, vb := range []float64{118, 104, 111} {
+		makeVideoFile(t, filepath.Join(o, "s1", fmt.Sprintf("e%d.mkv", i+1)), vb, 100000)
+	}
+	opts, _ := fakeOptions(t, fakeDefaults())
+	opts.AlwaysEncode = true
+	run := func(o2 EncodeOptions) (*EncodeJob, []string) {
+		t.Helper()
+		plan, err := BuildEncodePlan(o, n, "", o2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var notes []string
+		if err := RunEncode(context.Background(), plan, EncodeRunOptions{OnEvent: func(e EncodeEvent) {
+			if e.Kind == EncodeSearchStep && strings.HasPrefix(e.Why, "start") {
+				notes = append(notes, e.Why)
+			}
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		q := plan.Jobs[len(plan.Jobs)-1]
+		return q, notes
+	}
+	run(opts)
+	b := loadBatchState(&EncodePlan{NewRoot: n, OriginalRoot: o, Options: opts})
+	if len(b.groups) != 1 {
+		t.Fatalf("groups %v", b.groups)
+	}
+	var median int
+	for _, g := range b.groups {
+		median = g.start()
+	}
+
+	makeVideoFile(t, filepath.Join(o, "s1", "e4.mkv"), 108, 120000)
+	j, notes := run(opts)
+	if j.Source.Rel != "s1/e4.mkv" || j.StartFrom != FromBatch || j.StartCRF != median {
+		t.Errorf("after a restart %s started at %d (%s), want the group median %d", j.Source.Rel, j.StartCRF, j.StartFrom, median)
+	}
+	if len(notes) != 1 || !strings.Contains(notes[0], "median CRF of the 3 files") {
+		t.Errorf("%q", notes)
+	}
+
+	makeVideoFile(t, filepath.Join(o, "s1", "e5.mkv"), 114, 115000)
+	other := opts
+	other.TargetVMAF += 0.5
+	j, notes = run(other)
+	if j.Source.Rel != "s1/e5.mkv" || j.StartFrom != FromBatch {
+		t.Errorf("after new settings %s started at %d (%s), want its group's earlier CRFs", j.Source.Rel, j.StartCRF, j.StartFrom)
+	}
+	if len(notes) != 1 || !strings.Contains(notes[0], "under earlier settings") {
+		t.Errorf("%q", notes)
+	}
+}
+
+func TestGrouperSeed(t *testing.T) {
+	g := NewGrouper(t.TempDir())
+	g.seed("h264 · 1080p · 24-30 fps · SDR · 0.12 bpp")
+	g.seed("folder:x")
+	g.seed("h264 · 1080p · 24-30 fps · SDR · bitrate unknown")
+	if a := g.anchors["h264 · 1080p · 24-30 fps · SDR"]; len(a) != 1 || a[0] != 0.12 || len(g.anchors) != 1 {
+		t.Errorf("anchors %v", g.anchors)
+	}
+}

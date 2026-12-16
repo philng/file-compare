@@ -84,3 +84,21 @@ func TestEncodeDoneFlagsShortCheck(t *testing.T) {
 		}
 	}
 }
+
+// The overall line counts the files skipped so far and those skipped
+// before the run started.
+func TestEncodeRunningCountsSkipped(t *testing.T) {
+	f := setup(t)
+	m := f.encodeModel(t)
+	m.step, m.enc.total, m.enc.started, m.enc.skippedBefore = stepEncoding, 3, m.now(), 120
+	job := &engine.EncodeJob{Source: &engine.FileEntry{Rel: "film.mkv", Size: 1000}}
+	if s := screen(m); !strings.Contains(s, "3 files · 120 already done or skipped before starting") || strings.Contains(s, "· 0 skipped") {
+		t.Errorf("before any file:\n%s", s)
+	}
+	m, _, _ = m.updateEncode(encodeEventMsg{engine.EncodeEvent{Kind: engine.EncodeJobStarted, Index: 1, Total: 3, Job: job}})
+	job.Status = engine.EncodeSkipped
+	m, _, _ = m.updateEncode(encodeEventMsg{engine.EncodeEvent{Kind: engine.EncodeJobFinished, Index: 1, Total: 3, Job: job}})
+	if s := screen(m); !strings.Contains(s, "3 files · 1 skipped · 120 already done") {
+		t.Errorf("after a skip:\n%s", s)
+	}
+}

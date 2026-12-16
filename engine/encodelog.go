@@ -74,6 +74,7 @@ func logEncodeEvent(log *safety.RunLog, e EncodeEvent) {
 			}
 			log.Event("encode", j.Name(), msg, data)
 		case EncodeSkipped:
+			data["reason"] = SkipReason(j)
 			log.Event("skip", j.Name(), j.Note, data)
 		case EncodeFailed:
 			log.Event("error", j.Name(), j.Note, data)

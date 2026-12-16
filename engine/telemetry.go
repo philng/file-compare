@@ -52,16 +52,21 @@ type RunTelemetry struct {
 	Seconds    float64   `json:"seconds"`
 	// Outcome is "finished", "cancelled" or "stopped" (an error ended
 	// it), and Reason says why it didn't finish.
-	Outcome     string `json:"outcome"`
-	Reason      string `json:"reason,omitempty"`
-	Files       int    `json:"files"`
-	Encoded     int    `json:"encoded"`
-	Skipped     int    `json:"skipped"`
-	NotWorth    int    `json:"not_worth"`
-	Failed      int    `json:"failed"`
-	Cancelled   int    `json:"cancelled"`
-	SourceBytes int64  `json:"source_bytes"`
-	OutputBytes int64  `json:"output_bytes"`
+	Outcome  string `json:"outcome"`
+	Reason   string `json:"reason,omitempty"`
+	Files    int    `json:"files"`
+	Encoded  int    `json:"encoded"`
+	Skipped  int    `json:"skipped"`
+	NotWorth int    `json:"not_worth"`
+	// SkippedBefore: files the plan skipped before the run (already
+	// done, ambiguous names), not among Files. SkipReasons counts every
+	// skipped file, those and the run's, by SkipReason.
+	SkippedBefore int            `json:"skipped_before,omitempty"`
+	SkipReasons   map[string]int `json:"skip_reasons,omitempty"`
+	Failed        int            `json:"failed"`
+	Cancelled     int            `json:"cancelled"`
+	SourceBytes   int64          `json:"source_bytes"`
+	OutputBytes   int64          `json:"output_bytes"`
 }
 
 // FileTelemetry is one file handled by a run: what it was, what the
@@ -293,7 +298,8 @@ func fileTelemetry(j *EncodeJob) *FileTelemetry {
 }
 
 // run records the end of the run over jobs.
-func (t *telemetryLog) run(o EncodeOptions, version string, jobs []*EncodeJob, ctx context.Context, runErr error) {
+// all is every job of the plan, for the files skipped before the run.
+func (t *telemetryLog) run(o EncodeOptions, version string, jobs, all []*EncodeJob, ctx context.Context, runErr error) {
 	if t == nil {
 		return
 	}
@@ -326,6 +332,16 @@ func (t *telemetryLog) run(o EncodeOptions, version string, jobs []*EncodeJob, c
 		case EncodeCancelled:
 			r.Cancelled++
 		}
+	}
+	var skipped []*EncodeJob
+	for _, j := range all {
+		if j.Status == EncodeSkipped {
+			skipped = append(skipped, j)
+		}
+	}
+	r.SkippedBefore = max(0, len(skipped)-r.Skipped)
+	if len(skipped) > 0 {
+		r.SkipReasons = SkipCounts(skipped)
 	}
 	t.write(TelemetryRecord{Kind: "run", Run: r})
 }
