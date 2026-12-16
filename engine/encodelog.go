@@ -38,7 +38,18 @@ func CloseEncodeLog(log *safety.RunLog, plan *EncodePlan, runErr error) error {
 
 // logEncodeEvent writes the events worth keeping to the run log.
 func logEncodeEvent(log *safety.RunLog, e EncodeEvent) {
-	if log == nil || e.Job == nil {
+	if log == nil {
+		return
+	}
+	switch e.Kind {
+	case EncodePaused:
+		log.Event("paused", e.Stage, "Paused after this file, as asked from the "+whoAsked(e.Note), nil)
+		return
+	case EncodeResumed:
+		log.Event("resumed", "", "Carried on after a pause of "+shortDuration(e.Time), map[string]any{"paused_seconds": e.Time.Seconds()})
+		return
+	}
+	if e.Job == nil {
 		return
 	}
 	j := e.Job
@@ -82,4 +93,12 @@ func logEncodeEvent(log *safety.RunLog, e EncodeEvent) {
 			log.Event("cancel", j.Name(), j.Note, nil)
 		}
 	}
+}
+
+// whoAsked names where a pause was asked from.
+func whoAsked(by string) string {
+	if by == "" {
+		return "pause file"
+	}
+	return by
 }

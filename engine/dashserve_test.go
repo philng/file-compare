@@ -1,17 +1,24 @@
 package engine
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/philng/file-compare/internal/safety"
 )
 
 // Every request reads the telemetry again, so a reload shows new records.
 func TestDashboardHandlerRereads(t *testing.T) {
 	dir := t.TempDir()
-	h := DashboardHandler(dir)
+	h := DashboardHandler(dir, DashboardServeOptions{})
 	get := func(path, method string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest(method, path, nil))
@@ -32,5 +39,98 @@ func TestDashboardHandlerRereads(t *testing.T) {
 	}
 	if get("/other", http.MethodGet).Code != http.StatusNotFound || get("/", http.MethodPost).Code != http.StatusMethodNotAllowed {
 		t.Error("only GET / is served")
+	}
+}
+
+// The panel above the served dashboard: pause buttons while an encode
+// runs, the pause on its way or under way, and resume. A press needs the
+// page's token.
+func TestDashboardPauseControls(t *testing.T) {
+	dir := t.TempDir()
+	h := DashboardHandler(dir, DashboardServeOptions{Control: true})
+	page := func() string {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
+		return w.Body.String()
+	}
+	post := func(path string, form url.Values) int {
+		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	tokenRe := regexp.MustCompile(`name='token' value='([0-9a-f]+)'`)
+
+	if p := page(); !strings.Contains(p, "No encode is running") || strings.Contains(p, "<button") {
+		t.Errorf("no run: %s", p)
+	}
+	unlock, _, err := safety.Lock("filecompare encode", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	p := page()
+	m := tokenRe.FindStringSubmatch(p)
+	if m == nil || !strings.Contains(p, "Pause after this file") || strings.Contains(p, "Pause now") != PauseNowSupported {
+		t.Fatalf("running: %s", p)
+	}
+	token := m[1]
+	if code := post("/pause", url.Values{"mode": {"after-file"}}); code != http.StatusForbidden {
+		t.Errorf("no token: %d", code)
+	}
+	if code := post("/pause", url.Values{"mode": {"after-file"}, "token": {"0000"}}); code != http.StatusForbidden {
+		t.Errorf("wrong token: %d", code)
+	}
+	if req, _ := ReadPause(dir); req != nil {
+		t.Fatal("paused without the token")
+	}
+	if code := post("/pause", url.Values{"mode": {"after-file"}, "token": {token}}); code != http.StatusSeeOther {
+		t.Fatalf("pause: %d", code)
+	}
+	if req, _ := ReadPause(dir); req == nil || req.Mode != PauseAfterFile || req.By != "dashboard" {
+		t.Fatalf("request %+v", req)
+	}
+	if p := page(); !strings.Contains(p, "Pausing once the file in progress is done") || !strings.Contains(p, ">Call off<") {
+		t.Errorf("pending: %s", p)
+	}
+	// The run paused (it writes PausedFile); the file name is escaped.
+	b, _ := json.Marshal(PauseState{Mode: PauseAfterFile, By: "dashboard", Since: time.Now(), Where: "between files", After: "<i>a.mkv"})
+	if err := os.WriteFile(filepath.Join(dir, PausedFile), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if p := page(); !strings.Contains(p, "<b>Paused</b> after &lt;i&gt;a.mkv") || !strings.Contains(p, ">Resume<") || !strings.Contains(p, "run paused") {
+		t.Errorf("paused: %s", p)
+	}
+	if code := post("/resume", url.Values{"token": {token}}); code != http.StatusSeeOther {
+		t.Fatalf("resume: %d", code)
+	}
+	if req, _ := ReadPause(dir); req != nil {
+		t.Error("resume left the request")
+	}
+	if code := post("/pause", url.Values{"mode": {"soon"}, "token": {token}}); code != http.StatusBadRequest {
+		t.Errorf("unknown mode: %d", code)
+	}
+	if w := httptest.NewRecorder(); true {
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/pause", nil))
+		if w.Code != http.StatusMethodNotAllowed {
+			t.Errorf("GET /pause: %d", w.Code)
+		}
+	}
+
+	// Controls off: the state shows, the buttons don't, and presses fail.
+	_ = os.WriteFile(filepath.Join(dir, PausedFile), b, 0o644)
+	off := DashboardHandler(dir, DashboardServeOptions{ControlOffNote: "open to others"})
+	w := httptest.NewRecorder()
+	off.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
+	if p := w.Body.String(); strings.Contains(p, "<button") || !strings.Contains(p, "Paused") || !strings.Contains(p, "Pause controls are off: open to others") {
+		t.Errorf("controls off: %s", p)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/resume", strings.NewReader("token="+token))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w = httptest.NewRecorder()
+	off.ServeHTTP(w, r)
+	if w.Code != http.StatusForbidden {
+		t.Errorf("press with controls off: %d", w.Code)
 	}
 }

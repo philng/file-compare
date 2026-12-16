@@ -595,7 +595,7 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 		emit(EncodeEvent{Kind: EncodeSearchNote, Stage: speedPredictionNote(origSpeed, o.Preset, baseRatio, o.EncodeRatioLimit(j.Source.Size))})
 	}
 	efp := o.encoderFingerprint(j.FilmGrain, j.Info)
-	s := &searcher{o: o, info: j.Info, work: work, grain: j.FilmGrain, emit: emit, tried: map[int]sampleResult{}, why: why,
+	s := &searcher{ctx: ctx, o: o, info: j.Info, work: work, grain: j.FilmGrain, emit: emit, tried: map[int]sampleResult{}, why: why,
 		loadSamples: func() ([]sample, error) { return extractSamples(ctx, o, j.Source.Path, j.Info, work) },
 		known:       func(speed, crf int) (sampleResult, bool) { return b.knownPoint(j, efp, speed, crf) },
 		record:      func(speed, crf int, r sampleResult) { b.recordPoint(j, efp, speed, crf, r) },

@@ -50,6 +50,9 @@ type RunTelemetry struct {
 	Batch      bool      `json:"batch"`
 	Started    time.Time `json:"started"`
 	Seconds    float64   `json:"seconds"`
+	// PausedSec is the time the run was paused between files (see
+	// RequestPause), left out of Seconds.
+	PausedSec float64 `json:"paused_seconds,omitempty"`
 	// Outcome is "finished", "cancelled" or "stopped" (an error ended
 	// it), and Reason says why it didn't finish.
 	Outcome  string `json:"outcome"`
@@ -199,6 +202,8 @@ type telemetryLog struct {
 	started time.Time
 	version string
 	machine *MachineTelemetry
+	// pause is the run's pausing, whose time is left out of the run's.
+	pause *pauseGate
 }
 
 // openTelemetry starts a run's telemetry; version is the release, and
@@ -305,6 +310,10 @@ func (t *telemetryLog) run(o EncodeOptions, version string, jobs, all []*EncodeJ
 	}
 	r := &RunTelemetry{Version: version, Mode: o.Mode(), TargetVMAF: o.TargetVMAF, Speed: o.Preset, FilmGrain: o.FilmGrain,
 		Threshold: o.ThresholdPercent, Batch: o.Batch, Started: t.started, Seconds: time.Since(t.started).Seconds(), Outcome: "finished"}
+	if p := t.pause.total(); p > 0 {
+		r.PausedSec = p.Seconds()
+		r.Seconds -= r.PausedSec
+	}
 	if o.TargetVMAF == 0 {
 		r.CRF = o.CRF
 	}

@@ -154,3 +154,17 @@ func (l *locks) release() {
 	}
 	l.paths = nil
 }
+
+// Holding is the run holding dir's lock, if one is: ok is false when there
+// is no lock, or it was left by a run on this machine that is no longer
+// going. A lock from another machine counts as held.
+func Holding(dir string) (h Holder, ok bool) {
+	h, err := readHolder(filepath.Join(dir, LockName))
+	if err != nil {
+		return Holder{}, false
+	}
+	if host, _ := hostname(); h.Host == host && !processAlive(h.PID) {
+		return h, false
+	}
+	return h, true
+}

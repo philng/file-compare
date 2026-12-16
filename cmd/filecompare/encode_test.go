@@ -112,7 +112,7 @@ func TestEncodeCommand(t *testing.T) {
 
 func TestDashboardCommand(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"dashboard"}, &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "Usage: filecompare dashboard [--serve [--addr HOST:PORT]] NEW") {
+	if code := run([]string{"dashboard"}, &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "Usage: filecompare dashboard [--serve [--addr HOST:PORT] [--allow-control]] NEW") {
 		t.Errorf("no folder: exit %d, %s", code, stderr.String())
 	}
 	dir := t.TempDir()

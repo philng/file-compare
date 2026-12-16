@@ -15,7 +15,7 @@ import (
 	"github.com/philng/file-compare/engine"
 )
 
-const dashboardUsage = `Usage: filecompare dashboard [--serve [--addr HOST:PORT]] NEW
+const dashboardUsage = `Usage: filecompare dashboard [--serve [--addr HOST:PORT] [--allow-control]] NEW
 
 Rebuilds NEW/%s from the telemetry that every encode and estimate
 into NEW records in NEW/%s: where the time goes (searching,
@@ -27,9 +27,12 @@ estimates rebuild it themselves when they end; nothing leaves this machine.
 With --serve it writes nothing: it serves the dashboard at
 http://HOST:PORT/ and reads the telemetry again on every reload, so
 refreshing the page always shows the latest, also while an encode runs.
+While an encode runs into NEW, the page has buttons to pause it after
+the file in progress (or at once, on Linux and macOS) and to resume.
 Stop it with Ctrl+C. The default address only takes connections from this
 computer; use --addr 0.0.0.0:%d to open it from others (on a headless
-server, say).
+server, say). Opened to others, the pause buttons are off unless you add
+--allow-control, as there is no password.
 
 `
 
@@ -41,6 +44,7 @@ func runDashboard(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	serve := fs.Bool("serve", false, "serve the dashboard, re-reading the telemetry on every reload, instead of writing it")
 	addr := fs.String("addr", fmt.Sprintf("127.0.0.1:%d", defaultDashPort), "with --serve, the address to listen on")
+	allowControl := fs.Bool("allow-control", false, "with --serve on an address other computers can reach, show the pause buttons anyway")
 	fs.Usage = func() {
 		fmt.Fprintf(stderr, dashboardUsage, engine.DashboardFile, engine.TelemetryFile, defaultDashPort)
 		fs.PrintDefaults()
@@ -73,7 +77,7 @@ func runDashboard(args []string, stdout, stderr io.Writer) int {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
-		if err := serveDashboard(ctx, ln, dir, stdout); err != nil {
+		if err := serveDashboard(ctx, ln, dir, controlOptions(ln.Addr(), *allowControl), stdout); err != nil {
 			fmt.Fprintln(stderr, "error:", err)
 			return 1
 		}
@@ -89,8 +93,8 @@ func runDashboard(args []string, stdout, stderr io.Writer) int {
 }
 
 // serveDashboard serves dir's dashboard on ln until ctx ends.
-func serveDashboard(ctx context.Context, ln net.Listener, dir string, stdout io.Writer) error {
-	srv := &http.Server{Handler: engine.DashboardHandler(dir), ReadHeaderTimeout: 10 * time.Second}
+func serveDashboard(ctx context.Context, ln net.Listener, dir string, opts engine.DashboardServeOptions, stdout io.Writer) error {
+	srv := &http.Server{Handler: engine.DashboardHandler(dir, opts), ReadHeaderTimeout: 10 * time.Second}
 	fmt.Fprintf(stdout, "Dashboard: http://%s/  (reload the page for the latest; Ctrl+C to stop)\n", displayAddr(ln.Addr()))
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ln) }()
@@ -119,4 +123,15 @@ func displayAddr(a net.Addr) string {
 		host = "localhost"
 	}
 	return net.JoinHostPort(host, port)
+}
+
+// controlOptions turns the pause buttons on when only this computer can
+// reach the page (a loopback address), or when allowed.
+func controlOptions(a net.Addr, allow bool) engine.DashboardServeOptions {
+	host, _, err := net.SplitHostPort(a.String())
+	ip := net.ParseIP(host)
+	if allow || (err == nil && ip != nil && ip.IsLoopback()) {
+		return engine.DashboardServeOptions{Control: true}
+	}
+	return engine.DashboardServeOptions{ControlOffNote: "other computers can open this page; serve it with --allow-control to pause from it"}
 }
