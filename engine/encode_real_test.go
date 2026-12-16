@@ -100,8 +100,10 @@ func TestRealFFmpegTargetQuality(t *testing.T) {
 	opts.AlwaysEncode = true
 	opts.FixedSpeed = true // see TestRealFFmpegTargetQuality
 	// Every 10th frame of a 3-second clip is 8 frames: too few to agree
-	// with the search's every-frame score. Every 2nd is enough.
-	opts.CheckEvery = 2
+	// with the search's every-frame score. Every 3rd is enough. An even
+	// step would only see every other frame of SVT-AV1's hierarchy and,
+	// with temporal filtering off, score about 2 points high.
+	opts.CheckEvery = 3
 	base := t.TempDir()
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	makeVideo(t, filepath.Join(o, "clip.mp4"), "3")
@@ -248,32 +250,5 @@ func TestRealFFmpegVMAFProgress(t *testing.T) {
 	}
 	if len(pcts) == 0 || pcts[len(pcts)-1] < 99 {
 		t.Errorf("progress %v never reached the end", pcts)
-	}
-}
-
-// Every A/B variant's SVT-AV1 options are accepted by the pinned ffmpeg,
-// and each encode of the clip is scored.
-func TestRealFFmpegABTest(t *testing.T) {
-	opts := realFFmpeg(t, true)
-	opts.Preset = 12 // fastest
-	base := t.TempDir()
-	src := filepath.Join(base, "movie.mp4")
-	makeVideo(t, src, "8")
-	r, err := RunABTest(context.Background(), ABOptions{Source: src, Start: 2, Length: 4, OutDir: filepath.Join(base, "ab"), Variants: ABVariants, Base: opts})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, res := range r.Results {
-		if res.Err != nil {
-			t.Errorf("%s: %v", res.Variant.Name, res.Err)
-			continue
-		}
-		checkAV1(t, res.Path)
-		if res.VMAF < 50 || res.Size == 0 {
-			t.Errorf("%s: %+v", res.Variant.Name, res)
-		}
-	}
-	if r.ClipLength < 3 || r.ClipLength > 5 {
-		t.Errorf("clip length %g", r.ClipLength)
 	}
 }

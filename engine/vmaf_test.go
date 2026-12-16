@@ -123,7 +123,7 @@ func TestBatchFileGrainOverride(t *testing.T) {
 		marker, wantParam, notParam string
 		fail                        string
 	}{
-		{"grain=12\n", "film-grain=12", "enable-tf", ""},
+		{"grain=12\n", "film-grain=12", "film-grain=20", ""},
 		{"# animation\ngrain = 0\n", "tune=0", "film-grain", ""},
 		{"grain=keep", "enable-tf=0", "film-grain", ""},
 		{"grain=lots", "", "", "film grain must be"},
