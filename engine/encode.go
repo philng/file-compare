@@ -223,8 +223,18 @@ const MinSampleSeconds = 10.0
 // time is searched on: Samples × SampleSeconds, capped at MaxSampleShare
 // of it. A file sampled whole keeps the settings.
 func (o EncodeOptions) samplePlan(info *MediaInfo) (n int, secs float64) {
+	if info == nil || wholeFileSample(o, info) {
+		return o.Samples, o.SampleSeconds
+	}
+	return o.cappedPlan(info)
+}
+
+// cappedPlan is Samples × SampleSeconds capped at MaxSampleShare of the
+// file: shorter samples first, down to MinSampleSeconds, then fewer of
+// them, down to 2.
+func (o EncodeOptions) cappedPlan(info *MediaInfo) (n int, secs float64) {
 	n, secs = o.Samples, o.SampleSeconds
-	if o.MaxSampleShare <= 0 || info == nil || wholeFileSample(o, info) {
+	if o.MaxSampleShare <= 0 {
 		return n, secs
 	}
 	budget := o.MaxSampleShare * info.Duration
@@ -1392,8 +1402,18 @@ func extractSamples(ctx context.Context, o EncodeOptions, src string, info *Medi
 
 // wholeFileSample reports whether a file is too short to sample: it is
 // then used whole.
+//
+// That is when the samples (capped at MaxSampleShare, see cappedPlan)
+// would cover half of it or more: then they save little over encoding
+// it whole, and the search's encode becomes the file. A one-minute clip
+// is still searched on two 10-second samples, each try costing a third
+// of a whole encode, not all of it.
 func wholeFileSample(o EncodeOptions, info *MediaInfo) bool {
-	return info.Duration <= 0 || info.Duration < float64(o.Samples)*o.SampleSeconds*2
+	if info.Duration <= 0 {
+		return true
+	}
+	n, secs := o.cappedPlan(info)
+	return info.Duration < float64(n)*secs*2
 }
 
 // extraSampleSpots are where the re-check of a close call samples: between

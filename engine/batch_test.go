@@ -3,8 +3,10 @@ package engine
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -361,5 +363,62 @@ func TestResolutionClassAndUpscale(t *testing.T) {
 		if c := ResolutionClass(tc.w, tc.h); c != tc.class || box != tc.box && ok || ok != (tc.box != "") {
 			t.Errorf("%dx%d: %s, upscale %q %v", tc.w, tc.h, c, box, ok)
 		}
+	}
+}
+
+func TestGroupStartIsMedian(t *testing.T) {
+	g := &groupChoice{CRFs: map[string]int{}}
+	b := &batchState{groups: map[string]*groupChoice{"g": g}}
+	for _, c := range []struct {
+		rel  string
+		crf  int
+		want int
+	}{{"a", 44, 44}, {"b", 31, 38}, {"c", 27, 31}, {"d", 45, 38}, {"e", 41, 41}, {"b", 33, 41}} {
+		b.remember("g", c.rel, c.crf, false)
+		if got := g.start(); got != c.want {
+			t.Errorf("after %s=%d: %d, want %d (%v)", c.rel, c.crf, got, c.want, g.CRFs)
+		}
+	}
+	b.remember("g", "f", 10, true) // a file that would lose doesn't count
+	b.remember("g", "h", -1, false)
+	if len(g.CRFs) != 5 {
+		t.Errorf("%v", g.CRFs)
+	}
+}
+
+// Each file of a batch group starts at the median CRF of the group's
+// files so far, not at the last one's.
+func TestBatchStartsAtGroupMedian(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	for i, vb := range []float64{118, 111, 104, 111} {
+		makeVideoFile(t, filepath.Join(o, "s1", fmt.Sprintf("e%d.mkv", i+1)), vb, 100000)
+	}
+	opts, _ := fakeOptions(t, fakeDefaults())
+	opts.AlwaysEncode = true
+	plan, err := BuildEncodePlan(o, n, "", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var notes []string
+	if err := RunEncode(context.Background(), plan, EncodeRunOptions{OnEvent: func(e EncodeEvent) {
+		if e.Kind == EncodeSearchStep && strings.HasPrefix(e.Why, "start") {
+			notes = append(notes, e.Why)
+		}
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	var crfs []int
+	for _, j := range plan.Jobs {
+		crfs = append(crfs, j.CRF)
+	}
+	last := plan.Jobs[3]
+	sorted := slices.Clone(crfs[:3])
+	slices.Sort(sorted)
+	if last.StartFrom != FromBatch || last.StartCRF != sorted[1] || sorted[1] == crfs[2] {
+		t.Errorf("CRFs %v: the 4th file started at %d (%s), want the median %d, not the last %d", crfs, last.StartCRF, last.StartFrom, sorted[1], crfs[2])
+	}
+	if len(notes) != 4 || !strings.Contains(notes[3], "median CRF of the 3 files") {
+		t.Errorf("%q", notes)
 	}
 }

@@ -765,7 +765,7 @@ func renderTime(b *strings.Builder, d DashboardData) {
 func renderSavings(b *strings.Builder, d DashboardData) {
 	s := d.Savings
 	b.WriteString("<h2>Batch group CRF: hits, misses, and what searching saves</h2>\n")
-	b.WriteString("<p>In batch mode, each file's search starts from the CRF its batch group landed on. A <b>hit</b> is a file where that CRF was the answer. A miss is either a file that could go higher (smaller, still on target) or one that fell short of the target there. Sizes are as the file's own samples predicted, at the group's CRF and at the pick.</p>\n")
+	b.WriteString("<p>In batch mode, each file's search starts from the median CRF its batch group's files landed on. A <b>hit</b> is a file where that CRF was the answer. A miss is either a file that could go higher (smaller, still on target) or one that fell short of the target there. Sizes are as the file's own samples predicted, at the group's CRF and at the pick.</p>\n")
 	if s.Files == 0 {
 		b.WriteString("<p class='empty'>No data yet: this needs files searched from their group's CRF (batch mode, after the first file of a group).</p>\n")
 		return
