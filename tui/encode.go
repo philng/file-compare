@@ -414,7 +414,7 @@ func (m Model) renderEncode(b *strings.Builder) {
 		b.WriteString("\nOverall " + dimStyle.Render(fmt.Sprintf("%d files", m.enc.total)+m.skippedText()+etaText(m.now().Sub(m.enc.started), frac)) + "\n")
 		b.WriteString(m.bar.ViewAs(frac) + "\n\n")
 		if !m.enc.estimating && m.enc.plan != nil && m.enc.plan.NewRoot != "" {
-			b.WriteString(dimStyle.Render("Live dashboard (updated after each file): ") + filepath.Join(m.enc.plan.NewRoot, engine.DashboardFile) + "\n\n")
+			b.WriteString(dimStyle.Render("Live dashboard: ") + "filecompare dashboard --serve " + engine.ShellArg(m.enc.plan.NewRoot) + "\n\n")
 		}
 		if m.enc.stopKey != "" {
 			b.WriteString(warnStyle.Render(fmt.Sprintf("Stop encoding (%s pressed)? The file in progress is discarded; finished files are kept. y/n", m.enc.stopKey)) + "\n")

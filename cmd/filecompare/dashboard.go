@@ -22,7 +22,7 @@ into NEW records in NEW/%s: where the time goes (searching,
 full encodes, quality checks), what searching each file saves over reusing
 its batch group's CRF, and how close the estimates and the samples came
 (size, encode time, and sampled VMAF against the whole file's). Encodes and
-estimates rebuild it themselves, after every file; nothing leaves this machine.
+estimates rebuild it themselves when they end; nothing leaves this machine.
 
 With --serve it writes nothing: it serves the dashboard at
 http://HOST:PORT/ and reads the telemetry again on every reload, so

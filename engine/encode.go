@@ -773,10 +773,6 @@ func RunEncode(ctx context.Context, plan *EncodePlan, opts EncodeRunOptions) (ru
 		logEncodeEvent(log, e)
 		opts.SearchLog.Event(e)
 		tel.event(e)
-		if tel != nil && e.Kind == EncodeJobFinished {
-			// Keep the dashboard current while the run goes on.
-			_, _ = writeDashboard(plan.NewRoot, time.Now(), true)
-		}
 		if opts.OnEvent != nil {
 			opts.OnEvent(e)
 		}

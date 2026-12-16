@@ -9,9 +9,9 @@ import (
 	"time"
 )
 
-// While an encode runs, the dashboard is rewritten after each file and
-// says the run is going; the one written at the end does not.
-func TestEncodeWritesLiveDashboard(t *testing.T) {
+// An encode leaves the dashboard page alone while it runs: the CLI and
+// TUI write it once at the end, and dashboard --serve shows it live.
+func TestEncodeWritesNoDashboardMidRun(t *testing.T) {
 	base := t.TempDir()
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	makeVideoFile(t, filepath.Join(o, "s1", "e1.mkv"), 110, 100000)
@@ -22,44 +22,32 @@ func TestEncodeWritesLiveDashboard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var pages []string
+	finished := 0
 	err = RunEncode(context.Background(), plan, EncodeRunOptions{Version: "1.2.3", OnEvent: func(e EncodeEvent) {
 		if e.Kind != EncodeJobFinished {
 			return
 		}
-		b, err := os.ReadFile(filepath.Join(n, DashboardFile))
-		if err != nil {
-			t.Errorf("no dashboard after %s: %v", e.Job.Source.Rel, err)
-			return
+		finished++
+		if _, err := os.Stat(filepath.Join(n, DashboardFile)); !os.IsNotExist(err) {
+			t.Errorf("dashboard written after %s: %v", e.Job.Source.Rel, err)
 		}
-		pages = append(pages, string(b))
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(pages) != 2 {
-		t.Fatalf("%d live pages", len(pages))
+	if finished != 2 {
+		t.Fatalf("%d files finished", finished)
 	}
-	for i, p := range pages {
-		if !strings.Contains(p, "An encode is running") || !strings.Contains(p, "location.reload()") || !strings.Contains(p, "in progress") {
-			t.Errorf("page %d is not marked live", i)
-		}
-	}
-	// The first page has the first file, before the second is done.
-	if !strings.Contains(pages[0], "s1/e1.mkv") || strings.Contains(pages[0], "s1/e2.mkv") || !strings.Contains(pages[1], "s1/e2.mkv") {
-		t.Error("live pages don't follow the files")
-	}
-	if _, err := os.Stat(filepath.Join(n, DashboardFile+".tmp")); !os.IsNotExist(err) {
-		t.Errorf("temporary page left behind: %v", err)
-	}
-	// The run's own end (WriteDashboard, as the CLI and TUI call it).
 	path, err := WriteDashboard(n, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(path)
-	if strings.Contains(string(b), "An encode is running") || strings.Contains(string(b), "location.reload()") || strings.Contains(string(b), "in progress") {
-		t.Error("finished dashboard still marked live")
+	if !strings.Contains(string(b), "s1/e2.mkv") || strings.Contains(string(b), "location.reload()") {
+		t.Error("the page written at the end is wrong")
+	}
+	if _, err := os.Stat(filepath.Join(n, DashboardFile+".tmp")); !os.IsNotExist(err) {
+		t.Errorf("temporary page left behind: %v", err)
 	}
 }
 
@@ -109,7 +97,7 @@ func TestTelemetryVersions(t *testing.T) {
 // them together; with one, it is the plain dashboard.
 func TestDashboardPageVersions(t *testing.T) {
 	recs := versionRecs(time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC))
-	page := DashboardPage(recs, "/n", time.Now(), false)
+	page := DashboardPage(recs, "/n", time.Now())
 	for _, want := range []string{
 		"<select id='ver'>", "<option value='v0'>version 0.6.0 (latest)</option>", "<option value='v1'>version dev</option>",
 		"<option value='v2'>version 0.5.0</option>", "<option value='all'>all versions together</option>",
@@ -120,20 +108,17 @@ func TestDashboardPageVersions(t *testing.T) {
 			t.Errorf("page lacks %q", want)
 		}
 	}
-	if strings.Contains(page, "location.reload()") || strings.Contains(page, "An encode is running") {
-		t.Error("a finished page is marked live")
-	}
 	// Each version's section holds its own runs only.
 	v2 := page[strings.Index(page, "<section class='ver' id='v2'>"):strings.Index(page, "<section class='ver' id='all'>")]
 	if !strings.Contains(v2, "encode-1.mkv") || strings.Contains(v2, "encode-4.mkv") || strings.Contains(v2, "encode-3.mkv") {
 		t.Error("version 0.5.0's section has other versions' files")
 	}
 
-	one := DashboardPage(RecordsOfVersion(recs, "0.5.0"), "/n", time.Now(), false)
+	one := DashboardPage(RecordsOfVersion(recs, "0.5.0"), "/n", time.Now())
 	if strings.Contains(one, "<select") || strings.Contains(one, "Versions side by side") || !strings.Contains(one, "Where the time goes") {
 		t.Error("one version should give the plain dashboard")
 	}
-	if empty := DashboardPage(nil, "/n", time.Now(), true); !strings.Contains(empty, "No telemetry yet") {
+	if empty := DashboardPage(nil, "/n", time.Now()); !strings.Contains(empty, "No telemetry yet") {
 		t.Error("empty page lacks its note")
 	}
 }
@@ -146,8 +131,19 @@ func TestDashboardPageEscapesVersions(t *testing.T) {
 			recs[i].Version = "<x>"
 		}
 	}
-	page := DashboardPage(recs, "/n", time.Now(), false)
+	page := DashboardPage(recs, "/n", time.Now())
 	if strings.Contains(page, "<x>") || !strings.Contains(page, "&lt;x&gt;") {
 		t.Error("version not escaped")
+	}
+}
+
+func TestShellArg(t *testing.T) {
+	for in, want := range map[string]string{
+		"/srv/media/new": "/srv/media/new", `D:\Video\New`: `D:\Video\New`,
+		"/mnt/My Videos/new": `"/mnt/My Videos/new"`, "": `""`, `a"b`: `"a\"b"`,
+	} {
+		if got := ShellArg(in); got != want {
+			t.Errorf("%q: %s, want %s", in, got, want)
+		}
 	}
 }

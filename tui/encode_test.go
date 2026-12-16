@@ -255,8 +255,8 @@ func TestEncodeCancelAndErrors(t *testing.T) {
 		model, cmd = m.Update(next)
 		m = model.(Model)
 	}
-	// The running encode says where its live dashboard is.
-	if !strings.Contains(screen(m), "Live dashboard (updated after each file)") {
+	// The running encode says how to watch it live.
+	if !strings.Contains(screen(m), "Live dashboard: filecompare dashboard --serve") {
 		t.Errorf("no live dashboard line:\n%s", screen(m))
 	}
 	// One stray key doesn't stop it: esc asks, anything but y carries on.
