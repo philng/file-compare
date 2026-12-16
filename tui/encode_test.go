@@ -171,12 +171,12 @@ func TestEncodeSettingsPage(t *testing.T) {
 	saved, _ := f.store.Load()
 	c := saved.Encode
 	if saved.EncodePreset != "small" || saved.EncodeTargetVMAF != 93.5 || c.LowVMAFMargin == nil || *c.LowVMAFMargin != 4.5 ||
-		c.MaxCRF == nil || *c.MaxCRF != 44 || c.MaxEncodeRatio == nil || *c.MaxEncodeRatio != 3.5 || c.Speed == nil || *c.Speed != 4 ||
+		c.MaxCRF == nil || *c.MaxCRF != 54 || c.MaxEncodeRatio == nil || *c.MaxEncodeRatio != 3.5 || c.Speed == nil || *c.Speed != 4 ||
 		c.FilmGrain == nil || *c.FilmGrain != engine.FilmGrainKeep || !c.BatchOff || c.CheckEvery == nil || *c.CheckEvery != 4 {
 		t.Errorf("saved %+v %+v", saved, c)
 	}
 	m2 := f.encodeModel(t)
-	if o := m2.enc.opts; o.TargetVMAF != 93.5 || o.LowVMAFMargin != 4.5 || o.MaxCRF != 44 || o.Preset != 4 || !o.FixedSpeed || o.Batch || o.CheckEvery != 4 {
+	if o := m2.enc.opts; o.TargetVMAF != 93.5 || o.LowVMAFMargin != 4.5 || o.MaxCRF != 54 || o.Preset != 4 || !o.FixedSpeed || o.Batch || o.CheckEvery != 4 {
 		t.Errorf("restored %+v", o)
 	}
 

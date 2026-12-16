@@ -81,7 +81,7 @@ func fixedCRF(crf int) EncodeOptions {
 func TestPresets(t *testing.T) {
 	c, err := EncodeOptionsFor(PresetSmall)
 	if err != nil || c.Preset != 4 || c.FixedSpeed || c.TargetVMAF != 93 || c.FilmGrain != 8 || c.KeyframeSeconds != 10 ||
-		c.MaxEncodeRatio != 4 || c.EncodeRatioPerGB != 2 || c.MinCRF != 10 || c.MaxCRF != 45 || !reflect.DeepEqual(c, DefaultEncodeOptions()) {
+		c.MaxEncodeRatio != 4 || c.EncodeRatioPerGB != 2 || c.MinCRF != 10 || c.MaxCRF != 55 || !reflect.DeepEqual(c, DefaultEncodeOptions()) {
 		t.Errorf("small = %+v, %v", c, err)
 	}
 	if d, err := EncodeOptionsFor(""); err != nil || !reflect.DeepEqual(d, c) {
@@ -641,5 +641,30 @@ func TestShortClipSearchedOnSamples(t *testing.T) {
 	}
 	if j := plan.Jobs[0]; j.Status != EncodeDone {
 		t.Errorf("%s: %s", j.Status, j.Note)
+	}
+}
+
+// Easy video can go past the old cap of 45: the default range is 10–55,
+// and the search still finds the answer in a few tries across it.
+func TestSearchReachesAboveOldCap(t *testing.T) {
+	for _, tc := range []struct {
+		base float64
+		want int
+	}{{120, 50}, {130, 55}} { // 95 = base − 0.5 × CRF; 130 would pass at 70, capped at 55
+		base := t.TempDir()
+		o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+		makeVideoFile(t, filepath.Join(o, "easy.mkv"), tc.base, 100000)
+		opts, _ := fakeOptions(t, fakeDefaults())
+		opts.AlwaysEncode = true
+		plan, err := BuildEncodePlan(o, n, "", opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := RunEncode(context.Background(), plan, EncodeRunOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if j := plan.Jobs[0]; j.CRF != tc.want || j.NewTries > 5 {
+			t.Errorf("base %g: CRF %d in %d tries, want %d", tc.base, j.CRF, j.NewTries, tc.want)
+		}
 	}
 }
