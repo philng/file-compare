@@ -585,36 +585,27 @@ func pctErr(pred, actual float64) float64 { return (pred/actual - 1) * 100 }
 // WriteDashboard reads newRoot's telemetry and writes the dashboard
 // beside it, returning its path.
 func WriteDashboard(newRoot string, when time.Time) (string, error) {
-	return writeDashboard(newRoot, when, false)
-}
-
-// writeDashboard writes the dashboard; live marks one written while an
-// encode is still going (see DashboardPage).
-func writeDashboard(newRoot string, when time.Time, live bool) (string, error) {
 	recs, err := ReadTelemetry(newRoot)
 	if err != nil {
 		return "", err
 	}
 	path := filepath.Join(newRoot, DashboardFile)
-	// Written beside it and renamed, so a browser refreshing mid-run never
-	// loads half a page.
+	// Written beside it and renamed, so a browser reloading it never loads
+	// half a page.
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(DashboardPage(recs, newRoot, when, live)), 0o644); err != nil {
+	if err := os.WriteFile(tmp, []byte(DashboardPage(recs, newRoot, when)), 0o644); err != nil {
 		return "", err
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		// Windows can refuse while something holds the page open: write
 		// it in place instead.
 		_ = os.Remove(tmp)
-		if err := os.WriteFile(path, []byte(DashboardPage(recs, newRoot, when, live)), 0o644); err != nil {
+		if err := os.WriteFile(path, []byte(DashboardPage(recs, newRoot, when)), 0o644); err != nil {
 			return "", err
 		}
 	}
 	return path, nil
 }
-
-// LiveRefreshSec is how often a dashboard written mid-run reloads itself.
-const LiveRefreshSec = 30
 
 // recVersion is the filecompare version a record was written by.
 func recVersion(r TelemetryRecord) string {
@@ -705,24 +696,15 @@ func SummarizeVersion(v string, recs []TelemetryRecord) VersionSummary {
 
 // DashboardPage is the dashboard for recs. With more than one version in
 // them it has a picker: all versions together, or one at a time, plus a
-// table comparing them. live marks a page written while an encode runs:
-// it says so and reloads itself every LiveRefreshSec seconds.
-func DashboardPage(recs []TelemetryRecord, newRoot string, when time.Time, live bool) string {
+// table comparing them.
+func DashboardPage(recs []TelemetryRecord, newRoot string, when time.Time) string {
 	esc := html.EscapeString
 	var b strings.Builder
 	b.WriteString(HTMLHead("filecompare dashboard"))
 	b.WriteString("<style>" + dashboardCSS + "</style>\n")
-	if live {
-		// The page reloads itself; the script keeps the chosen version
-		// in the address, so it survives the reload.
-		fmt.Fprintf(&b, "<script>setTimeout(function(){location.reload()},%d000)</script>\n", LiveRefreshSec)
-	}
 	b.WriteString("<h1>filecompare dashboard</h1>\n")
 	all := AnalyzeTelemetry(recs)
 	fmt.Fprintf(&b, "<div class=\"meta\">%s · New: %s · %d runs recorded in %s (raw data, one JSON record per line)</div>\n", when.Format("2006-01-02 15:04:05"), esc(newRoot), all.Runs, TelemetryFile)
-	if live {
-		fmt.Fprintf(&b, "<div class='banner'>An encode is running. This page is rewritten after each file and reloads itself every %d seconds; the run's own row says <b>in progress</b> until it ends.</div>\n", LiveRefreshSec)
-	}
 	if all.Runs == 0 {
 		b.WriteString("<p class='empty'>No telemetry yet. Run an estimate or an encode into this folder and the dashboard fills in.</p></body></html>\n")
 		return b.String()

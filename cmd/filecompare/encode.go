@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -342,7 +341,7 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	if !*dryRun && queued > 0 {
 		openSearchLog("Encode")
 		if !*quiet {
-			fmt.Fprintf(stdout, "Dashboard:      %s  (updated after each file; open it any time)\n", filepath.Join(plan.NewRoot, engine.DashboardFile))
+			fmt.Fprintf(stdout, "Live dashboard: filecompare dashboard --serve %s\n", engine.ShellArg(plan.NewRoot))
 		}
 	}
 	runErr := engine.RunEncode(ctx, plan, engine.EncodeRunOptions{DryRun: *dryRun, Log: runLog, OnEvent: onEvent, SearchLog: searchLog, Version: currentVersion()})

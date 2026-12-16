@@ -97,8 +97,8 @@ func TestEncodeCommand(t *testing.T) {
 	if !strings.Contains(s, "Dashboard:      "+dash) {
 		t.Errorf("no dashboard line in:\n%s", s)
 	}
-	// Its path is shown before the files too, as it updates as they go.
-	if live := "Dashboard:      " + dash + "  (updated after each file"; !strings.Contains(s, live) || strings.Index(s, live) > strings.Index(s, "Encoded:") {
+	// Before the files, it says how to watch the run live.
+	if live := "Live dashboard: filecompare dashboard --serve " + engine.ShellArg(n) + "\n"; !strings.Contains(s, live) || strings.Index(s, live) > strings.Index(s, "Encoded:") {
 		t.Errorf("no live dashboard line before the summary in:\n%s", s)
 	}
 	page, err := os.ReadFile(dash)

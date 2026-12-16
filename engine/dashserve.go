@@ -2,6 +2,7 @@ package engine
 
 import (
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -26,6 +27,19 @@ func DashboardHandler(newRoot string) http.Handler {
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		_, _ = w.Write([]byte(DashboardPage(recs, newRoot, time.Now(), false)))
+		_, _ = w.Write([]byte(DashboardPage(recs, newRoot, time.Now())))
 	})
+}
+
+// ShellArg is path as a command-line argument to copy and paste: as it
+// is when it needs no quoting, else in double quotes, which bash, zsh,
+// PowerShell and cmd all read the same way for a path.
+func ShellArg(path string) string {
+	plain := func(r rune) bool {
+		return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_./:\\-+=,@", r)
+	}
+	if path != "" && strings.IndexFunc(path, func(r rune) bool { return !plain(r) }) < 0 {
+		return path
+	}
+	return `"` + strings.ReplaceAll(path, `"`, `\"`) + `"`
 }
