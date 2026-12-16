@@ -206,6 +206,26 @@ From that log, each run rebuilds `filecompare-dashboard.html` in New. It's one s
 
 To make your own charts, load the log directly. DuckDB does it with `SELECT * FROM read_json('.filecompare-telemetry.jsonl')`, and pandas with `read_json(path, lines=True)`. Dry runs record nothing.
 
+### Trying settings on a clip (A/B test)
+
+VMAF mostly measures brightness detail. It can give a 93 to an encode that has smoothed away fine texture such as skin, fabric or hair, so two settings with the same score can still look different. `filecompare ab-test` cuts a clip out of one video and encodes it several ways, so you can watch them side by side:
+
+```sh
+filecompare ab-test -start 12:30 -length 30 "D:\Movies\Film.mkv"
+```
+
+Each variant is searched to its own VMAF target on the whole clip, at the same speed (4 unless `-speed` says otherwise), and checked on every frame. The clip is copied from the video, not re-encoded, starting at the keyframe at or just before `-start`. The results go into `Film-ab-test-12-30` next to the video (or `-out DIR`): `0-original.mkv` (the clip), one MKV per variant, and `ab-test.csv`. At the end a table shows each variant's CRF, size (and how much bigger or smaller than `current` it is), VMAF and worst 5%, followed by [video-compare](https://github.com/pixop/video-compare) commands to open them in pairs.
+
+| Variant | What it changes |
+| --- | --- |
+| `current` | nothing: your settings (VMAF 93, film grain 8, variance boost on) |
+| `tf-off` | turns SVT-AV1's temporal filtering off (`enable-tf=0`). It blends neighbouring frames into the reference frames, which smooths fine texture |
+| `ac-bias` | `ac-bias=1.0`: biases the encoder towards keeping high-frequency detail (texture, grain) instead of smoothing it |
+| `higher-vmaf` | target VMAF one point higher (94 instead of 93) |
+| `tf-off-ac-bias` | both `tf-off` and `ac-bias` |
+
+All five run by default; `-variants current,tf-off` picks fewer. All of them start from the settings saved in the app (or the `-preset`), with `-target-vmaf`, `-speed` and `-film-grain` applied first; `-defaults` ignores the saved settings. Film grain is synthesised the same way in every variant, and the source isn't denoised first in any of them, because SVT-AV1 leaves `film-grain-denoise` off. A 30-second 1080p clip at speed 4 takes a few minutes per variant.
+
 It's safe to stop and restart. Each file is written under a hidden temporary name and only gets its real name when finished, `Ctrl+C` removes the half-written file, and a rerun skips everything already in New (or in Output, if you pass it).
 
 ### Getting ffmpeg

@@ -53,6 +53,7 @@ const usage = `Usage: filecompare                            (opens the terminal
        filecompare encode [options] ORIGINAL NEW [OUTPUT]   (see filecompare encode -h)
        filecompare setup-ffmpeg [options]                  (install the ffmpeg encode needs)
        filecompare dashboard NEW                           (rebuild NEW's telemetry dashboard)
+       filecompare ab-test -start TIME VIDEO               (encode a clip several ways to compare)
 
 Compares the ORIGINAL folder with the NEW (AV1 re-encoded) folder. Files are
 paired by name and subfolder, ignoring extension. The new file is moved to
@@ -81,6 +82,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 && args[0] == "setup-ffmpeg" {
 		return runSetupFFmpeg(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "ab-test" {
+		return runABTest(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "dashboard" {
 		return runDashboard(args[1:], stdout, stderr)
