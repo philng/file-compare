@@ -149,6 +149,10 @@ type EncodeOptions struct {
 	// the target. The search only scores samples, so this confirms the
 	// whole file.
 	CheckEvery int
+	// ExtraSVTParams are more SVT-AV1 options, "key=value" joined by ":",
+	// added after the usual ones (so they override them), e.g.
+	// "enable-tf=0". The A/B test uses it to try settings side by side.
+	ExtraSVTParams string
 	// Extensions and AllFiles choose which files in Original are encoded,
 	// as in Options.
 	Extensions []string
@@ -1479,6 +1483,9 @@ func videoArgs(o EncodeOptions, info *MediaInfo, crf, grain int) []string {
 	}
 	if info.ContentLight != "" {
 		params += ":content-light=" + info.ContentLight
+	}
+	if o.ExtraSVTParams != "" {
+		params += ":" + o.ExtraSVTParams
 	}
 	args := []string{"-c:v", "libsvtav1", "-preset", strconv.Itoa(o.Preset), "-crf", strconv.Itoa(crf),
 		"-pix_fmt", "yuv420p10le", "-g", strconv.Itoa(gop), "-svtav1-params", params}
