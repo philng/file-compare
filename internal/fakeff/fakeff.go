@@ -61,6 +61,12 @@ const (
 	// EnvFullVMAFGrow adds this much to a full encode's drop per CRF below
 	// 40, so a lower CRF can't make up for it (0).
 	EnvFullVMAFGrow = "FAKEFF_FULL_VMAF_GROW"
+	// EnvFullVMAFDip sets the dip (see EnvVMAFDip) of full encodes, for a
+	// whole file with a stretch harder than the samples saw.
+	EnvFullVMAFDip = "FAKEFF_FULL_VMAF_DIP"
+	// EnvHardVMAFDrop: samples a redo took at the hardest stretches
+	// (named hard*) score this much lower (0).
+	EnvHardVMAFDrop = "FAKEFF_HARD_VMAF_DROP"
 )
 
 // Enabled reports whether this process should act as the fake.
@@ -136,6 +142,12 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		// 20 frames averaging score: one dips by FAKEFF_VMAF_DIP (2), one
 		// rises by as much.
 		dip := envFloat(EnvVMAFDip, 2)
+		if strings.HasSuffix(inputs[0], ".filecompare-partial") {
+			dip = envFloat(EnvFullVMAFDip, dip)
+		}
+		if len(inputs) > 1 && strings.HasPrefix(filepath.Base(inputs[1]), "hard") {
+			score -= envFloat(EnvHardVMAFDrop, 0)
+		}
 		type frame struct {
 			FrameNum int                `json:"frameNum"`
 			Metrics  map[string]float64 `json:"metrics"`
