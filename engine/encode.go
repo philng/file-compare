@@ -256,11 +256,14 @@ func (o EncodeOptions) cappedPlan(info *MediaInfo) (n int, secs float64) {
 	return n, max(MinSampleSeconds, budget/float64(n))
 }
 
-// DefaultCheckEvery is the default CheckEvery: every 10th frame scores
+// DefaultCheckEvery is the default CheckEvery: every 11th frame scores
 // the whole file at about a tenth of the cost of every frame, closely
 // enough for a mean and a worst 5% (the samples score within about 0.1
-// whether every 3rd frame or every frame is counted).
-const DefaultCheckEvery = 10
+// whether every 3rd frame or every frame is counted). It is odd so that it
+// doesn't line up with SVT-AV1's frame hierarchy: an even step skips the
+// odd frames, the least important ones, and with temporal filtering off
+// scored about 2 points high.
+const DefaultCheckEvery = 11
 
 func (o EncodeOptions) needsSamples() bool {
 	return o.TargetVMAF > 0
