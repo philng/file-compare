@@ -83,6 +83,12 @@ type EncodeOptions struct {
 	// target by at most this (on the tighter of the mean and the worst 5%),
 	// target by less than this, instead of testing its neighbours.
 	CloseEnoughVMAF float64
+	// SampleMargin is how far the samples' mean VMAF must clear the
+	// target: the search aims for TargetVMAF+SampleMargin up to
+	// TargetVMAF+CloseEnoughVMAF (93.2–93.5 by default), leaving a little
+	// room for the samples rating the file slightly higher than the whole
+	// of it scores. The quality check still judges the target itself.
+	SampleMargin float64
 	// MaxEncodeRatio is the encode-time budget, as a multiple of the
 	// video's running time, judged from the first sample encode: a file
 	// that would take longer is searched and encoded 2 speed steps
@@ -160,10 +166,10 @@ func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 	o := EncodeOptions{
 		FFmpeg: "ffmpeg", FFprobe: "ffprobe",
 		Preset: 4, TargetVMAF: 93, LowVMAFMargin: 5, CRF: 30, MinCRF: 10, MaxCRF: 55,
-		CloseEnoughVMAF: 0.5, MaxEncodeRatio: 4, EncodeRatioPerGB: 2,
+		CloseEnoughVMAF: 0.5, SampleMargin: 0.2, MaxEncodeRatio: 4, EncodeRatioPerGB: 2,
 		LeanBitsPerPixel: 0.05,
 		FilmGrain:        8, KeyframeSeconds: 10,
-		Samples: 4, SampleSeconds: 20, MaxSampleShare: DefaultMaxSampleShare, ThresholdPercent: DefaultThresholdPercent, Batch: true,
+		Samples: 2, SampleSeconds: 20, MaxSampleShare: DefaultMaxSampleShare, ThresholdPercent: DefaultThresholdPercent, Batch: true,
 		CheckEvery: DefaultCheckEvery,
 	}
 	switch p {
@@ -202,6 +208,8 @@ func (o EncodeOptions) validate() error {
 		return errors.New("the threshold must be zero or positive")
 	case o.CloseEnoughVMAF < 0:
 		return errors.New("the close-enough margin must be zero or positive")
+	case o.SampleMargin < 0:
+		return errors.New("the sample margin must be zero or positive")
 	case o.MinSizeBytes < 0 || o.LeanBitsPerPixel < 0:
 		return errors.New("the minimum size and lean bits per pixel must be zero (off) or positive")
 	case o.MaxEncodeRatio < 0 || o.EncodeRatioPerGB < 0:
@@ -248,10 +256,11 @@ func (o EncodeOptions) cappedPlan(info *MediaInfo) (n int, secs float64) {
 	return n, max(MinSampleSeconds, budget/float64(n))
 }
 
-// DefaultCheckEvery is the default CheckEvery: every 5th frame scores the
-// whole file at about a fifth of the cost of every frame, closely enough
-// for a mean and a worst 5%.
-const DefaultCheckEvery = 5
+// DefaultCheckEvery is the default CheckEvery: every 10th frame scores
+// the whole file at about a tenth of the cost of every frame, closely
+// enough for a mean and a worst 5% (the samples score within about 0.1
+// whether every 3rd frame or every frame is counted).
+const DefaultCheckEvery = 10
 
 func (o EncodeOptions) needsSamples() bool {
 	return o.TargetVMAF > 0
@@ -271,6 +280,12 @@ func (o EncodeOptions) Mode() string {
 	grain := GrainLabel(o.FilmGrain)
 	if o.TargetVMAF > 0 {
 		m := fmt.Sprintf("target VMAF %g, worst 5%% of frames ≥ %g (CRF %d–%d), speed %d, film grain %s", o.TargetVMAF, o.TargetVMAF-o.LowVMAFMargin, o.MinCRF, o.MaxCRF, o.Preset, grain)
+		if o.SampleMargin > 0 {
+			m += fmt.Sprintf(", samples aiming for VMAF %g", o.TargetVMAF+o.SampleMargin)
+			if o.CloseEnoughVMAF > o.SampleMargin {
+				m += fmt.Sprintf("–%g", o.TargetVMAF+o.CloseEnoughVMAF)
+			}
+		}
 		if o.MaxEncodeRatio > 0 {
 			if o.EncodeRatioPerGB > 0 {
 				m += fmt.Sprintf(", time budget %g× the running time per GiB of original (%g×–%g×), faster speeds past it", o.EncodeRatioPerGB, min(minEncodeRatio, o.MaxEncodeRatio), o.MaxEncodeRatio)
@@ -919,8 +934,9 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 		fp := o.fingerprint()
 		// The search may have to beat the target by a margin; the
 		// quality check and the rest still judge the target itself.
-		so := o
-		if gap, lowGap, why := batch.safeMargin(j, plan.OriginalRoot); gap > 0 {
+		so := o.withSampleMargin()
+		if gap, lowGap, why := batch.safeMargin(j, plan.OriginalRoot); gap > o.SampleMargin {
+			so = o
 			so.TargetVMAF = o.TargetVMAF + gap
 			so.LowVMAFMargin = max(0, o.LowVMAFMargin+gap-lowGap) // the floor rises by lowGap
 			emit(EncodeEvent{Kind: EncodeSearchNote, Stage: why})
@@ -1125,6 +1141,22 @@ func encodeAndCheck(ctx context.Context, o EncodeOptions, j *EncodeJob, tmp stri
 // check is searched and encoded again.
 const maxRedos = 2
 
+// withSampleMargin is o as the search uses it: the samples' mean must
+// reach TargetVMAF+SampleMargin, the close-enough stop stays at
+// TargetVMAF+CloseEnoughVMAF, and the worst-5% floor is unchanged.
+func (o EncodeOptions) withSampleMargin() EncodeOptions {
+	m := o.SampleMargin
+	if m <= 0 || o.TargetVMAF <= 0 {
+		return o
+	}
+	o.TargetVMAF += m
+	o.LowVMAFMargin += m
+	if o.CloseEnoughVMAF > 0 {
+		o.CloseEnoughVMAF = max(0.05, o.CloseEnoughVMAF-m)
+	}
+	return o
+}
+
 // redoGapMargin is added to the gap between the samples' and the whole
 // file's scores when a redo raises what the samples must reach.
 const redoGapMargin = 0.1
@@ -1140,7 +1172,7 @@ func redoSearch(ctx context.Context, o EncodeOptions, plan *EncodePlan, batch *b
 		return 0, err
 	}
 	defer func() { _ = os.RemoveAll(work) }()
-	gap := max(0, j.VMAF-j.CheckVMAF) + redoGapMargin
+	gap := max(o.SampleMargin, max(0, j.VMAF-j.CheckVMAF)+redoGapMargin)
 	lowGap := max(0, j.LowVMAF-j.CheckLowVMAF) + redoGapMargin
 	r := o
 	r.TargetVMAF = o.TargetVMAF + gap
@@ -1177,7 +1209,7 @@ func checkQuality(ctx context.Context, o EncodeOptions, j *EncodeJob, encoded st
 	stage := CheckStage(o.CheckEvery)
 	emit(EncodeEvent{Kind: EncodeCheck, CRF: j.CRF, Stage: stage})
 	var frames []int
-	scores, err := scoreVMAF(ctx, vmafRun{o: o, info: j.Info, work: work, grain: j.FilmGrain, log: "check.json",
+	scores, err := scoreVMAF(ctx, vmafRun{o: o, info: j.Info, work: work, grain: j.FilmGrain, log: "check.json", traits: &j.Traits,
 		encoded: encoded, ref: j.Source.Path, refStream: j.Info.VideoIndex, seconds: j.Info.Duration, subsample: o.CheckEvery,
 		report: func(pct float64) { emit(EncodeEvent{Kind: EncodeCheck, CRF: j.CRF, Stage: stage, Percent: pct}) }, frames: &frames})
 	if ctx.Err() != nil {
@@ -1488,8 +1520,6 @@ type sampleResult struct {
 // EncodeJob.SampleEncodeTime, FullEncodeTime and CheckTime.
 type StageTimes struct {
 	Probe, Extract, SampleVMAF, Recheck, Verify time.Duration
-	// Analyze is measuring the samples' picture (ContentTraits).
-	Analyze time.Duration
 }
 
 // SampleScore is one sample's result at one CRF, for the telemetry: how
@@ -1550,9 +1580,6 @@ type searcher struct {
 	// must really be encoded: a search that finds every point it needs
 	// among the saved measurements (known) extracts none.
 	loadSamples func() ([]sample, error)
-	// analyzed, if set, gets the samples once they are extracted, to
-	// measure the picture.
-	analyzed func([]sample)
 	// known returns a measurement saved by an earlier search of this file
 	// with the same encoder settings, at this speed and CRF; record saves
 	// a new one. Either may be nil.
@@ -2136,9 +2163,6 @@ func (s *searcher) ensureSamples() error {
 		return err
 	}
 	s.samples = smp
-	if s.analyzed != nil {
-		s.analyzed(smp)
-	}
 	return nil
 }
 
@@ -2335,6 +2359,9 @@ type vmafRun struct {
 	report    func(pct float64)
 	// frames, if set, gets each score's frame number.
 	frames *[]int
+	// traits, if set, also measures the original's picture in the same
+	// pass (see traitsBranch).
+	traits **ContentTraits
 }
 
 // scoreVMAF runs a VMAF measurement and returns the frame scores.
@@ -2372,6 +2399,12 @@ func scoreVMAF(ctx context.Context, v vmafRun) ([]float64, error) {
 		prep += ",scale=" + box + ":force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic"
 	}
 	filter := fmt.Sprintf("[0:v:0]%s[dis];[1:v:%d]%s[ref];[dis][ref]libvmaf=%s", prep, v.refStream, prep, opts)
+	if v.traits != nil {
+		// The original is decoded for the score anyway: measure its
+		// picture from the same frames.
+		filter = fmt.Sprintf("[0:v:0]%s[dis];[1:v:%d]split[ref0][pic];[ref0]%s[ref];[dis][ref]libvmaf=%s;%s",
+			prep, v.refStream, prep, opts, traitsBranch("pic"))
+	}
 	args := []string{"-hide_banner", "-nostdin"}
 	if v.grain > 0 {
 		args = append(args, "-export_side_data", "film_grain")
@@ -2383,6 +2416,9 @@ func scoreVMAF(ctx context.Context, v vmafRun) ([]float64, error) {
 	}
 	if err := runFFmpegIn(ctx, v.work, v.o.FFmpeg, args, onLine, nil); err != nil {
 		return nil, fmt.Errorf("measuring VMAF: %w", err)
+	}
+	if v.traits != nil {
+		*v.traits = readTraits(v.work) // only for the telemetry: nil if unreadable
 	}
 	logPath := filepath.Join(v.work, v.log)
 	defer func() { _ = os.Remove(logPath) }()

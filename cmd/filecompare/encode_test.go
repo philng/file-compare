@@ -43,7 +43,10 @@ func fakeFF(t *testing.T) (args []string, log func() string) {
 
 // tiny turns off the skips for small and lean files, as the test files
 // are tiny.
-var tiny = []string{"-min-size-mb", "0", "-lean-bpp", "0"}
+// tiny also keeps the scores the fake gives around the target itself and
+// the 4 samples most tests count; the margin and the defaults have their
+// own tests.
+var tiny = []string{"-min-size-mb", "0", "-lean-bpp", "0", "-sample-margin", "0", "-samples", "4"}
 
 func TestEncodeCommand(t *testing.T) {
 	base := t.TempDir()
@@ -76,7 +79,7 @@ func TestEncodeCommand(t *testing.T) {
 		t.Fatalf("exit %d: %s\n%s", code, stderr.String(), stdout.String())
 	}
 	s := stdout.String()
-	for _, want := range []string{"target VMAF 93", "CRF  speed    VMAF  worst 5%", " 30      4   93.00     91.00", "→  30      4   93.00", "Encoded: CRF 30 (search), VMAF 93.0", "checked on every 5th frame: VMAF 93.00, worst 5% 91.00", "Encoded:        1", "Skipped:        1"} {
+	for _, want := range []string{"target VMAF 93", "CRF  speed    VMAF  worst 5%", " 30      4   93.00     91.00", "→  30      4   93.00", "Encoded: CRF 30 (search), VMAF 93.0", "checked on every 10th frame: VMAF 93.00, worst 5% 91.00", "Encoded:        1", "Skipped:        1"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in:\n%s", want, s)
 		}
@@ -440,7 +443,7 @@ func TestEncodeQualityCheck(t *testing.T) {
 		want, lack []string
 	}{
 		{nil, "2", []string{"↳ CRF 30 fell short on the whole file (VMAF 91.00", "Redo 1: CRF 30 scored VMAF 91.00", "Redone:         1"}, []string{"SHORT OF THE TARGET", "Short in check"}},
-		{nil, "40", []string{"checked on every 5th frame: VMAF 53.00", "SHORT OF THE TARGET", "Short in check: 1"}, []string{"Redone:"}},
+		{nil, "40", []string{"checked on every 10th frame: VMAF 53.00", "SHORT OF THE TARGET", "Short in check: 1"}, []string{"Redone:"}},
 		{[]string{"-check-every", "0"}, "2", nil, []string{"checked on", "Short in check"}},
 		{[]string{"-check-every", "1"}, "0", []string{"checked on every frame: VMAF 93.00"}, []string{"Short in check"}},
 	} {

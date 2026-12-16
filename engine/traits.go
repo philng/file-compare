@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"sort"
@@ -14,10 +15,11 @@ import (
 	"time"
 )
 
-// ContentTraits describe what the original's picture is like, measured on
-// the search's samples, so the telemetry can show which kinds of video need
-// which CRF. All are on 8-bit luma (a 10-bit source is scaled down first),
-// so sources of any bit depth compare.
+// ContentTraits describe what the original's picture is like, measured
+// during the quality check on the frames it decodes anyway, so the
+// telemetry can show which kinds of video need which CRF. All are on
+// 8-bit luma (a 10-bit source is scaled down first), so sources of any
+// bit depth compare.
 type ContentTraits struct {
 	// SI is spatial information (ITU-T P.910): how much detail and edges
 	// a frame has. TI is temporal information: how much changes from one
@@ -27,19 +29,34 @@ type ContentTraits struct {
 	TI    float64 `json:"temporal_info"`
 	TIMax float64 `json:"temporal_info_max"`
 	// Noise is the mean luma difference between a frame and a lightly
-	// smoothed copy (3×3 median), on every 12th frame: grain and noise
-	// show up as a high value, clean animation near 0. Sharp edges add a
-	// little, so compare it among similar sources.
+	// smoothed copy (3×3 median): grain and noise show up as a high
+	// value, clean animation near 0. Sharp edges add a little, so compare
+	// it among similar sources.
 	Noise float64 `json:"noise"`
-	// Frames is how many frames SI and TI were measured on.
+	// Frames is how many frames were measured.
 	Frames int `json:"frames"`
 }
 
-// contentFilter measures SI and TI on every frame, and the noise on every
-// 12th, printing them as frame metadata.
-const contentFilter = "[0:v]format=gray,split[a][b];[a]siti,metadata=print[o];" +
-	"[b]framestep=12,split[c][d];[d]median=radius=1[m];[c][m]blend=all_mode=difference,signalstats," +
-	"metadata=print:key=lavfi.signalstats.YAVG,nullsink"
+// traitsEvery: the picture is measured on a pair of consecutive frames
+// out of every traitsEvery (TI needs the frame before), about 8% of
+// them, which keeps it to a few seconds per file.
+const traitsEvery = 24
+
+// Where traitsBranch writes its measurements, in the work folder.
+const (
+	sitiLog  = "traits-siti.log"
+	noiseLog = "traits-noise.log"
+)
+
+// traitsBranch is a filter graph branch that measures ContentTraits on
+// the stream labelled in, writing them to sitiLog and noiseLog in the
+// work folder (relative paths: a Windows drive letter would break the
+// filter syntax). It consumes the stream.
+func traitsBranch(in string) string {
+	return fmt.Sprintf("[%s]select='lt(mod(n\\,%d)\\,2)',format=gray,siti,metadata=print:file=%s,split[tc][td];"+
+		"[td]median=radius=1[tm];[tc][tm]blend=all_mode=difference,signalstats,"+
+		"metadata=print:key=lavfi.signalstats.YAVG:file=%s,nullsink", in, traitsEvery, sitiLog, noiseLog)
+}
 
 var (
 	siRe    = regexp.MustCompile(`lavfi\.siti\.si=([0-9.]+)`)
@@ -47,29 +64,31 @@ var (
 	noiseRe = regexp.MustCompile(`lavfi\.signalstats\.YAVG=([0-9.]+)`)
 )
 
-// analyzeContent measures the samples' ContentTraits: one decode of each
-// sample, a few seconds per file.
-func analyzeContent(ctx context.Context, ffmpeg string, samples []sample) (*ContentTraits, error) {
-	var si, ti, noise []float64
-	for _, s := range samples {
-		var stderr strings.Builder
-		if err := runFFmpegCapture(ctx, ffmpeg, []string{"-hide_banner", "-nostdin", "-i", s.path,
-			"-filter_complex", contentFilter, "-map", "[o]", "-f", "null", "-"}, nil, &stderr); err != nil {
-			return nil, fmt.Errorf("measuring the picture: %w", err)
-		}
-		out := stderr.String()
-		si = append(si, floats(siRe, out)...)
-		// The first frame of each sample has nothing before it: TI 0.
-		if t := floats(tiRe, out); len(t) > 1 {
-			ti = append(ti, t[1:]...)
-		}
-		noise = append(noise, floats(noiseRe, out)...)
+// readTraits reads what traitsBranch wrote in work, and removes it; nil
+// if nothing was measured.
+func readTraits(work string) *ContentTraits {
+	read := func(name string) string {
+		p := filepath.Join(work, name)
+		b, _ := os.ReadFile(p)
+		_ = os.Remove(p)
+		return string(b)
 	}
+	siti, noiseOut := read(sitiLog), read(noiseLog)
+	si := floats(siRe, siti)
 	if len(si) == 0 {
-		return nil, fmt.Errorf("measuring the picture: no frames measured")
+		return nil
 	}
+	// The frames come in pairs; only the second of each has its own
+	// frame before it, so only its TI is motion.
+	var ti []float64
+	for i, v := range floats(tiRe, siti) {
+		if i%2 == 1 {
+			ti = append(ti, v)
+		}
+	}
+	noise := floats(noiseRe, noiseOut)
 	return &ContentTraits{SI: round2(mean(si)), SIMax: round2(maxOf(si)), TI: round2(mean(ti)), TIMax: round2(maxOf(ti)),
-		Noise: round2(mean(noise)), Frames: len(si)}, nil
+		Noise: round2(mean(noise)), Frames: len(si)}
 }
 
 func floats(re *regexp.Regexp, s string) []float64 {

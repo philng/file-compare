@@ -8,8 +8,6 @@
 //   - ffmpeg -version: prints a version line.
 //   - ffmpeg -f lavfi -i ...: succeeds (fails for libvmaf with FAKEFF_NO_VMAF),
 //     printing an SVT-AV1 version line for libsvtav1.
-//   - ffmpeg -i SAMPLE -filter_complex ...siti...: prints SI, TI and noise
-//     metadata for 5 frames, larger for bigger samples.
 //   - ffmpeg -encoders / -filters: lists libsvtav1 and libvmaf.
 //   - ffmpeg ... -c:v copy ... OUT: copies the input (sample extraction).
 //   - ffmpeg ... -c:v libsvtav1 -crf N ... OUT: writes a fake AV1 file whose
@@ -17,6 +15,8 @@
 //   - ffmpeg -i ENCODED -i REF -lavfi ...libvmaf...: writes a JSON log of
 //     20 frame scores averaging BASE - FAKEFF_VMAF_SLOPE × CRF of the encoded file, where BASE is
 //     FAKEFF_VMAF_BASE, or N if the source file starts with "VMAFBASE=N;".
+//     With siti in the graph, it also writes the picture measurements
+//     (traits-siti.log, traits-noise.log) for 3 pairs of frames.
 //
 // Behaviour is tuned with environment variables (see the Env constants).
 package fakeff
@@ -158,9 +158,24 @@ func Main(args []string, stdout, stderr io.Writer) int {
 			frames = append(frames, frame{i * max(step, 1), map[string]float64{"vmaf": v}})
 		}
 		logPath := ""
-		for _, opt := range strings.Split(lavfi[strings.Index(lavfi, "libvmaf=")+len("libvmaf="):], ":") {
+		vmafOpts, _, _ := strings.Cut(lavfi[strings.Index(lavfi, "libvmaf=")+len("libvmaf="):], ";")
+		for _, opt := range strings.Split(vmafOpts, ":") {
 			if v, ok := strings.CutPrefix(opt, "log_path="); ok {
 				logPath = v
+			}
+		}
+		if strings.Contains(lavfi, "siti") {
+			// The picture, measured in the same pass: 3 pairs of frames,
+			// in the work folder like the VMAF log.
+			var siti, noise strings.Builder
+			for i := 0; i < 6; i++ {
+				fmt.Fprintf(&siti, "frame:%d pts:%d\nlavfi.siti.si=%.2f\nlavfi.siti.ti=%.2f\n", i, i, 40+float64(i), 10+float64(i%2)*5)
+				fmt.Fprintf(&noise, "frame:%d pts:%d\nlavfi.signalstats.YAVG=%.3f\n", i, i, 2.5)
+			}
+			for name, text := range map[string]string{"traits-siti.log": siti.String(), "traits-noise.log": noise.String()} {
+				if code := write(name, []byte(text), stderr); code != 0 {
+					return code
+				}
 			}
 		}
 		data, _ := json.Marshal(map[string]any{"frames": frames})
@@ -169,20 +184,6 @@ func Main(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		return write(logPath, data, stderr)
-	}
-	if fc := value(args, "-filter_complex"); strings.Contains(fc, "siti") {
-		info, err := os.Stat(inputs[0])
-		if err != nil {
-			fmt.Fprintln(stderr, err)
-			return 1
-		}
-		k := float64(info.Size()%50) / 10
-		for i := 0; i < 5; i++ {
-			fmt.Fprintf(stderr, "[Parsed_metadata_3 @ 0x1] lavfi.siti.si=%.2f\n", 40+k+float64(i))
-			fmt.Fprintf(stderr, "[Parsed_metadata_3 @ 0x1] lavfi.siti.ti=%.2f\n", 10+k*float64(min(i, 1))+float64(i))
-		}
-		fmt.Fprintf(stderr, "[Parsed_metadata_9 @ 0x2] lavfi.signalstats.YAVG=%.3f\n", 2+k)
-		return 0
 	}
 	if vf := value(args, "-vf"); strings.Contains(vf, "signalstats") {
 		// Brightness depends on the window's size so tests can tell them apart.

@@ -284,7 +284,7 @@ func (g *groupChoice) start() int {
 func (o EncodeOptions) fingerprint() string {
 	return fmt.Sprintf("v9 vmaf=%g low=%g crf=%d-%d speed=%d grain=%d kf=%g samples=%dx%g close=%g ratio=%g pergb=%g",
 		o.TargetVMAF, o.LowVMAFMargin, o.MinCRF, o.MaxCRF, o.Preset, o.FilmGrain, o.KeyframeSeconds, o.Samples, o.SampleSeconds,
-		o.CloseEnoughVMAF, o.MaxEncodeRatio, o.EncodeRatioPerGB) + fmt.Sprintf(" fixed=%v share=%g", o.FixedSpeed, o.MaxSampleShare)
+		o.CloseEnoughVMAF, o.MaxEncodeRatio, o.EncodeRatioPerGB) + fmt.Sprintf(" fixed=%v share=%g margin=%g", o.FixedSpeed, o.MaxSampleShare, o.SampleMargin)
 }
 
 func loadBatchState(plan *EncodePlan) *batchState {
@@ -497,17 +497,9 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 	efp := o.encoderFingerprint(j.FilmGrain, j.Info)
 	s := &searcher{o: o, info: j.Info, work: work, grain: j.FilmGrain, emit: emit, tried: map[int]sampleResult{}, why: why,
 		loadSamples: func() ([]sample, error) { return extractSamples(ctx, o, j.Source.Path, j.Info, work) },
-		analyzed: func(smp []sample) {
-			if j.Traits != nil {
-				return
-			}
-			start := time.Now()
-			j.Traits, _ = analyzeContent(ctx, o.FFmpeg, smp) // only for the telemetry: a failure leaves it out
-			j.Stages.Analyze += time.Since(start)
-		},
-		known:  func(speed, crf int) (sampleResult, bool) { return b.knownPoint(j, efp, speed, crf) },
-		record: func(speed, crf int, r sampleResult) { b.recordPoint(j, efp, speed, crf, r) },
-		keep:   wholeFileSample(o, j.Info), subsample: searchSubsample, fileBytes: j.Source.Size,
+		known:       func(speed, crf int) (sampleResult, bool) { return b.knownPoint(j, efp, speed, crf) },
+		record:      func(speed, crf int, r sampleResult) { b.recordPoint(j, efp, speed, crf, r) },
+		keep:        wholeFileSample(o, j.Info), subsample: searchSubsample, fileBytes: j.Source.Size,
 		measured: func(speed int, r sampleResult) {
 			b.measured(speed, r, j.Info)
 			j.SampleEncodeTime += r.encodeTime

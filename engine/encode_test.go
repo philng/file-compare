@@ -40,6 +40,15 @@ func fakeOptions(t *testing.T, o EncodeOptions) (EncodeOptions, func() [][]strin
 	t.Setenv(fakeff.EnvLog, log)
 	o.FFmpeg, o.FFprobe = exe, exe
 	o.MinSizeBytes, o.LeanBitsPerPixel = 0, 0 // the test files are tiny
+	// The fake's scores are laid out around the target itself, and most
+	// tests count 4 samples; the margin and the 2-sample default have
+	// their own tests.
+	if o.SampleMargin == DefaultEncodeOptions().SampleMargin {
+		o.SampleMargin = 0
+	}
+	if o.Samples == DefaultEncodeOptions().Samples {
+		o.Samples = 4
+	}
 	return o, func() [][]string {
 		b, _ := os.ReadFile(log)
 		var out [][]string
@@ -572,23 +581,21 @@ func TestCheckVMAF(t *testing.T) {
 // Samples are capped at MaxSampleShare of the running time: shorter
 // first, down to MinSampleSeconds, then fewer, never under 2.
 func TestSamplePlan(t *testing.T) {
-	o := DefaultEncodeOptions() // 4 × 20 s, 12%, whole below 40 s
+	o := DefaultEncodeOptions() // 2 × 20 s, 12%, whole below 40 s
 	for _, tc := range []struct {
 		dur  float64
 		n    int
 		secs float64
 	}{
-		{3600, 4, 20},  // a long file keeps the settings
-		{667, 4, 20},   // 12% is just over 80 s
-		{600, 4, 18},   // 72 s
-		{400, 4, 12},   // 48 s
-		{300, 3, 12},   // 36 s: 4 × 9 s would be under 10 s
-		{200, 2, 12},   // 24 s
-		{170, 2, 10.2}, // 20.4 s
-		{150, 2, 10},   // 18 s: two at the 10 s minimum
-		{65, 2, 10},    // a one-minute clip: 2 × 10 s, not the whole file
-		{41, 2, 10},    // the samples still cover under half
-		{39, 4, 20},    // they'd cover half: sampled whole (keeps the settings)
+		{3600, 2, 20}, // a long file keeps the settings
+		{334, 2, 20},  // 12% is just over 40 s
+		{300, 2, 18},  // 36 s
+		{200, 2, 12},  // 24 s
+		{170, 2, 10.2},
+		{150, 2, 10}, // 18 s: two at the 10 s minimum
+		{65, 2, 10},  // a one-minute clip: 2 × 10 s, not the whole file
+		{41, 2, 10},  // the samples still cover under half
+		{39, 2, 20},  // they'd cover half: sampled whole (keeps the settings)
 	} {
 		info := &MediaInfo{Duration: tc.dur}
 		n, secs := o.samplePlan(info)
@@ -599,12 +606,22 @@ func TestSamplePlan(t *testing.T) {
 			t.Errorf("%g s: whole %v", tc.dur, whole)
 		}
 	}
-	// Without the cap, the samples cover half of anything under 160 s.
+	// With more samples, they get shorter first, then fewer.
+	o.Samples = 4
+	for _, tc := range []struct {
+		dur  float64
+		n    int
+		secs float64
+	}{{600, 4, 18}, {400, 4, 12}, {300, 3, 12}, {200, 2, 12}} {
+		if n, secs := o.samplePlan(&MediaInfo{Duration: tc.dur}); n != tc.n || math.Abs(secs-tc.secs) > 1e-9 {
+			t.Errorf("4 samples, %g s: %d × %g s, want %d × %g s", tc.dur, n, secs, tc.n, tc.secs)
+		}
+	}
+	// Without the cap, 4 × 20 s cover half of anything under 160 s.
 	o.MaxSampleShare = 0
 	if !wholeFileSample(o, &MediaInfo{Duration: 150}) || wholeFileSample(o, &MediaInfo{Duration: 170}) {
 		t.Error("uncapped: whole below 160 s")
 	}
-	o.MaxSampleShare = 0
 	if n, secs := o.samplePlan(&MediaInfo{Duration: 300}); n != 4 || secs != 20 {
 		t.Errorf("no cap: %d × %g", n, secs)
 	}
@@ -666,5 +683,45 @@ func TestSearchReachesAboveOldCap(t *testing.T) {
 		if j := plan.Jobs[0]; j.CRF != tc.want || j.NewTries > 5 {
 			t.Errorf("base %g: CRF %d in %d tries, want %d", tc.base, j.CRF, j.NewTries, tc.want)
 		}
+	}
+}
+
+// The samples must clear the target by SampleMargin (93.2–93.5 by
+// default); the quality check still judges the target, and a file that
+// can't reach the margin is searched for the target itself.
+func TestSampleMargin(t *testing.T) {
+	d := DefaultEncodeOptions()
+	if d.SampleMargin != 0.2 || d.Samples != 2 || d.CheckEvery != 10 || d.CloseEnoughVMAF != 0.5 {
+		t.Errorf("defaults: margin %g, %d samples, check every %d, close enough %g", d.SampleMargin, d.Samples, d.CheckEvery, d.CloseEnoughVMAF)
+	}
+	if m := d.Mode(); !strings.Contains(m, "samples aiming for VMAF 93.2–93.5") {
+		t.Errorf("mode %q", m)
+	}
+	if w := d.withSampleMargin(); w.TargetVMAF != 93.2 || math.Abs(w.CloseEnoughVMAF-0.3) > 1e-9 || w.TargetVMAF-w.LowVMAFMargin != 88 {
+		t.Errorf("search options: target %g, close enough %g, floor %g", w.TargetVMAF, w.CloseEnoughVMAF, w.TargetVMAF-w.LowVMAFMargin)
+	}
+	run := func(margin float64, minCRF, maxCRF int) *EncodeJob {
+		base := t.TempDir()
+		o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+		makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000) // VMAF 95 (the target) at CRF 30
+		opts, _ := fakeOptions(t, fakeDefaults())
+		opts.AlwaysEncode, opts.SampleMargin, opts.MinCRF, opts.MaxCRF = true, margin, minCRF, maxCRF
+		plan, err := BuildEncodePlan(o, n, "", opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := RunEncode(context.Background(), plan, EncodeRunOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		return plan.Jobs[0]
+	}
+	if j := run(0, 10, 55); j.CRF != 30 {
+		t.Errorf("no margin: CRF %d, want 30", j.CRF)
+	}
+	if j := run(0.2, 10, 55); j.CRF != 29 || j.VMAF < 95.2 || j.CheckShort {
+		t.Errorf("margin 0.2: CRF %d, VMAF %.2f, short %v; want 29 (95.5)", j.CRF, j.VMAF, j.CheckShort)
+	}
+	if j := run(0.2, 30, 30); j.CRF != 30 || j.Status != EncodeDone {
+		t.Errorf("margin out of reach: CRF %d %s (%s); want the target's 30", j.CRF, j.Status, j.Note)
 	}
 }

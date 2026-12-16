@@ -76,7 +76,7 @@ type FileTelemetry struct {
 	DurationSec float64 `json:"duration_seconds,omitempty"`
 	// What the original is like: its pixel format and bits per sample,
 	// frame rate, overall bitrate and bits per pixel per frame (all
-	// streams counted), and its picture (Traits, from the samples).
+	// streams counted), and its picture (Traits, from the quality check).
 	PixFmt       string         `json:"pix_fmt,omitempty"`
 	BitDepth     int            `json:"bit_depth,omitempty"`
 	FrameRate    float64        `json:"frame_rate,omitempty"`
@@ -130,7 +130,6 @@ type FileTelemetry struct {
 	SampleEncodeSec float64 `json:"sample_encode_seconds"`
 	SampleVMAFSec   float64 `json:"sample_vmaf_seconds"`
 	RecheckSec      float64 `json:"recheck_seconds"`
-	AnalyzeSec      float64 `json:"analyze_seconds,omitempty"`
 	EncodeSec       float64 `json:"encode_seconds"`
 	VerifySec       float64 `json:"verify_seconds"`
 	CheckSec        float64 `json:"check_seconds"`
@@ -268,7 +267,7 @@ func fileTelemetry(j *EncodeJob) *FileTelemetry {
 		StartPassed: j.StartPassed, TriesNew: j.NewTries, TriesReused: j.ReusedTries, ExtraSamples: j.ExtraSamples, Redos: j.Redos,
 		Remuxed: j.Remuxed, SearchSec: j.SearchTime.Seconds(), SampleEncodeSec: j.SampleEncodeTime.Seconds(),
 		ProbeSec: j.Stages.Probe.Seconds(), ExtractSec: j.Stages.Extract.Seconds(), SampleVMAFSec: j.Stages.SampleVMAF.Seconds(),
-		RecheckSec: j.Stages.Recheck.Seconds(), VerifySec: j.Stages.Verify.Seconds(), AnalyzeSec: j.Stages.Analyze.Seconds(),
+		RecheckSec: j.Stages.Recheck.Seconds(), VerifySec: j.Stages.Verify.Seconds(),
 		Traits: j.Traits, CheckSpread: j.Spread,
 		EncodeSec: j.FullEncodeTime.Seconds(), CheckSec: j.CheckTime.Seconds(), TotalSec: j.EncodeTime.Seconds()}
 	if j.Status == EncodeDone {

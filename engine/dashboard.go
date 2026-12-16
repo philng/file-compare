@@ -100,7 +100,7 @@ type MachineSummary struct {
 type TimeSplit struct {
 	Search, SampleEncode, Encode, Check, Other float64
 
-	Probe, Extract, SampleVMAF, Recheck, Verify, Analyze float64
+	Probe, Extract, SampleVMAF, Recheck, Verify float64
 }
 
 // add adds a file's times.
@@ -114,7 +114,6 @@ func (t *TimeSplit) add(f *FileTelemetry) {
 	t.SampleVMAF += f.SampleVMAFSec
 	t.Recheck += f.RecheckSec
 	t.Verify += f.VerifySec
-	t.Analyze += f.AnalyzeSec
 }
 
 // sum adds another split.
@@ -129,7 +128,6 @@ func (t *TimeSplit) sum(o TimeSplit) {
 	t.SampleVMAF += o.SampleVMAF
 	t.Recheck += o.Recheck
 	t.Verify += o.Verify
-	t.Analyze += o.Analyze
 }
 
 // Stage is one step and the seconds it took.
@@ -142,14 +140,13 @@ type Stage struct {
 
 // Stages breaks the time down step by step, most first.
 func (t TimeSplit) Stages() []Stage {
-	searchRest := math.Max(0, t.Search-t.Extract-t.SampleEncode-t.SampleVMAF-t.Recheck-t.Analyze)
+	searchRest := math.Max(0, t.Search-t.Extract-t.SampleEncode-t.SampleVMAF-t.Recheck)
 	other := math.Max(0, t.Other-t.Probe-t.Verify)
 	st := []Stage{
 		{"Sample encodes", "SVT-AV1 encoding the samples at each CRF tried", t.SampleEncode, "search"},
 		{"Sample VMAF scoring", "scoring each sample encode (every 3rd frame while searching, every frame for the pick)", t.SampleVMAF, "search"},
 		{"Sample extraction", "cutting the samples out of the original", t.Extract, "search"},
 		{"Close-call re-checks", "extra samples encoded when a file is near the size threshold", t.Recheck, "search"},
-		{"Picture analysis", "measuring detail, motion and noise on the samples, for the telemetry", t.Analyze, "search"},
 		{"Search, the rest", "between those steps: work folders, the cache, picking the next CRF", searchRest, "search"},
 		{"Full encodes", "the whole file through SVT-AV1 (or copying in the search's encode)", t.Encode, "encode"},
 		{"Quality check VMAF", "scoring the finished file against the original", t.Check, "check"},
@@ -1146,7 +1143,7 @@ func renderSpread(b *strings.Builder, d DashboardData) {
 func renderSources(b *strings.Builder, d DashboardData) {
 	esc := html.EscapeString
 	b.WriteString("<h2>What the sources are like</h2>\n")
-	b.WriteString("<p>Each encoded file's picture, measured on its samples: detail (spatial information, SI), motion (temporal information, TI) and noise or grain, on 8-bit luma so every bit depth compares. Next to them, the CRF the search started at and the one it picked: if busy or grainy sources keep landing far from where their group started, the start CRF could take these into account. Highest CRF first.</p>\n")
+	b.WriteString("<p>Each encoded file's picture, measured during its quality check: detail (spatial information, SI), motion (temporal information, TI) and noise or grain, on 8-bit luma so every bit depth compares. Next to them, the CRF the search started at and the one it picked: if busy or grainy sources keep landing far from where their group started, the start CRF could take these into account. Highest CRF first.</p>\n")
 	if len(d.Sources) == 0 {
 		b.WriteString("<p class='empty'>No data yet: this needs encodes that took samples, from this version on.</p>\n")
 		return
