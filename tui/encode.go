@@ -12,6 +12,7 @@ import (
 
 	"github.com/philng/file-compare/engine"
 	"github.com/philng/file-compare/internal/fftools"
+	"github.com/philng/file-compare/internal/notify"
 	"github.com/philng/file-compare/internal/settings"
 	"github.com/philng/file-compare/internal/tablestyle"
 )
@@ -68,6 +69,17 @@ type encodeState struct {
 	skipped, skippedBefore int
 	runErr                 error
 	started                time.Time
+
+	// Pausing (see engine.RequestPause): the pause asked for and by whom
+	// ("" none), and while paused, where, after which file and since when.
+	// pausedTotal is the time paused so far, left out of the time left.
+	pauseAsked               engine.PauseMode
+	pauseBy                  string
+	paused                   bool
+	pausedWhere, pausedAfter string
+	pausedSince              time.Time
+	pausedTotal              time.Duration
+	pauseErr                 error
 
 	htmlPath, csvPath string
 	reportErr         error
@@ -133,6 +145,7 @@ func (m Model) buildEncodePlan() tea.Cmd {
 func (m *Model) startEncode() tea.Cmd {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	m.enc.cancel, m.step, m.enc.stopKey, m.enc.stopped = cancel, stepEncoding, "", ""
+	m.enc.pauseAsked, m.enc.pauseBy, m.enc.paused, m.enc.pausedTotal, m.enc.pauseErr = "", "", false, 0, nil
 	m.enc.current, m.enc.steps, m.enc.prog, m.enc.index, m.enc.runErr = nil, nil, engine.EncodeEvent{}, 0, nil
 	m.enc.total = len(m.enc.plan.Queued())
 	m.enc.skipped, m.enc.skippedBefore = 0, len(m.enc.plan.Jobs)-m.enc.total
@@ -216,6 +229,18 @@ func (m Model) updateEncode(msg tea.Msg) (Model, tea.Cmd, bool) {
 			if e.Job != nil && e.Job.Status == engine.EncodeSkipped {
 				m.enc.skipped++
 			}
+		case engine.EncodePauseRequest:
+			m.enc.pauseAsked, m.enc.pauseBy = "", ""
+			if e.Paused {
+				m.enc.pauseAsked, m.enc.pauseBy = engine.PauseMode(e.Stage), e.Note
+			}
+		case engine.EncodePaused:
+			m.enc.paused, m.enc.pausedWhere, m.enc.pausedAfter, m.enc.pausedSince = true, e.Stage, e.Why, m.now()
+			title, body := engine.PausedNotice(e, m.enc.current)
+			_ = notifySend(title, body)
+		case engine.EncodeResumed:
+			m.enc.paused, m.enc.pauseAsked, m.enc.pauseBy = false, "", ""
+			m.enc.pausedTotal += e.Time
 		}
 		if e.Kind == engine.EncodeStage || e.Kind == engine.EncodeSearchStep || e.Kind == engine.EncodeProgress || e.Kind == engine.EncodeCheck {
 			m.enc.done = max(m.enc.done, e.Done)
@@ -279,6 +304,10 @@ func (m Model) handleEncodeKey(key string) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case stepEncoding:
+		if m.enc.stopKey == "" && !m.enc.estimating && (key == "p" || key == "P") {
+			m.pauseKeyPressed(key)
+			return m, nil
+		}
 		m.stopKeyPressed(key)
 		return m, nil
 
@@ -411,7 +440,7 @@ func (m Model) renderEncode(b *strings.Builder) {
 			done += m.enc.done
 		}
 		frac := done / float64(max(1, m.enc.total))
-		b.WriteString("\nOverall " + dimStyle.Render(fmt.Sprintf("%d files", m.enc.total)+m.skippedText()+etaText(m.now().Sub(m.enc.started), frac)) + "\n")
+		b.WriteString("\nOverall " + dimStyle.Render(fmt.Sprintf("%d files", m.enc.total)+m.skippedText()+etaText(m.now().Sub(m.enc.started)-m.pausedFor(), frac)) + "\n")
 		b.WriteString(m.bar.ViewAs(frac) + "\n\n")
 		if !m.enc.estimating && m.enc.plan != nil && m.enc.plan.NewRoot != "" {
 			b.WriteString(dimStyle.Render("Live dashboard: ") + "filecompare dashboard --serve " + engine.ShellArg(m.enc.plan.NewRoot) + "\n\n")
@@ -421,7 +450,20 @@ func (m Model) renderEncode(b *strings.Builder) {
 		} else if m.enc.estimating {
 			b.WriteString(help("esc", "stop the estimate (tested files stay in the cache)"))
 		} else {
-			b.WriteString(help("esc", "stop (the file in progress is discarded; finished files are kept)"))
+			if l := m.pauseLine(); l != "" {
+				b.WriteString(l + "\n")
+			}
+			if m.enc.pauseErr != nil {
+				b.WriteString(errStyle.Render("Pause: "+m.enc.pauseErr.Error()) + "\n")
+			}
+			keys := []string{"esc", "stop (the file in progress is discarded; finished files are kept)"}
+			if !m.enc.paused && m.enc.pauseAsked == "" {
+				keys = append(keys, "p", "pause after this file")
+				if engine.PauseNowSupported {
+					keys = append(keys, "P", "pause now")
+				}
+			}
+			b.WriteString(help(keys...))
 		}
 
 	case stepEncodeDone:
@@ -635,6 +677,73 @@ func (m *Model) stopKeyPressed(key string) {
 	case stopKey:
 		m.enc.stopKey = key
 	}
+}
+
+// notifySend shows a desktop notification; tests replace it.
+var notifySend = notify.Send
+
+// pauseKeyPressed asks for a pause, or calls it off: p after the file in
+// progress, P at once (where engine.PauseNowSupported). Either resumes a
+// paused run. The engine confirms with its events; the screen shows the
+// request straight away.
+func (m *Model) pauseKeyPressed(key string) {
+	if m.enc.plan == nil || m.enc.cancel == nil {
+		return
+	}
+	root := m.enc.plan.NewRoot
+	m.enc.pauseErr = nil
+	if m.enc.paused || m.enc.pauseAsked != "" {
+		m.enc.pauseErr = engine.ResumePause(root)
+		if m.enc.pauseErr == nil && !m.enc.paused {
+			m.enc.pauseAsked, m.enc.pauseBy = "", ""
+		}
+		return
+	}
+	mode := engine.PauseAfterFile
+	if key == "P" {
+		if !engine.PauseNowSupported {
+			m.enc.pauseErr = engine.ErrPauseNowUnsupported
+			return
+		}
+		mode = engine.PauseNow
+	}
+	if m.enc.pauseErr = engine.RequestPause(root, mode, "app"); m.enc.pauseErr == nil {
+		m.enc.pauseAsked, m.enc.pauseBy = mode, "app"
+	}
+}
+
+// pausedFor is the time paused so far, the pause going on included.
+func (m Model) pausedFor() time.Duration {
+	d := m.enc.pausedTotal
+	if m.enc.paused {
+		d += m.now().Sub(m.enc.pausedSince)
+	}
+	return d
+}
+
+// pauseLine says whether the run is paused or about to be, and how to
+// change that.
+func (m Model) pauseLine() string {
+	from := ""
+	if m.enc.pauseBy != "" {
+		from = " (asked from the " + m.enc.pauseBy + ")"
+		if m.enc.pauseBy == "app" {
+			from = ""
+		}
+	}
+	switch {
+	case m.enc.paused && m.enc.pausedAfter != "":
+		return warnStyle.Render("Paused after "+m.enc.pausedAfter+" since "+m.enc.pausedSince.Format("15:04")+from+".") + " " + help("p", "resume")
+	case m.enc.paused && m.enc.pausedWhere == "search":
+		return warnStyle.Render("Paused in the quality search since "+m.enc.pausedSince.Format("15:04")+from+".") + " " + help("p", "resume")
+	case m.enc.paused:
+		return warnStyle.Render("Paused: the "+m.enc.pausedWhere+" is frozen where it was, since "+m.enc.pausedSince.Format("15:04")+from+".") + " " + help("p", "resume")
+	case m.enc.pauseAsked == engine.PauseNow:
+		return warnStyle.Render("Pausing as soon as the sample in progress is done"+from+"…") + " " + help("p", "call off")
+	case m.enc.pauseAsked == engine.PauseAfterFile:
+		return warnStyle.Render("Pausing once this file is done"+from+".") + " " + help("p", "call off")
+	}
+	return ""
 }
 
 // skippedText is the files skipped so far and before the run, for the

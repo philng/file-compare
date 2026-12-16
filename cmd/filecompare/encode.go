@@ -266,13 +266,24 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 		st = tablestyle.Styler()
 	}
 	var tableFor *engine.EncodeJob // the file whose search table is printing
+	var paused time.Duration       // time paused so far, left out of the time left
+	var current *engine.EncodeJob
 	onEvent := func(e engine.EncodeEvent) {
+		switch e.Kind {
+		case engine.EncodeJobStarted:
+			current = e.Job
+		case engine.EncodePaused:
+			// Notify even when quiet: someone asked for this pause.
+			_ = notifySend(engine.PausedNotice(e, current))
+		case engine.EncodeResumed:
+			paused += e.Time
+		}
 		if *quiet {
 			return
 		}
 		prefix := fmt.Sprintf("[%d/%d]", e.Index, e.Total)
 		eta := ""
-		if left, ok := engine.Remaining(time.Since(started), (float64(e.Index-1)+e.Done)/float64(max(e.Total, 1))); ok {
+		if left, ok := engine.Remaining(time.Since(started)-paused, (float64(e.Index-1)+e.Done)/float64(max(e.Total, 1))); ok {
 			eta = "  " + engine.LeftText(left)
 		}
 		switch e.Kind {
@@ -325,6 +336,11 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprint(stdout, "\r\033[K")
 			}
 			fmt.Fprintf(stdout, "        %s\n", jobResult(e.Job))
+		case engine.EncodePauseRequest, engine.EncodePaused, engine.EncodeResumed:
+			if live {
+				fmt.Fprint(stdout, "\r\033[K")
+			}
+			fmt.Fprintf(stdout, "        %s\n", pauseText(e))
 		}
 	}
 	// Searches get a plain-text log of their tables beside the reports.
@@ -342,6 +358,7 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 		openSearchLog("Encode")
 		if !*quiet {
 			fmt.Fprintf(stdout, "Live dashboard: filecompare dashboard --serve %s\n", engine.ShellArg(plan.NewRoot))
+			fmt.Fprintf(stdout, "Pause:          filecompare pause %s  (after the file in progress; filecompare resume to carry on)\n", engine.ShellArg(plan.NewRoot))
 		}
 	}
 	runErr := engine.RunEncode(ctx, plan, engine.EncodeRunOptions{DryRun: *dryRun, Log: runLog, OnEvent: onEvent, SearchLog: searchLog, Version: currentVersion()})

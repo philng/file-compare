@@ -24,7 +24,7 @@ func TestDashboardServe(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	var out bytes.Buffer
 	done := make(chan error, 1)
-	go func() { done <- serveDashboard(ctx, ln, dir, &out) }()
+	go func() { done <- serveDashboard(ctx, ln, dir, engine.DashboardServeOptions{Control: true}, &out) }()
 	url := "http://" + ln.Addr().String() + "/"
 	get := func() string {
 		t.Helper()
@@ -75,6 +75,22 @@ func TestDisplayAddr(t *testing.T) {
 		a, _ := net.ResolveTCPAddr("tcp", in)
 		if got := displayAddr(a); got != want {
 			t.Errorf("%s: %s, want %s", in, got, want)
+		}
+	}
+}
+
+// Pause buttons only where only this computer can reach the page, unless
+// allowed.
+func TestControlOptions(t *testing.T) {
+	for _, tc := range []struct {
+		addr  string
+		allow bool
+		want  bool
+	}{{"127.0.0.1:8484", false, true}, {"[::1]:8484", false, true}, {"0.0.0.0:8484", false, false}, {"192.168.1.5:80", false, false}, {"0.0.0.0:8484", true, true}} {
+		a, _ := net.ResolveTCPAddr("tcp", tc.addr)
+		o := controlOptions(a, tc.allow)
+		if o.Control != tc.want || (!o.Control && !strings.Contains(o.ControlOffNote, "--allow-control")) {
+			t.Errorf("%s allow %v: %+v", tc.addr, tc.allow, o)
 		}
 	}
 }

@@ -698,6 +698,11 @@ func SummarizeVersion(v string, recs []TelemetryRecord) VersionSummary {
 // them it has a picker: all versions together, or one at a time, plus a
 // table comparing them.
 func DashboardPage(recs []TelemetryRecord, newRoot string, when time.Time) string {
+	return dashboardPage(recs, newRoot, when, "")
+}
+
+// dashboardPage is DashboardPage with top (HTML) under its heading.
+func dashboardPage(recs []TelemetryRecord, newRoot string, when time.Time, top string) string {
 	esc := html.EscapeString
 	var b strings.Builder
 	b.WriteString(HTMLHead("filecompare dashboard"))
@@ -705,6 +710,7 @@ func DashboardPage(recs []TelemetryRecord, newRoot string, when time.Time) strin
 	b.WriteString("<h1>filecompare dashboard</h1>\n")
 	all := AnalyzeTelemetry(recs)
 	fmt.Fprintf(&b, "<div class=\"meta\">%s · New: %s · %d runs recorded in %s (raw data, one JSON record per line)</div>\n", when.Format("2006-01-02 15:04:05"), esc(newRoot), all.Runs, TelemetryFile)
+	b.WriteString(top)
 	if all.Runs == 0 {
 		b.WriteString("<p class='empty'>No telemetry yet. Run an estimate or an encode into this folder and the dashboard fills in.</p></body></html>\n")
 		return b.String()
@@ -799,6 +805,10 @@ details{margin:.4rem 0 0}summary{cursor:pointer;color:#9198a1;font-size:.85rem}
 td.n{white-space:nowrap}
 .picker{margin:0 0 1rem;font-size:1rem}.picker select{font-size:1rem;background:#161b22;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:.25rem .5rem}
 section.ver h2.vh{border:0;font-size:1.4rem;margin-top:2rem}
+.run{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:.75rem 1rem;margin-bottom:1.5rem;display:flex;gap:1rem;align-items:center;flex-wrap:wrap}
+.run.paused{border-color:#9e6a03;background:#3b2e00;color:#f0d68a}.run form{margin:0}
+.run button{font-size:.95rem;background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:.35rem .8rem;cursor:pointer}
+.run button:hover{border-color:#8b949e}.run .note{color:#9198a1;font-size:.85rem}
 `
 
 // RenderDashboard is the dashboard page for one set of figures.

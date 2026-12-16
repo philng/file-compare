@@ -628,6 +628,15 @@ const (
 	// EncodeSearchNote explains a turn the search took between CRF tries
 	// (Stage): a change of speed and why, a result from the cache, a stop.
 	EncodeSearchNote
+	// EncodePauseRequest says a pause after the file in progress was
+	// asked for (Paused, by Note: "app", "dashboard", "command line") or
+	// called off (!Paused). See RequestPause.
+	EncodePauseRequest
+	// EncodePaused says the run paused between files, after the file
+	// named in Stage ("" if none was done yet), asked for by Note.
+	EncodePaused
+	// EncodeResumed says the run carries on after a pause of Time.
+	EncodeResumed
 )
 
 // EncodeEvent reports progress during RunEncode. Like Event it carries no
@@ -671,6 +680,10 @@ type EncodeEvent struct {
 	// EncodeStage and EncodeProgress: the search and the full encode
 	// together.
 	Done float64
+	// Paused is set on EncodePaused, and on an EncodePauseRequest that
+	// asks for a pause; Note says who asked.
+	Paused bool
+	Note   string
 }
 
 // EncodeRunOptions control RunEncode.
@@ -769,7 +782,14 @@ func CheckVMAF(ctx context.Context, ffmpeg string) error {
 func RunEncode(ctx context.Context, plan *EncodePlan, opts EncodeRunOptions) (runErr error) {
 	log := opts.Log
 	var tel *telemetryLog
+	var pause *pauseGate
+	var emitMu sync.Mutex // a frozen ffmpeg's watcher emits too
 	emit := func(e EncodeEvent) {
+		if e.Kind != EncodePauseRequest && e.Kind != EncodePaused && e.Kind != EncodeResumed {
+			pause.poll() // notices a pause asked for while a file runs
+		}
+		emitMu.Lock()
+		defer emitMu.Unlock()
 		logEncodeEvent(log, e)
 		opts.SearchLog.Event(e)
 		tel.event(e)
@@ -814,8 +834,18 @@ func RunEncode(ctx context.Context, plan *EncodePlan, opts EncodeRunOptions) (ru
 	}
 	logSkippedBefore(log, plan)
 	batch := loadBatchState(plan)
+	pause = startPause(plan.NewRoot, emit)
+	defer pause.close()
+	ctx = withPause(ctx, pause)
+	if tel != nil {
+		tel.pause = pause
+	}
 	for i, j := range todo {
 		ev := EncodeEvent{Index: i + 1, Total: len(todo), Job: j}
+		if i > 0 {
+			// Between files: pause here if asked to (see RequestPause).
+			_ = pause.wait(ctx, "between files", todo[i-1].Name()) // a stop while paused is handled below
+		}
 		if ctx.Err() != nil {
 			cancelRest(todo[i:])
 			return ctx.Err()
@@ -959,7 +989,7 @@ func prepareJob(ctx context.Context, plan *EncodePlan, j *EncodeJob) (EncodeOpti
 	}
 	probeStart := time.Now()
 	info, err := Probe(ctx, o.FFprobe, j.Source.Path)
-	defer func() { j.Stages.Probe += time.Since(probeStart) }() // with the HDR10 probe
+	defer func() { j.Stages.Probe += since(ctx, probeStart) }() // with the HDR10 probe
 	if err != nil {
 		return o, err
 	}
@@ -995,7 +1025,7 @@ func prepareJob(ctx context.Context, plan *EncodePlan, j *EncodeJob) (EncodeOpti
 // search's work folder (and j.reuse) still exists.
 func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *EncodeJob, log *safety.RunLog, emit func(EncodeEvent), afterSearch func(*EncodeJob) error) error {
 	start := time.Now()
-	defer func() { j.EncodeTime = time.Since(start) }()
+	defer func() { j.EncodeTime = since(ctx, start) }()
 	o, err := prepareJob(ctx, plan, j)
 	if err != nil || j.Status == EncodeSkipped {
 		return err
@@ -1046,7 +1076,7 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 		searchStart, searching := time.Now(), true
 		defer func() {
 			if searching { // the search ended early: an error or a skip
-				j.SearchTime += time.Since(searchStart)
+				j.SearchTime += since(ctx, searchStart)
 			}
 		}()
 		work, err := os.MkdirTemp("", "filecompare-encode-")
@@ -1102,7 +1132,7 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 			}
 			return nil
 		}
-		j.SearchTime += time.Since(searchStart)
+		j.SearchTime += since(ctx, searchStart)
 		searching = false
 	}
 	if afterSearch != nil {
@@ -1149,7 +1179,7 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 		}
 		redoStart := time.Now()
 		crf, err := redoSearch(ctx, o, plan, batch, j, emit)
-		j.SearchTime += time.Since(redoStart)
+		j.SearchTime += since(ctx, redoStart)
 		if err != nil {
 			_ = os.Remove(tmp)
 			return err
@@ -1217,8 +1247,8 @@ func encodeAndCheck(ctx context.Context, o EncodeOptions, j *EncodeJob, tmp stri
 	var percent float64
 	var speed string
 	encodeStart := time.Now()
-	defer func() { j.FullEncodeTime += time.Since(encodeStart) - checkTime }()
-	err := runFFmpeg(ctx, o.FFmpeg, args, func(line string) {
+	defer func() { j.FullEncodeTime += since(ctx, encodeStart) - checkTime }()
+	err := runFFmpeg(freezable(ctx, "encode"), o.FFmpeg, args, func(line string) {
 		key, val, _ := strings.Cut(line, "=")
 		switch key {
 		case "out_time_us":
@@ -1242,16 +1272,16 @@ func encodeAndCheck(ctx context.Context, o EncodeOptions, j *EncodeJob, tmp stri
 	}
 	verifyStart := time.Now()
 	err = verifyEncode(ctx, o.FFprobe, info, tmp)
-	j.Stages.Verify += time.Since(verifyStart)
-	checkTime += time.Since(verifyStart) // not part of the ffmpeg run
+	j.Stages.Verify += since(ctx, verifyStart)
+	checkTime += since(ctx, verifyStart) // not part of the ffmpeg run
 	if err != nil {
 		_ = os.Remove(tmp)
 		return nil, err
 	}
 	if o.TargetVMAF > 0 && o.CheckEvery > 0 {
 		checkStart := time.Now()
-		err := checkQuality(ctx, o, j, tmp, emit)
-		checkTime = time.Since(checkStart)
+		err := checkQuality(freezable(ctx, "quality check"), o, j, tmp, emit)
+		checkTime = since(ctx, checkStart)
 		j.CheckTime += checkTime
 		if err != nil {
 			_ = os.Remove(tmp)
@@ -1511,7 +1541,7 @@ func worthEncoding(ctx context.Context, o EncodeOptions, j *EncodeJob, emit func
 	if m < o.ThresholdPercent-closeCallPoints || wholeFileSample(o, j.Info) || j.ExtraSamples > 0 {
 		return false, nil
 	}
-	defer func(start time.Time) { j.Stages.Recheck += time.Since(start) }(time.Now())
+	defer func(start time.Time) { j.Stages.Recheck += since(ctx, start) }(time.Now())
 	work, err := os.MkdirTemp("", "filecompare-recheck-")
 	if err != nil {
 		return false, err
@@ -1780,6 +1810,8 @@ type SampleScore struct {
 }
 
 type searcher struct {
+	// ctx carries the run's pausing, whose time the stage timers leave out.
+	ctx     context.Context
 	o       EncodeOptions
 	info    *MediaInfo
 	samples []sample
@@ -2218,7 +2250,7 @@ func (s *searcher) rescore(ctx context.Context, crf int) (sampleResult, error) {
 		scored = append(scored, v)
 		if i < len(per) { // the encode is the same; the scores are now from every frame
 			per[i].VMAF, per[i].LowVMAF, per[i].Frames = mean(v), percentile(v, 5), len(v)
-			per[i].EncodeSec, per[i].VMAFSec = 0, time.Since(scoreStart).Seconds()
+			per[i].EncodeSec, per[i].VMAFSec = 0, since(ctx, scoreStart).Seconds()
 		}
 	}
 	r.perSample = per
@@ -2404,7 +2436,7 @@ func (s *searcher) ensureSamples() error {
 	start := time.Now()
 	smp, err := s.loadSamples()
 	if s.stages != nil {
-		s.stages.Extract += time.Since(start)
+		s.stages.Extract += since(s.ctx, start)
 	}
 	if err != nil {
 		return err
@@ -2521,7 +2553,7 @@ func (s *searcher) try(ctx context.Context, crf int) (sampleResult, error) {
 		s.stage(crf, i, false, 0)
 		start := time.Now()
 		err := runFFmpeg(ctx, s.o.FFmpeg, args, progressPercent(smp.seconds, func(pct float64) { s.stage(crf, i, false, pct) }))
-		encTook := time.Since(start)
+		encTook := since(ctx, start)
 		took += encTook
 		if err != nil {
 			return sampleResult{}, fmt.Errorf("encoding a sample at CRF %d: %w", crf, err)
@@ -2533,7 +2565,7 @@ func (s *searcher) try(ctx context.Context, crf int) (sampleResult, error) {
 		s.stage(crf, i, true, 0)
 		scoreStart := time.Now()
 		v, err := s.vmaf(ctx, enc, smp, s.subsample, func(pct float64) { s.stage(crf, i, true, pct) })
-		scoreTook := time.Since(scoreStart)
+		scoreTook := since(ctx, scoreStart)
 		if err != nil {
 			return sampleResult{}, err
 		}
@@ -2708,7 +2740,7 @@ func percentile(v []float64, p float64) float64 {
 func (s *searcher) vmaf(ctx context.Context, encoded string, smp sample, subsample int, report func(pct float64)) ([]float64, error) {
 	s.vmafRuns++
 	if s.stages != nil {
-		defer func(start time.Time) { s.stages.SampleVMAF += time.Since(start) }(time.Now())
+		defer func(start time.Time) { s.stages.SampleVMAF += since(ctx, start) }(time.Now())
 	}
 	return scoreVMAF(ctx, vmafRun{o: s.o, info: s.info, work: s.work, grain: s.grain,
 		log: fmt.Sprintf("vmaf%d.json", s.vmafRuns), encoded: encoded, ref: smp.path,
@@ -2865,8 +2897,23 @@ func runFFmpegIn(ctx context.Context, dir, ffmpeg string, args []string, onLine 
 	if err != nil {
 		return err
 	}
+	g := pauseOf(ctx)
+	where, canFreeze := ctx.Value(freezeKey{}).(string)
+	if !canFreeze {
+		where = "search"
+	}
+	// A pause at once holds the run here before ffmpeg starts.
+	if err := g.wait(ctx, where, ""); err != nil {
+		return err
+	}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("ffmpeg could not be started: %w", err)
+	}
+	if g != nil && canFreeze && PauseNowSupported {
+		stop := make(chan struct{})
+		watched := make(chan struct{})
+		go func() { defer close(watched); g.watch(cmd.Process, where, stop) }()
+		defer func() { close(stop); <-watched }()
 	}
 	sc := bufio.NewScanner(stdout)
 	for sc.Scan() {

@@ -33,7 +33,7 @@ Run `filecompare` with no arguments.
 
 4. **Read the results.** You see a summary, where the report was saved, and anything that needs a look. `enter` returns to the preview.
 
-5. **Encode from the app.** On the preview, `e` opens the encode screen. It lists what will be encoded and skipped, and the settings in use. `s` opens the settings, `t` estimates the whole folder's size and encoding time, and `v` adds clips to watch to that estimate (both below). `enter` starts. While it runs you see the search as a table, one row per CRF tried, and what it is doing right now (encoding or scoring a sample) with its own bar, then a bar for the encode; the overall bar covers both and shows the time left. `esc` (or `ctrl+c`) asks whether to stop, and `y` stops safely; any other key keeps it running, so a stray key can't end a long run. The report and run log say what stopped it. It skips files predicted to lose the comparison at the threshold in the settings. When it's done, the encode report is written into New and `enter` takes you to the comparison.
+5. **Encode from the app.** On the preview, `e` opens the encode screen. It lists what will be encoded and skipped, and the settings in use. `s` opens the settings, `t` estimates the whole folder's size and encoding time, and `v` adds clips to watch to that estimate (both below). `enter` starts. While it runs you see the search as a table, one row per CRF tried, and what it is doing right now (encoding or scoring a sample) with its own bar, then a bar for the encode; the overall bar covers both and shows the time left. `esc` (or `ctrl+c`) asks whether to stop, and `y` stops safely; any other key keeps it running, so a stray key can't end a long run. The report and run log say what stopped it. `p` pauses once the file in progress is done and `P` pauses at once (Linux and macOS); `p` again carries on (see [Pausing](#pausing)). It skips files predicted to lose the comparison at the threshold in the settings. When it's done, the encode report is written into New and `enter` takes you to the comparison.
 
 6. **Settings.** `s` on the preview or the encode screen opens one page with every setting, so the other screens keep only actions. `↑`/`↓` picks a setting and `←`/`→` (or `+`/`-`, or `enter` for on/off) changes it, with a line under the list saying what it does. `d` resets the encode settings to the preset's, and `esc` goes back.
 
@@ -202,7 +202,7 @@ Any option overrides the preset, e.g. `--preset small --speed 5`. The settings s
 
 From that log, each run rebuilds `filecompare-dashboard.html` in New. It's one self-contained page that works offline. `filecompare dashboard NEW` rebuilds it at any time, and `filecompare dashboard --serve NEW` serves it fresh on every reload (below).
 
-**While an encode runs**, watch it with `filecompare dashboard --serve NEW` (the encode prints the exact command when it starts, and the terminal UI shows it under the progress bars). A page opened from disk can't read other files, so instead this serves the dashboard at `http://127.0.0.1:8484/` and reads the log again every time you reload the page. It writes nothing, and runs until `Ctrl+C`. The running encode shows as *in progress* in the run table; a run that crashed stays *in progress* too, as nothing recorded its end. On a headless server, `--addr 0.0.0.0:8484` lets other computers open it (there's no password, so only do that on a network you trust). The HTML file itself is written once, when the run ends.
+**While an encode runs**, watch it (and [pause](#pausing) it) with `filecompare dashboard --serve NEW` (the encode prints the exact command when it starts, and the terminal UI shows it under the progress bars). A page opened from disk can't read other files, so instead this serves the dashboard at `http://127.0.0.1:8484/` and reads the log again every time you reload the page. It writes nothing, and runs until `Ctrl+C`. The running encode shows as *in progress* in the run table; a run that crashed stays *in progress* too, as nothing recorded its end. On a headless server, `--addr 0.0.0.0:8484` lets other computers open it (there's no password, so only do that on a network you trust). The HTML file itself is written once, when the run ends.
 
 **Versions.** When the log holds records from more than one filecompare version, the page opens on the latest version and has a picker at the top to show any other version on its own, or all of them together. Under the picker, *Versions side by side* compares each version's own runs: files encoded, AV1 size as a share of the originals, search time per file and its share of all time, how far the samples' predicted size and VMAF were from the finished file's (median), and how many checked files were short in the check (the whole file under the VMAF target, or its worst 5% under their floor). Records from a build without a version (`go run`, a local build) count as `dev`. The choice is kept in the address (`#show-v0`, `#show-all`), so a reload keeps it.
 
@@ -220,6 +220,25 @@ It shows:
 To make your own charts, load the log directly. DuckDB does it with `SELECT * FROM read_json('.filecompare-telemetry.jsonl')`, and pandas with `read_json(path, lines=True)`. Dry runs record nothing.
 
 It's safe to stop and restart. Each file is written under a hidden temporary name and only gets its real name when finished, `Ctrl+C` removes the half-written file, and a rerun skips everything already in New (or in Output, if you pass it).
+
+### Pausing
+
+Instead of stopping, you can pause an encode and carry on later without losing anything:
+
+- **Pause after this file** (every OS): the file in progress finishes, then the run waits before the next one.
+- **Pause now** (Linux and macOS only): the full encode or the quality check is frozen where it is and carries on from the same frame. During a quality search, the sample being encoded or scored finishes first, because its time decides the speed. On Windows this option isn't offered.
+
+Pause from any of these:
+
+| Where | Pause after this file | Pause now | Carry on |
+|---|---|---|---|
+| The app's encode screen | `p` | `P` | `p` |
+| A second terminal | `filecompare pause NEW` | `filecompare pause --now NEW` | `filecompare resume NEW` |
+| The served dashboard (`filecompare dashboard --serve NEW`) | **Pause after this file** | **Pause now** | **Resume** (or **Call off** while it's still waiting for the file) |
+
+When the run actually pauses, it shows a desktop notification (a Windows toast, Notification Center on macOS, `notify-send` on Linux; nothing on a headless server), and the app, the command line and the dashboard say it's paused, after which file and since when. Reload the dashboard to see it change. The time spent paused is left out of every time recorded (the report, the dashboard, the telemetry's `paused_seconds`) and out of the time left.
+
+A pause only applies to the encode running at the time. One asked for during the last file just ends with the run, and a pause left from a run that crashed is ignored by the next. Stopping while paused works as usual. How it works: the request is a small file, `.filecompare-pause` in New, which the run checks while it works; the run writes `.filecompare-paused` while paused. The dashboard's buttons only appear when it's served to this computer alone (the default address); with `--addr 0.0.0.0:…` add `--allow-control` to show them, since there's no password.
 
 ### Getting ffmpeg
 
