@@ -112,6 +112,14 @@ type EncodeOptions struct {
 	// source is added back on playback. Higher levels give stronger grain. A .filecompare-batch file can override it for a
 	// folder with grain=N|keep.
 	FilmGrain int
+	// TemporalFilter keeps SVT-AV1's temporal filtering on (the default).
+	// It blends neighbouring frames into the reference frames, which
+	// cleans up noise and grain for smaller files but smooths fine texture
+	// such as skin, and VMAF barely sees the loss: worth turning off for
+	// high-quality sources. A .filecompare-batch file can set it for a
+	// folder with temporal-filter=on|off. FilmGrainKeep always turns it
+	// off.
+	TemporalFilter bool
 	// KeyframeSeconds sets the keyframe interval, scaled to each file's
 	// frame rate (scene cuts still get their own keyframes).
 	KeyframeSeconds float64
@@ -173,7 +181,7 @@ func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 		Preset: 4, TargetVMAF: 93.5, LowVMAFMargin: 5, CRF: 30, MinCRF: 10, MaxCRF: 55,
 		CloseEnoughVMAF: 0.5, CloseEnoughLow: 1.5, SearchAim: 0.3, MaxEncodeRatio: 4, EncodeRatioPerGB: 2,
 		LeanBitsPerPixel: 0.05,
-		FilmGrain:        8, KeyframeSeconds: 10,
+		FilmGrain:        8, TemporalFilter: true, KeyframeSeconds: 10,
 		Samples: 2, SampleSeconds: 20, MaxSampleShare: DefaultMaxSampleShare, ThresholdPercent: DefaultThresholdPercent, Batch: true,
 		CheckEvery: DefaultCheckEvery,
 	}
@@ -288,6 +296,9 @@ func GrainLabel(g int) string {
 // Mode describes how quality is chosen, e.g. for a summary line.
 func (o EncodeOptions) Mode() string {
 	grain := GrainLabel(o.FilmGrain)
+	if !o.TemporalFilter && o.FilmGrain != FilmGrainKeep {
+		grain += ", temporal filtering off"
+	}
 	if o.TargetVMAF > 0 {
 		m := fmt.Sprintf("target VMAF %g, worst 5%% of frames ≥ %g (CRF %d–%d), speed %d, film grain %s", o.TargetVMAF, o.TargetVMAF-o.LowVMAFMargin, o.MinCRF, o.MaxCRF, o.Preset, grain)
 		if o.SearchAim > 0 {
@@ -330,6 +341,9 @@ type EncodeJob struct {
 	// Chosen settings, filled in as the job runs.
 	CRF       int
 	FilmGrain int
+	// TemporalFilter is the temporal-filtering setting used, after the
+	// folder's batch file.
+	TemporalFilter bool
 	// Speed is the SVT-AV1 preset used.
 	Speed int
 	// TimeRatio is the encode time predicted from the samples, as a
@@ -952,6 +966,7 @@ func prepareJob(ctx context.Context, plan *EncodePlan, j *EncodeJob) (EncodeOpti
 		}
 	}
 	j.CRF, j.FilmGrain, j.CRFFrom, j.Speed = o.CRF, o.FilmGrain, FromFixed, o.Preset
+	j.TemporalFilter = o.TemporalFilter
 	if note := tooLeanToEncode(o, j.Source.Size, info); note != "" {
 		j.Status, j.NotWorth, j.Note = EncodeSkipped, true, note
 	}
@@ -1457,10 +1472,11 @@ func videoArgs(o EncodeOptions, info *MediaInfo, crf, grain int) []string {
 	// Variance boost spends more bits on flat and dark areas, which keeps
 	// gradients from banding; VMAF barely sees banding, so the search
 	// alone wouldn't protect them.
-	// Temporal filtering is off: it blends neighbouring frames into the
-	// reference frames, which smooths fine texture such as skin, and VMAF
-	// barely notices.
-	params := "tune=0:enable-variance-boost=1:enable-tf=0"
+	// Temporal filtering, unless turned off (see TemporalFilter).
+	params := "tune=0:enable-variance-boost=1"
+	if !o.TemporalFilter || grain == FilmGrainKeep {
+		params += ":enable-tf=0"
+	}
 	if grain > 0 {
 		params += fmt.Sprintf(":film-grain=%d", grain)
 	}

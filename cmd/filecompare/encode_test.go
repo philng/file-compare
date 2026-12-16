@@ -135,14 +135,15 @@ func TestEncodeToggleAndPresets(t *testing.T) {
 		want []string
 		not  []string
 	}{
-		{"fixed crf turns search off", []string{"-crf", "27"}, []string{"-crf 27", "enable-tf=0:film-grain=8", "-preset 4"}, []string{"libvmaf"}},
+		{"fixed crf turns search off", []string{"-crf", "27"}, []string{"-crf 27", "enable-variance-boost=1:film-grain=8", "-preset 4"}, []string{"libvmaf", "enable-tf"}},
 		{"target 0 uses preset crf", []string{"-target-vmaf", "0"}, []string{"-crf 30"}, []string{"libvmaf"}},
 		{"small preset", []string{"-preset", "small", "-crf", "30"}, []string{"-preset 4", "film-grain=8"}, []string{"libvmaf"}},
-		{"override speed and grain", []string{"-preset", "small", "-speed", "8", "-film-grain", "0", "-crf", "30"}, []string{"-preset 8", "enable-variance-boost=1:enable-tf=0 "}, []string{"film-grain"}},
+		{"override speed and grain", []string{"-preset", "small", "-speed", "8", "-film-grain", "0", "-crf", "30"}, []string{"-preset 8", "enable-variance-boost=1 "}, []string{"film-grain", "enable-tf"}},
 		{"search", nil, []string{"libvmaf", "-preset 4"}, nil},
 		{"speed 6", []string{"-speed", "6", "-crf", "30"}, []string{"-preset 6"}, nil},
 		{"keep real grain", []string{"-film-grain", "keep", "-crf", "30"}, []string{"enable-tf=0"}, []string{"film-grain="}},
 		{"batch off", []string{"-batch=false"}, []string{"libvmaf"}, nil},
+		{"temporal filtering off", []string{"-temporal-filter=false", "-crf", "30"}, []string{"enable-variance-boost=1:enable-tf=0:film-grain=8"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base := t.TempDir()

@@ -222,6 +222,19 @@ var settingRows = []settingRow{
 		},
 	},
 	{
+		label: "Temporal filtering",
+		value: func(m Model) string {
+			if m.enc.opts.FilmGrain == engine.FilmGrainKeep {
+				return "off (keeping the real grain)"
+			}
+			return onOff(m.enc.opts.TemporalFilter)
+		},
+		hint: func(Model) string {
+			return "blends neighbouring frames: smaller files, but softer fine texture such as skin; turn it off for high-quality sources (a folder's .filecompare-batch temporal-filter= still wins)"
+		},
+		change: func(m *Model, _ int) { m.enc.opts.TemporalFilter = !m.enc.opts.TemporalFilter },
+	},
+	{
 		label: "Batch similar files",
 		value: func(m Model) string { return onOff(m.enc.opts.Batch) },
 		hint: func(Model) string {

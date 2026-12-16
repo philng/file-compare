@@ -159,6 +159,11 @@ func TestEncodeSettingsPage(t *testing.T) {
 	if m.enc.opts.FilmGrain != engine.FilmGrainKeep {
 		t.Errorf("grain %d", m.enc.opts.FilmGrain)
 	}
+	m = gotoSetting(t, m, "Temporal filtering")
+	m, _ = press(t, m, "enter")
+	if m.enc.opts.TemporalFilter || !strings.Contains(screen(m), "off (keeping the real grain)") {
+		t.Errorf("temporal filtering %v\n%s", m.enc.opts.TemporalFilter, screen(m))
+	}
 	m = gotoSetting(t, m, "Batch similar files")
 	m, _ = press(t, m, "enter")
 	m = gotoSetting(t, m, "Quality check")
@@ -172,7 +177,8 @@ func TestEncodeSettingsPage(t *testing.T) {
 	c := saved.Encode
 	if saved.EncodePreset != "small" || saved.EncodeTargetVMAF != 94 || c.LowVMAFMargin == nil || *c.LowVMAFMargin != 4.5 ||
 		c.MaxCRF == nil || *c.MaxCRF != 54 || c.MaxEncodeRatio == nil || *c.MaxEncodeRatio != 3.5 || c.Speed == nil || *c.Speed != 4 ||
-		c.FilmGrain == nil || *c.FilmGrain != engine.FilmGrainKeep || !c.BatchOff || c.CheckEvery == nil || *c.CheckEvery != 10 {
+		c.FilmGrain == nil || *c.FilmGrain != engine.FilmGrainKeep || !c.BatchOff || c.CheckEvery == nil || *c.CheckEvery != 10 ||
+		c.TemporalFilter == nil || *c.TemporalFilter {
 		t.Errorf("saved %+v %+v", saved, c)
 	}
 	m2 := f.encodeModel(t)

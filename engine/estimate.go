@@ -260,7 +260,9 @@ func whatIf(o EncodeOptions, b *batchState, est *EncodeEstimate) []WhatIfRow {
 			row.Groups++
 			best, failAbove := -1, -1
 			var sizes sampleSizes
-			points := b.pointsFor(j, o.encoderFingerprint(j.FilmGrain, j.Info))
+			oj := o
+			oj.TemporalFilter = j.TemporalFilter
+			points := b.pointsFor(j, oj.encoderFingerprint(j.FilmGrain, j.Info))
 			for _, p := range points {
 				if p.Speed != j.Speed || p.CRF < o.MinCRF || p.CRF > o.MaxCRF || p.VMAF < row.Target || p.LowVMAF < row.Floor {
 					continue

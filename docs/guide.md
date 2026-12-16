@@ -50,6 +50,7 @@ Run `filecompare` with no arguments.
    | Time budget per GB, cap | 2× per GB, 4× (6× on strict) | see the encode-time budget below; 0 turns either off |
    | Speed | slowest of 4, 6, 8 that fits | or one speed, 0–13, for every file |
    | Film grain | 8 | 0–50, or keep the real grain; a folder's `.filecompare-batch` `grain=` still wins |
+   | Temporal filtering | on | on or off; a folder's `.filecompare-batch` `temporal-filter=` still wins |
    | Batch similar files | on | |
    | Quality check | every 11th frame | 1 to 30, or off |
 
@@ -138,7 +139,9 @@ VMAF is the mean and the worst 5% of frames; size is predicted for the whole fil
 
 The speed doesn't change the quality, because the search reaches the target either way; a slower speed reaches it with a smaller file (speed 4 is a few percent smaller than 6, at about twice the time), which is why each file gets the slowest speed its budget allows. (Until 0.4.1 there was a `fast` preset at speed 6; `--speed 6` pins every file there.) VMAF 93 is hard to tell from the original on a TV; strict, or a higher `--target-vmaf`, gives more headroom.
 
-All presets use film grain 8 and also turn on SVT-AV1's variance boost, which gives flat and dark areas (skies, walls, night scenes) more bits so gradients don't band. VMAF barely notices banding, so the search alone wouldn't protect those scenes. It costs a few percent of size. Temporal filtering is turned off too: SVT-AV1 normally blends neighbouring frames into its reference frames, which smooths fine texture such as skin, fabric and hair, and VMAF barely notices the loss. Keeping it off costs a little size at the same VMAF.
+All presets use film grain 8 and also turn on SVT-AV1's variance boost, which gives flat and dark areas (skies, walls, night scenes) more bits so gradients don't band. VMAF barely notices banding, so the search alone wouldn't protect those scenes. It costs a few percent of size.
+
+**Temporal filtering** is on by default. SVT-AV1 blends neighbouring frames into its reference frames, which cleans up noise and grain and gives smaller files, but it also smooths fine texture such as skin, fabric and hair, and VMAF barely notices the loss. That matters most for high-quality sources, so turn it off for those: `--temporal-filter=false`, the Temporal filtering setting in the app, or `temporal-filter=off` in a folder's `.filecompare-batch` file (and `temporal-filter=on` to turn it back on for a subfolder). Off costs a little size at the same VMAF. `--film-grain keep` always turns it off.
 
 **Estimate the whole folder first.** Add `--estimate` to the dry run to see what a run would save and how long it would take:
 
@@ -166,6 +169,7 @@ Any option overrides the preset, e.g. `--preset small --speed 5`. The settings s
 | `--crf N` | fixed CRF for every file, turns the search off |
 | `--speed N` | SVT-AV1 preset 0–13 for every file, lower is slower and smaller (default: the slowest of 4, 6 and 8 that fits each file's budget) |
 | `--film-grain N\|keep` | film-grain synthesis level 0–50, or keep the real grain |
+| `--temporal-filter=false` | turn SVT-AV1's temporal filtering off: keeps more fine texture for a little more size (on by default) |
 | `--low-vmaf-margin N` | worst 5% of frames must reach target − N (default 5) |
 | `--min-crf`, `--max-crf` | range the search may choose from (10–55; SVT-AV1 goes up to 63) |
 | `--samples N`, `--sample-seconds S` | how much is test-encoded per file (2 × 20 s) |

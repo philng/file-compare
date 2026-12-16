@@ -36,10 +36,12 @@ type EncodeChanges struct {
 	MaxEncodeRatio   *float64 `json:"max_encode_ratio,omitempty"`
 	EncodeRatioPerGB *float64 `json:"encode_ratio_per_gb,omitempty"`
 	// Speed fixes every file's speed; nil picks the slowest that fits.
-	Speed      *int `json:"speed,omitempty"`
-	FilmGrain  *int `json:"film_grain,omitempty"`
-	CheckEvery *int `json:"check_every,omitempty"`
-	BatchOff   bool `json:"batch_off,omitempty"`
+	Speed     *int `json:"speed,omitempty"`
+	FilmGrain *int `json:"film_grain,omitempty"`
+	// TemporalFilter is set when it differs from the preset (on).
+	TemporalFilter *bool `json:"temporal_filter,omitempty"`
+	CheckEvery     *int  `json:"check_every,omitempty"`
+	BatchOff       bool  `json:"batch_off,omitempty"`
 }
 
 // EncodePresetOrDefault is the saved preset, or small.
@@ -79,6 +81,9 @@ func (s Settings) EncodeOptions(p engine.EncodePreset) engine.EncodeOptions {
 		o.Preset, o.FixedSpeed = *c.Speed, true
 	}
 	setI(&o.FilmGrain, c.FilmGrain)
+	if c.TemporalFilter != nil {
+		o.TemporalFilter = *c.TemporalFilter
+	}
 	setI(&o.CheckEvery, c.CheckEvery)
 	o.Batch = o.Batch && !c.BatchOff
 	o.MinCRF = min(o.MinCRF, o.MaxCRF)
@@ -105,6 +110,7 @@ func (s *Settings) SetEncode(p engine.EncodePreset, o engine.EncodeOptions) {
 		MaxEncodeRatio:   diff(o.MaxEncodeRatio, d.MaxEncodeRatio),
 		EncodeRatioPerGB: diff(o.EncodeRatioPerGB, d.EncodeRatioPerGB),
 		FilmGrain:        diff(o.FilmGrain, d.FilmGrain),
+		TemporalFilter:   diff(o.TemporalFilter, d.TemporalFilter),
 		CheckEvery:       diff(o.CheckEvery, d.CheckEvery),
 		BatchOff:         !o.Batch,
 	}
