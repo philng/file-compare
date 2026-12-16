@@ -31,7 +31,7 @@ func TestQualityCheckScoresWholeFile(t *testing.T) {
 	src := filepath.Join(o, "a.mkv")
 	makeVideoFile(t, src, 110, 100000)
 	opts, cmds := fakeOptions(t, fakeDefaults())
-	if opts.CheckEvery != 10 {
+	if opts.CheckEvery != 11 {
 		t.Fatalf("default CheckEvery %d", opts.CheckEvery)
 	}
 	plan := runFake(t, o, n, opts)
@@ -56,7 +56,7 @@ func TestQualityCheckScoresWholeFile(t *testing.T) {
 	if len(inputs) != 2 || inputs[1] != src || !strings.HasSuffix(inputs[0], ".filecompare-partial") {
 		t.Errorf("check inputs %v", inputs)
 	}
-	if f := argValue(c, "-lavfi"); !strings.Contains(f, "n_subsample=10") || !strings.Contains(f, fmt.Sprintf("[1:v:%d]split", j.Info.VideoIndex)) {
+	if f := argValue(c, "-lavfi"); !strings.Contains(f, "n_subsample=11") || !strings.Contains(f, fmt.Sprintf("[1:v:%d]split", j.Info.VideoIndex)) {
 		t.Errorf("check filter %s", f)
 	}
 	if !strings.Contains(opts.Mode(), "each encode checked on every 11th frame") {
@@ -145,7 +145,7 @@ func TestQualityCheckFlagsShortFile(t *testing.T) {
 	_ = htmlPath
 	b, _ := os.ReadFile(csvPath)
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
-	if !strings.Contains(lines[0], "check_vmaf,check_vmaf_worst_5_percent,check_every,check_short") || !strings.Contains(lines[1], ",10,true,") {
+	if !strings.Contains(lines[0], "check_vmaf,check_vmaf_worst_5_percent,check_every,check_short") || !strings.Contains(lines[1], ",11,true,") {
 		t.Errorf("CSV:\n%s", b)
 	}
 }
