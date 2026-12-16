@@ -31,7 +31,7 @@ import (
 type EncodePreset string
 
 const (
-	// PresetSmall is the default: the smallest file that reaches VMAF 93.5,
+	// PresetSmall is the default: the smallest file that reaches VMAF 93,
 	// at the slowest speed of 4, 6 and 8 that fits the file's time budget.
 	PresetSmall EncodePreset = "small"
 	// PresetStrict is small with a higher minimum, VMAF 94, and more
@@ -51,7 +51,7 @@ func (p EncodePreset) Describe() string {
 	case PresetStrict:
 		return "small with a higher bar: VMAF 94 minimum, time budget up to 6× the running time"
 	default:
-		return "smallest file at VMAF 93.5 or better, film grain 8, at the slowest speed of 4, 6 or 8 that fits the file's time budget (2.5× the running time up to 1.25 GB, up to 4× from 2 GB)"
+		return "smallest file at VMAF 93 or better, film grain 8, at the slowest speed of 4, 6 or 8 that fits the file's time budget (2.5× the running time up to 1.25 GB, up to 4× from 2 GB)"
 	}
 }
 
@@ -84,12 +84,12 @@ type EncodeOptions struct {
 	// target by less than this, instead of testing its neighbours.
 	CloseEnoughVMAF float64
 	// CloseEnoughLow also ends the search at a passing CRF whose worst 5%
-	// is within this of its floor (90 or below for a floor of 88.5, by
+	// is within this of its floor (89.5 or below for a floor of 88, by
 	// default), however far its mean is above the target: pushing the
 	// CRF higher would cost the worst frames more. 0 turns it off.
 	CloseEnoughLow float64
 	// SearchAim is how far above the target the search's guesses aim
-	// (93.8 by default, the upper part of the close-enough stop's 93.5–94), so
+	// (93.3 by default, the upper part of the close-enough stop's 93–93.5), so
 	// its picks tend to land in the upper part of the tolerance, leaving
 	// room for the samples rating the file slightly higher than the whole
 	// of it scores. Any try reaching the target still passes.
@@ -178,7 +178,7 @@ func DefaultEncodeOptions() EncodeOptions {
 func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 	o := EncodeOptions{
 		FFmpeg: "ffmpeg", FFprobe: "ffprobe",
-		Preset: 4, TargetVMAF: 93.5, LowVMAFMargin: 5, CRF: 30, MinCRF: 10, MaxCRF: 55,
+		Preset: 4, TargetVMAF: 93, LowVMAFMargin: 5, CRF: 30, MinCRF: 10, MaxCRF: 55,
 		CloseEnoughVMAF: 0.5, CloseEnoughLow: 1.5, SearchAim: 0.3, MaxEncodeRatio: 4, EncodeRatioPerGB: 2,
 		LeanBitsPerPixel: 0.05,
 		FilmGrain:        8, TemporalFilter: true, KeyframeSeconds: 10,

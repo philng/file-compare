@@ -196,7 +196,7 @@ func TestPercentile(t *testing.T) {
 // close enough, however far its mean is above the target: the search
 // doesn't push the worst frames lower for a slightly smaller file.
 func TestCloseEnoughOnWorstFrames(t *testing.T) {
-	if d := DefaultEncodeOptions(); d.CloseEnoughLow != 1.5 || d.TargetVMAF-d.LowVMAFMargin+d.CloseEnoughLow != 90 {
+	if d := DefaultEncodeOptions(); d.CloseEnoughLow != 1.5 || d.TargetVMAF-d.LowVMAFMargin+d.CloseEnoughLow != 89.5 {
 		t.Errorf("default %g: stops at a worst 5%% of %g", d.CloseEnoughLow, d.TargetVMAF-d.LowVMAFMargin+d.CloseEnoughLow)
 	}
 	base := t.TempDir()

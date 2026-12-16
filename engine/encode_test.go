@@ -89,7 +89,7 @@ func fixedCRF(crf int) EncodeOptions {
 
 func TestPresets(t *testing.T) {
 	c, err := EncodeOptionsFor(PresetSmall)
-	if err != nil || c.Preset != 4 || c.FixedSpeed || c.TargetVMAF != 93.5 || c.FilmGrain != 8 || c.KeyframeSeconds != 10 ||
+	if err != nil || c.Preset != 4 || c.FixedSpeed || c.TargetVMAF != 93 || c.FilmGrain != 8 || c.KeyframeSeconds != 10 ||
 		c.MaxEncodeRatio != 4 || c.EncodeRatioPerGB != 2 || c.MinCRF != 10 || c.MaxCRF != 55 || !reflect.DeepEqual(c, DefaultEncodeOptions()) {
 		t.Errorf("small = %+v, %v", c, err)
 	}
@@ -686,40 +686,40 @@ func TestSearchReachesAboveOldCap(t *testing.T) {
 	}
 }
 
-// Any try reaching the target (93.5 by default) passes, but the
-// search's guesses aim SearchAim above it (93.8), the upper part of the
-// close-enough range 93.5–94.
+// Any try reaching the target (93 by default) passes, but the
+// search's guesses aim SearchAim above it (93.3), the upper part of the
+// close-enough range 93–93.5.
 func TestSearchAim(t *testing.T) {
 	d := DefaultEncodeOptions()
-	if d.TargetVMAF != 93.5 || d.SearchAim != 0.3 || d.Samples != 2 || d.CheckEvery != 11 || d.CloseEnoughVMAF != 0.5 || d.TargetVMAF-d.LowVMAFMargin != 88.5 {
+	if d.TargetVMAF != 93 || d.SearchAim != 0.3 || d.Samples != 2 || d.CheckEvery != 11 || d.CloseEnoughVMAF != 0.5 || d.TargetVMAF-d.LowVMAFMargin != 88 {
 		t.Errorf("defaults: target %g, aim %g, %d samples, check every %d, close enough %g", d.TargetVMAF, d.SearchAim, d.Samples, d.CheckEvery, d.CloseEnoughVMAF)
 	}
-	if m := d.Mode(); !strings.Contains(m, "target VMAF 93.5") || !strings.Contains(m, "search aiming for VMAF 93.8") {
+	if m := d.Mode(); !strings.Contains(m, "target VMAF 93,") || !strings.Contains(m, "search aiming for VMAF 93.3") {
 		t.Errorf("mode %q", m)
 	}
-	// VMAF falls 0.5 per CRF from 95 at CRF 20: 93.5 is reached up to
-	// CRF 23, 93.8 at CRF 22.4.
+	// VMAF falls 0.5 per CRF from 94.5 at CRF 20: 93 is reached up to
+	// CRF 23, 93.3 at CRF 22.4.
 	line := func(crf int) sampleResult {
-		v := 95 - 0.5*float64(crf-20)
+		v := 94.5 - 0.5*float64(crf-20)
 		return sampleResult{vmaf: v, low: v - 2}
 	}
 	s := &searcher{o: d, tried: map[int]sampleResult{20: line(20), 26: line(26)}}
 	if crf, _ := s.guess(21, 25, 0, false); crf != 22 {
-		t.Errorf("interpolated guess with the aim: CRF %d, want 22 (VMAF 94.0)", crf)
+		t.Errorf("interpolated guess with the aim: CRF %d, want 22 (VMAF 93.5)", crf)
 	}
 	s.o.SearchAim = 0
 	if crf, _ := s.guess(21, 25, 0, false); crf != 23 {
-		t.Errorf("interpolated guess without the aim: CRF %d, want 23 (VMAF 93.5)", crf)
+		t.Errorf("interpolated guess without the aim: CRF %d, want 23 (VMAF 93)", crf)
 	}
 	// All failed: the guess aims past the aim, for a pass.
 	s.o.SearchAim = d.SearchAim
 	s.tried = map[int]sampleResult{26: line(26)}
 	if !s.passes(line(23)) || s.passes(line(24)) {
-		t.Error("anything from 93.5 passes")
+		t.Error("anything from 93 passes")
 	}
 	// A pass just over the target is still a pass, and close enough.
-	if r := (sampleResult{vmaf: 93.51, low: 89}); !s.passes(r) || s.slack(r) > d.CloseEnoughVMAF {
-		t.Errorf("93.51 passes: %v, slack %g", s.passes(r), s.slack(r))
+	if r := (sampleResult{vmaf: 93.01, low: 89}); !s.passes(r) || s.slack(r) > d.CloseEnoughVMAF {
+		t.Errorf("93.01 passes: %v, slack %g", s.passes(r), s.slack(r))
 	}
 
 	run := func(aim float64) *EncodeJob {
