@@ -67,6 +67,9 @@ const (
 	// EnvHardVMAFDrop: samples a redo took at the hardest stretches
 	// (named hard*) score this much lower (0).
 	EnvHardVMAFDrop = "FAKEFF_HARD_VMAF_DROP"
+	// EnvSampleSpread: search samples (named sampleN) score this much
+	// apart, odd ones half of it higher, even ones half of it lower (0).
+	EnvSampleSpread = "FAKEFF_SAMPLE_SPREAD"
 )
 
 // Enabled reports whether this process should act as the fake.
@@ -144,6 +147,12 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		dip := envFloat(EnvVMAFDip, 2)
 		if strings.HasSuffix(inputs[0], ".filecompare-partial") {
 			dip = envFloat(EnvFullVMAFDip, dip)
+		}
+		var idx int
+		if len(inputs) > 1 {
+			if _, err := fmt.Sscanf(filepath.Base(inputs[1]), "sample%d.mkv", &idx); err == nil {
+				score += envFloat(EnvSampleSpread, 0) * (float64(idx%2) - 0.5)
+			}
 		}
 		if len(inputs) > 1 && strings.HasPrefix(filepath.Base(inputs[1]), "hard") {
 			score -= envFloat(EnvHardVMAFDrop, 0)
