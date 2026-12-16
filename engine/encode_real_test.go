@@ -100,8 +100,10 @@ func TestRealFFmpegTargetQuality(t *testing.T) {
 	opts.AlwaysEncode = true
 	opts.FixedSpeed = true // see TestRealFFmpegTargetQuality
 	// Every 10th frame of a 3-second clip is 8 frames: too few to agree
-	// with the search's every-frame score. Every 2nd is enough.
-	opts.CheckEvery = 2
+	// with the search's every-frame score. Every 3rd is enough. An even
+	// step would only see every other frame of SVT-AV1's hierarchy and,
+	// with temporal filtering off, score about 2 points high.
+	opts.CheckEvery = 3
 	base := t.TempDir()
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	makeVideo(t, filepath.Join(o, "clip.mp4"), "3")
