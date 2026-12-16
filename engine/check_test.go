@@ -39,7 +39,7 @@ func TestQualityCheckScoresWholeFile(t *testing.T) {
 	if j.Status != EncodeDone {
 		t.Fatalf("%s %s", j.Status, j.Note)
 	}
-	if j.CheckedEvery != 10 || j.CheckShort || j.CheckVMAF < opts.TargetVMAF {
+	if j.CheckedEvery != 11 || j.CheckShort || j.CheckVMAF < opts.TargetVMAF {
 		t.Errorf("check: every %d, VMAF %.2f / %.2f, short %v", j.CheckedEvery, j.CheckVMAF, j.CheckLowVMAF, j.CheckShort)
 	}
 	checks := checkCmds(cmds())
