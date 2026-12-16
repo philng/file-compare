@@ -691,7 +691,7 @@ func TestSearchReachesAboveOldCap(t *testing.T) {
 // can't reach the margin is searched for the target itself.
 func TestSampleMargin(t *testing.T) {
 	d := DefaultEncodeOptions()
-	if d.SampleMargin != 0.2 || d.Samples != 2 || d.CheckEvery != 10 || d.CloseEnoughVMAF != 0.5 {
+	if d.SampleMargin != 0.2 || d.Samples != 2 || d.CheckEvery != 11 || d.CloseEnoughVMAF != 0.5 {
 		t.Errorf("defaults: margin %g, %d samples, check every %d, close enough %g", d.SampleMargin, d.Samples, d.CheckEvery, d.CloseEnoughVMAF)
 	}
 	if m := d.Mode(); !strings.Contains(m, "samples aiming for VMAF 93.2–93.5") {

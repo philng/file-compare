@@ -24,14 +24,14 @@ func checkCmds(cmds [][]string) [][]string {
 }
 
 // By default every finished encode is scored against its original on
-// every 10th frame, and a file that matches the search passes.
+// every 11th frame, and a file that matches the search passes.
 func TestQualityCheckScoresWholeFile(t *testing.T) {
 	base := t.TempDir()
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	src := filepath.Join(o, "a.mkv")
 	makeVideoFile(t, src, 110, 100000)
 	opts, cmds := fakeOptions(t, fakeDefaults())
-	if opts.CheckEvery != 10 {
+	if opts.CheckEvery != 11 {
 		t.Fatalf("default CheckEvery %d", opts.CheckEvery)
 	}
 	plan := runFake(t, o, n, opts)
@@ -39,7 +39,7 @@ func TestQualityCheckScoresWholeFile(t *testing.T) {
 	if j.Status != EncodeDone {
 		t.Fatalf("%s %s", j.Status, j.Note)
 	}
-	if j.CheckedEvery != 10 || j.CheckShort || j.CheckVMAF < opts.TargetVMAF {
+	if j.CheckedEvery != 11 || j.CheckShort || j.CheckVMAF < opts.TargetVMAF {
 		t.Errorf("check: every %d, VMAF %.2f / %.2f, short %v", j.CheckedEvery, j.CheckVMAF, j.CheckLowVMAF, j.CheckShort)
 	}
 	checks := checkCmds(cmds())
@@ -56,13 +56,13 @@ func TestQualityCheckScoresWholeFile(t *testing.T) {
 	if len(inputs) != 2 || inputs[1] != src || !strings.HasSuffix(inputs[0], ".filecompare-partial") {
 		t.Errorf("check inputs %v", inputs)
 	}
-	if f := argValue(c, "-lavfi"); !strings.Contains(f, "n_subsample=10") || !strings.Contains(f, fmt.Sprintf("[1:v:%d]split", j.Info.VideoIndex)) {
+	if f := argValue(c, "-lavfi"); !strings.Contains(f, "n_subsample=11") || !strings.Contains(f, fmt.Sprintf("[1:v:%d]split", j.Info.VideoIndex)) {
 		t.Errorf("check filter %s", f)
 	}
-	if !strings.Contains(opts.Mode(), "each encode checked on every 10th frame") {
+	if !strings.Contains(opts.Mode(), "each encode checked on every 11th frame") {
 		t.Errorf("mode %q", opts.Mode())
 	}
-	if line := SearchResultLine(j); !strings.Contains(line, "checked on every 10th frame: VMAF") || strings.Contains(line, "SHORT") {
+	if line := SearchResultLine(j); !strings.Contains(line, "checked on every 11th frame: VMAF") || strings.Contains(line, "SHORT") {
 		t.Errorf("result line %q", line)
 	}
 }
@@ -125,7 +125,7 @@ func TestQualityCheckFlagsShortFile(t *testing.T) {
 	if !j.CheckShort || j.CheckVMAF >= opts.TargetVMAF {
 		t.Errorf("check: VMAF %.2f, short %v", j.CheckVMAF, j.CheckShort)
 	}
-	if !strings.Contains(j.Note, "Quality check (every 10th frame) fell short") {
+	if !strings.Contains(j.Note, "Quality check (every 11th frame) fell short") {
 		t.Errorf("note %q", j.Note)
 	}
 	if s := SummarizeEncode(plan); s.CheckShort != 1 {
@@ -145,7 +145,7 @@ func TestQualityCheckFlagsShortFile(t *testing.T) {
 	_ = htmlPath
 	b, _ := os.ReadFile(csvPath)
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
-	if !strings.Contains(lines[0], "check_vmaf,check_vmaf_worst_5_percent,check_every,check_short") || !strings.Contains(lines[1], ",10,true,") {
+	if !strings.Contains(lines[0], "check_vmaf,check_vmaf_worst_5_percent,check_every,check_short") || !strings.Contains(lines[1], ",11,true,") {
 		t.Errorf("CSV:\n%s", b)
 	}
 }
@@ -278,7 +278,7 @@ func TestRedosAreCapped(t *testing.T) {
 	if j.Status != EncodeDone || j.Redos != maxRedos || len(fullEncodes(cmds())) != maxRedos+1 || !j.CheckShort {
 		t.Fatalf("%s, redos %d, %d encodes, short %v: %s", j.Status, j.Redos, len(fullEncodes(cmds())), j.CheckShort, j.Note)
 	}
-	if !strings.Contains(j.Note, "Redo 2:") || !strings.Contains(j.Note, "Quality check (every 10th frame) fell short") {
+	if !strings.Contains(j.Note, "Redo 2:") || !strings.Contains(j.Note, "Quality check (every 11th frame) fell short") {
 		t.Errorf("note %q", j.Note)
 	}
 }
@@ -363,5 +363,13 @@ func TestUnreachableMarginFallsBack(t *testing.T) {
 	}
 	if j := plan.Jobs[2]; !fellBack || j.Status != EncodeDone {
 		t.Errorf("fell back %v; e3 %s: %s", fellBack, j.Status, j.Note)
+	}
+}
+
+// An even step would skip every odd frame, which in SVT-AV1's hierarchy
+// are the least important ones, and score the file high.
+func TestDefaultCheckEveryIsOdd(t *testing.T) {
+	if DefaultCheckEvery%2 == 0 || DefaultEncodeOptions().CheckEvery != DefaultCheckEvery {
+		t.Errorf("DefaultCheckEvery %d", DefaultCheckEvery)
 	}
 }

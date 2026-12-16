@@ -121,7 +121,7 @@ func SearchResultLine(j *EncodeJob) string {
 }
 
 // CheckText describes a finished file's quality check, e.g. "checked on
-// every 10th frame: VMAF 93.41, worst 5% 89.20", or "" if it wasn't checked.
+// every 11th frame: VMAF 93.41, worst 5% 89.20", or "" if it wasn't checked.
 func CheckText(j *EncodeJob) string {
 	if j.CheckedEvery <= 0 {
 		return ""

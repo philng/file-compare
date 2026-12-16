@@ -79,7 +79,7 @@ func TestEncodeCommand(t *testing.T) {
 		t.Fatalf("exit %d: %s\n%s", code, stderr.String(), stdout.String())
 	}
 	s := stdout.String()
-	for _, want := range []string{"target VMAF 93", "CRF  speed    VMAF  worst 5%", " 30      4   93.00     91.00", "→  30      4   93.00", "Encoded: CRF 30 (search), VMAF 93.0", "checked on every 10th frame: VMAF 93.00, worst 5% 91.00", "Encoded:        1", "Skipped:        1"} {
+	for _, want := range []string{"target VMAF 93", "CRF  speed    VMAF  worst 5%", " 30      4   93.00     91.00", "→  30      4   93.00", "Encoded: CRF 30 (search), VMAF 93.0", "checked on every 11th frame: VMAF 93.00, worst 5% 91.00", "Encoded:        1", "Skipped:        1"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in:\n%s", want, s)
 		}
@@ -443,7 +443,7 @@ func TestEncodeQualityCheck(t *testing.T) {
 		want, lack []string
 	}{
 		{nil, "2", []string{"↳ CRF 30 fell short on the whole file (VMAF 91.00", "Redo 1: CRF 30 scored VMAF 91.00", "Redone:         1"}, []string{"SHORT OF THE TARGET", "Short in check"}},
-		{nil, "40", []string{"checked on every 10th frame: VMAF 53.00", "SHORT OF THE TARGET", "Short in check: 1"}, []string{"Redone:"}},
+		{nil, "40", []string{"checked on every 11th frame: VMAF 53.00", "SHORT OF THE TARGET", "Short in check: 1"}, []string{"Redone:"}},
 		{[]string{"-check-every", "0"}, "2", nil, []string{"checked on", "Short in check"}},
 		{[]string{"-check-every", "1"}, "0", []string{"checked on every frame: VMAF 93.00"}, []string{"Short in check"}},
 	} {
