@@ -314,7 +314,7 @@ func (g *groupChoice) start() int {
 func (o EncodeOptions) fingerprint() string {
 	return fmt.Sprintf("v10 vmaf=%g low=%g crf=%d-%d speed=%d grain=%d kf=%g samples=%dx%g close=%g ratio=%g pergb=%g",
 		o.TargetVMAF, o.LowVMAFMargin, o.MinCRF, o.MaxCRF, o.Preset, o.FilmGrain, o.KeyframeSeconds, o.Samples, o.SampleSeconds,
-		o.CloseEnoughVMAF, o.MaxEncodeRatio, o.EncodeRatioPerGB) + fmt.Sprintf(" fixed=%v share=%g aim=%g", o.FixedSpeed, o.MaxSampleShare, o.SearchAim)
+		o.CloseEnoughVMAF, o.MaxEncodeRatio, o.EncodeRatioPerGB) + fmt.Sprintf(" fixed=%v share=%g aim=%g lowclose=%g", o.FixedSpeed, o.MaxSampleShare, o.SearchAim, o.CloseEnoughLow)
 }
 
 func loadBatchState(plan *EncodePlan) *batchState {

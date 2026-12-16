@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -25,6 +26,7 @@ func TestWorstFramesMustPassToo(t *testing.T) {
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000)
 	opts, _ := fakeOptions(t, fakeDefaults())
+	opts.CloseEnoughLow = 0 // the search goes on to the highest passing CRF
 	// The mean reaches 95 at CRF 30, but one frame in 20 is 8 points lower,
 	// so the worst 5% only reach 90 (95 - margin 5) at CRF 24.
 	t.Setenv(fakeff.EnvVMAFDip, "8")
@@ -184,5 +186,41 @@ func TestPercentile(t *testing.T) {
 	}
 	if mean(nil) != 0 || percentile(nil, 5) != 0 {
 		t.Error("empty")
+	}
+}
+
+// A pass whose worst 5% is already within CloseEnoughLow of its floor is
+// close enough, however far its mean is above the target: the search
+// doesn't push the worst frames lower for a slightly smaller file.
+func TestCloseEnoughOnWorstFrames(t *testing.T) {
+	if d := DefaultEncodeOptions(); d.CloseEnoughLow != 1.5 || d.TargetVMAF-d.LowVMAFMargin+d.CloseEnoughLow != 90 {
+		t.Errorf("default %g: stops at a worst 5%% of %g", d.CloseEnoughLow, d.TargetVMAF-d.LowVMAFMargin+d.CloseEnoughLow)
+	}
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000)
+	opts, _ := fakeOptions(t, fakeDefaults())
+	opts.CloseEnoughLow = 1.5
+	t.Setenv(fakeff.EnvVMAFDip, "8") // as above: CRF 22 is mean 99, worst frames 91
+	var notes []string
+	tries := 0
+	plan, _ := BuildEncodePlan(o, n, "", opts)
+	if err := RunEncode(context.Background(), plan, EncodeRunOptions{OnEvent: func(e EncodeEvent) {
+		switch {
+		case e.Kind == EncodeSearchStep && strings.HasPrefix(e.Why, "start"):
+			tries++
+		case e.Kind == EncodeSearchNote:
+			notes = append(notes, e.Stage)
+		}
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if j := plan.Jobs[0]; j.Status != EncodeDone || j.CRF != 22 || tries != 1 {
+		t.Errorf("%s CRF %d after %d tries, want 22 at once: %s", j.Status, j.CRF, tries, j.Note)
+	}
+	if !slices.ContainsFunc(notes, func(s string) bool {
+		return strings.Contains(s, "CRF 22 passes with its worst 5% at 91.00, within 1.5 of the 90 floor: close enough")
+	}) {
+		t.Errorf("notes %q", notes)
 	}
 }
