@@ -1210,7 +1210,7 @@ func checkQuality(ctx context.Context, o EncodeOptions, j *EncodeJob, encoded st
 	emit(EncodeEvent{Kind: EncodeCheck, CRF: j.CRF, Stage: stage})
 	var frames []int
 	scores, err := scoreVMAF(ctx, vmafRun{o: o, info: j.Info, work: work, grain: j.FilmGrain, log: "check.json", traits: &j.Traits,
-		encoded: encoded, ref: j.Source.Path, refStream: j.Info.VideoIndex, seconds: j.Info.Duration, subsample: o.CheckEvery,
+		encoded: encoded, ref: j.Source.Path, refStream: j.Info.VideoIndex, subsample: o.CheckEvery,
 		report: func(pct float64) { emit(EncodeEvent{Kind: EncodeCheck, CRF: j.CRF, Stage: stage, Percent: pct}) }, frames: &frames})
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -2206,6 +2206,27 @@ func progressPercent(seconds float64, report func(pct float64)) func(string) {
 	}
 }
 
+// progressFrames returns an ffmpeg -progress line handler that reports
+// how far through total frames it is.
+func progressFrames(total int, report func(pct float64)) func(string) {
+	last := -1.0
+	return func(line string) {
+		key, val, _ := strings.Cut(line, "=")
+		if key != "frame" || total <= 0 {
+			return
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(val))
+		if err != nil {
+			return
+		}
+		pct := math.Min(100, math.Max(0, float64(n)/float64(total)*100))
+		if pct-last >= 1 || (pct == 100 && last < 100) {
+			last = pct
+			report(pct)
+		}
+	}
+}
+
 // try encodes every sample at crf and scores it against the sample.
 func (s *searcher) try(ctx context.Context, crf int) (sampleResult, error) {
 	if r, ok := s.tried[crf]; ok {
@@ -2340,7 +2361,7 @@ func (s *searcher) vmaf(ctx context.Context, encoded string, smp sample, subsamp
 	}
 	return scoreVMAF(ctx, vmafRun{o: s.o, info: s.info, work: s.work, grain: s.grain,
 		log: fmt.Sprintf("vmaf%d.json", s.vmafRuns), encoded: encoded, ref: smp.path,
-		seconds: smp.seconds, subsample: subsample, report: report})
+		subsample: subsample, report: report})
 }
 
 // vmafRun is one VMAF measurement: encoded (its first video stream)
@@ -2354,8 +2375,7 @@ type vmafRun struct {
 	encoded   string
 	ref       string
 	refStream int
-	seconds   float64 // the length, for report
-	subsample int     // score every subsample-th frame (0 or 1: all)
+	subsample int // score every subsample-th frame (0 or 1: all)
 	report    func(pct float64)
 	// frames, if set, gets each score's frame number.
 	frames *[]int
@@ -2412,7 +2432,10 @@ func scoreVMAF(ctx context.Context, v vmafRun) ([]float64, error) {
 	args = append(args, "-i", v.encoded, "-i", v.ref, "-lavfi", filter, "-progress", "pipe:1", "-nostats", "-f", "null", "-")
 	var onLine func(string)
 	if v.report != nil {
-		onLine = progressPercent(v.seconds, v.report)
+		// setpts=N above makes the output's clock count frames in
+		// microseconds, so out_time stays near 0 until the end: count
+		// frames instead.
+		onLine = progressFrames(ne, v.report)
 	}
 	if err := runFFmpegIn(ctx, v.work, v.o.FFmpeg, args, onLine, nil); err != nil {
 		return nil, fmt.Errorf("measuring VMAF: %w", err)
