@@ -126,7 +126,7 @@ func EstimateEncode(ctx context.Context, plan *EncodePlan, opts EstimateOptions)
 		return est, nil
 	}
 	tel = openTelemetry(ctx, plan.NewRoot, "estimate", opts.Version, plan.Options.FFmpeg, time.Now())
-	defer func() { tel.run(plan.Options, opts.Version, est.Tested, ctx, runErr) }()
+	defer func() { tel.run(plan.Options, opts.Version, est.Tested, est.Tested, ctx, runErr) }()
 	pred := &EstimateTelemetry{}
 	if err := CheckTools(ctx, plan.Options); err != nil {
 		return nil, err

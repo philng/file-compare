@@ -745,7 +745,7 @@ func RunEncode(ctx context.Context, plan *EncodePlan, opts EncodeRunOptions) (ru
 		return nil
 	}
 	tel = openTelemetry(ctx, plan.NewRoot, "encode", opts.Version, plan.Options.FFmpeg, time.Now())
-	defer func() { tel.run(plan.Options, opts.Version, todo, ctx, runErr) }()
+	defer func() { tel.run(plan.Options, opts.Version, todo, plan.Jobs, ctx, runErr) }()
 	stop := func(reason string, err error) error {
 		for _, j := range todo {
 			if j.Status == EncodeQueued {
@@ -775,6 +775,7 @@ func RunEncode(ctx context.Context, plan *EncodePlan, opts EncodeRunOptions) (ru
 	for _, s := range skipped {
 		log.Event("warning", "", "Could not lock "+s+" (read-only?); continuing without its lock", nil)
 	}
+	logSkippedBefore(log, plan)
 	batch := loadBatchState(plan)
 	for i, j := range todo {
 		ev := EncodeEvent{Index: i + 1, Total: len(todo), Job: j}
@@ -809,6 +810,90 @@ func RunEncode(ctx context.Context, plan *EncodePlan, opts EncodeRunOptions) (ru
 		}
 	}
 	return nil
+}
+
+// Skip reasons, as SkipReason gives them.
+const (
+	SkipAlreadyDone = "already done"
+	SkipNotWorth    = "not worth encoding"
+	SkipAV1         = "already AV1"
+	SkipDolbyVision = "Dolby Vision 5"
+	SkipAmbiguous   = "ambiguous name"
+	SkipOutOfReach  = "target out of reach"
+	SkipDestExists  = "already in New"
+	SkipOther       = "other"
+)
+
+// SkipReason is why a skipped job was skipped, in a few words ("" for a
+// job that wasn't).
+func SkipReason(j *EncodeJob) string {
+	if j.Status != EncodeSkipped {
+		return ""
+	}
+	for _, r := range []struct{ prefix, reason string }{
+		{"Already done", SkipAlreadyDone}, {"Already AV1", SkipAV1}, {"Dolby Vision", SkipDolbyVision},
+		{"Ambiguous", SkipAmbiguous}, {"VMAF ", SkipOutOfReach}, {"Destination already exists", SkipDestExists},
+	} {
+		if strings.HasPrefix(j.Note, r.prefix) {
+			return r.reason
+		}
+	}
+	if j.NotWorth {
+		return SkipNotWorth
+	}
+	return SkipOther
+}
+
+// SkipCounts counts the skipped jobs by SkipReason.
+func SkipCounts(jobs []*EncodeJob) map[string]int {
+	c := map[string]int{}
+	for _, j := range jobs {
+		if r := SkipReason(j); r != "" {
+			c[r]++
+		}
+	}
+	return c
+}
+
+// SkipText lists skip counts, most first: "120 already done, 2 ambiguous
+// name".
+func SkipText(c map[string]int) string {
+	keys := make([]string, 0, len(c))
+	for k := range c {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(a, b int) bool {
+		if c[keys[a]] != c[keys[b]] {
+			return c[keys[a]] > c[keys[b]]
+		}
+		return keys[a] < keys[b]
+	})
+	parts := make([]string, len(keys))
+	for i, k := range keys {
+		parts[i] = fmt.Sprintf("%d %s", c[k], k)
+	}
+	return strings.Join(parts, ", ")
+}
+
+// logSkippedBefore logs the files the plan skipped before the run: a
+// count by reason, and each one other than those already done.
+func logSkippedBefore(log *safety.RunLog, plan *EncodePlan) {
+	var before []*EncodeJob
+	for _, j := range plan.Jobs {
+		if j.Status == EncodeSkipped {
+			before = append(before, j)
+		}
+	}
+	if len(before) == 0 {
+		return
+	}
+	c := SkipCounts(before)
+	log.Event("skip", "", fmt.Sprintf("Skipping %d files before starting: %s", len(before), SkipText(c)), map[string]any{"skipped_before": c})
+	for _, j := range before {
+		if SkipReason(j) != SkipAlreadyDone {
+			log.Event("skip", j.Name(), j.Note, map[string]any{"reason": SkipReason(j), "original_bytes": j.Source.Size})
+		}
+	}
 }
 
 func cancelRest(jobs []*EncodeJob) {

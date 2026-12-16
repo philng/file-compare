@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -166,7 +167,10 @@ type batchState struct {
 	cachePath string
 	cache     crfCache
 	groups    map[string]*groupChoice
-	grouping  *Grouper
+	// hints are the groups' CRFs from earlier runs with other settings:
+	// a start for a group none of whose files settled under these.
+	hints    map[string]*groupChoice
+	grouping *Grouper
 	// checks are each group's quality-check results this run, oldest
 	// first (see safeMargin).
 	checks map[string][]groupCheck
@@ -239,15 +243,41 @@ func (b *batchState) safeMargin(j *EncodeJob, root string) (gap, lowGap float64,
 // remember records the CRF a group's file settled on, for the rest of
 // the group to start from.
 func (b *batchState) remember(group, rel string, crf int, lost bool) {
+	rememberIn(b.groups, group, rel, crf, lost)
+}
+
+func rememberIn(groups map[string]*groupChoice, group, rel string, crf int, lost bool) {
 	if crf < 0 || lost {
 		return
 	}
-	g := b.groups[group]
+	g := groups[group]
 	if g == nil {
 		g = &groupChoice{CRFs: map[string]int{}}
-		b.groups[group] = g
+		groups[group] = g
 	}
 	g.CRFs[rel] = crf
+}
+
+// groupStart is where a file of the group starts its search: the
+// group's CRFs under these settings, else from earlier runs with other
+// settings, other than rel's own (its measurements are reused anyway).
+// earlier says which; ok is false when the group has none.
+func (b *batchState) groupStart(group, rel string) (g *groupChoice, earlier, ok bool) {
+	if g := b.groups[group]; g != nil {
+		return g, false, true
+	}
+	if h := b.hints[group]; h != nil {
+		g := &groupChoice{CRFs: map[string]int{}}
+		for r, c := range h.CRFs {
+			if r != rel {
+				g.CRFs[r] = c
+			}
+		}
+		if len(g.CRFs) > 0 {
+			return g, true, true
+		}
+	}
+	return nil, false, false
 }
 
 func (b *batchState) grouper(root string) *Grouper {
@@ -288,7 +318,7 @@ func (o EncodeOptions) fingerprint() string {
 }
 
 func loadBatchState(plan *EncodePlan) *batchState {
-	b := &batchState{cachePath: filepath.Join(plan.NewRoot, CacheFile), groups: map[string]*groupChoice{}}
+	b := &batchState{cachePath: filepath.Join(plan.NewRoot, CacheFile), groups: map[string]*groupChoice{}, hints: map[string]*groupChoice{}}
 	if data, err := os.ReadFile(b.cachePath); err == nil {
 		_ = json.Unmarshal(data, &b.cache) // a damaged cache is simply rebuilt
 	}
@@ -298,10 +328,26 @@ func loadBatchState(plan *EncodePlan) *batchState {
 	if b.cache.SpeedCost == nil {
 		b.cache.SpeedCost = map[string]speedCost{}
 	}
+	// Groups are named after their first file's bits per pixel, so a
+	// restart, which no longer sees the files already done, would name
+	// them anew and lose their CRFs: the cached groups come first.
+	b.grouping = NewGrouper(plan.OriginalRoot)
+	rels := make([]string, 0, len(b.cache.Entries))
+	for rel := range b.cache.Entries {
+		rels = append(rels, rel)
+	}
+	sort.Strings(rels)
 	fp := plan.Options.fingerprint()
-	for rel, e := range b.cache.Entries {
-		if e.Settings == fp && e.Group != "" {
+	for _, rel := range rels {
+		e := b.cache.Entries[rel]
+		if e.Group == "" {
+			continue
+		}
+		b.grouping.seed(e.Group)
+		if e.Settings == fp {
 			b.remember(e.Group, rel, e.CRF, e.Lost)
+		} else {
+			rememberIn(b.hints, e.Group, rel, e.CRF, e.Lost)
 		}
 	}
 	return b
@@ -402,6 +448,23 @@ func NewGrouper(originalRoot string) *Grouper {
 	return &Grouper{root: originalRoot, anchors: map[string][]float64{}}
 }
 
+// seed adds the group named key, as Key names groups, so files near its
+// bits per pixel join it. Other keys are ignored.
+func (g *Grouper) seed(key string) {
+	i := strings.LastIndex(key, " · ")
+	if i < 0 || !strings.HasSuffix(key, " bpp") {
+		return
+	}
+	bpp, err := strconv.ParseFloat(strings.TrimSuffix(key[i+len(" · "):], " bpp"), 64)
+	if err != nil || bpp <= 0 {
+		return
+	}
+	class := key[:i]
+	if !slices.Contains(g.anchors[class], bpp) {
+		g.anchors[class] = append(g.anchors[class], bpp)
+	}
+}
+
 // Key returns the file's batch group, and remembers it for later files.
 func (g *Grouper) Key(src *FileEntry, info *MediaInfo) string {
 	if dir, _, ok := findBatchMarker(g.root, src.Rel); ok {
@@ -455,11 +518,14 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 	// group settled, else from a CRF suited to the size.
 	start, from := SearchStartCRF(j.Info), FromSearch
 	why := fmt.Sprintf("start (suits %s)", ResolutionClass(j.Info.Width, j.Info.Height))
-	if g, known := b.groups[group]; o.Batch && known {
+	if g, earlier, known := b.groupStart(group, j.Source.Rel); o.Batch && known {
 		start, from = g.start(), FromBatch
 		why = "start (the CRF its batch group landed on)"
 		if len(g.CRFs) > 1 {
 			why = fmt.Sprintf("start (the median CRF of the %d files of its batch group so far)", len(g.CRFs))
+		}
+		if earlier {
+			why = fmt.Sprintf("start (the median CRF of the %d files of its batch group under earlier settings)", len(g.CRFs))
 		}
 	}
 	if startAt > 0 {
