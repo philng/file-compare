@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/csv"
+	"encoding/json"
 	"errors"
 	"math"
 	"os"
@@ -124,6 +125,65 @@ func TestIncludeMissing(t *testing.T) {
 	Execute(p, false, nil)
 	if size(t, filepath.Join(out, "only_orig.mkv")) != 10 || p.Decisions[0].Status != MissingNew {
 		t.Error("unmatched original not copied")
+	}
+}
+
+// An original the encoder last skipped as not worth encoding (New's
+// telemetry) is moved to Output without Include missing: it wins against
+// the AV1 file the encoder predicted. One encoded since, changed since,
+// only estimated, or that would win at a looser threshold is not.
+func TestNotWorthEncodingMovesTheOriginal(t *testing.T) {
+	o, n, out := dirs(t)
+	for _, name := range []string{"skip.mp4", "later.mp4", "changed.mp4", "estimated.mp4", "close.mp4"} {
+		makeFile(t, filepath.Join(o, "s", name), 1000)
+	}
+	file := func(kind, rel, status string, notWorth bool, src, pred int64) string {
+		b, err := json.Marshal(TelemetryRecord{Kind: "file", RunKind: kind, File: &FileTelemetry{
+			Rel: rel, Status: status, NotWorth: notWorth, SourceBytes: src, PredictedBytes: pred}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b) + "\n"
+	}
+	log := file("encode", "s/skip.mp4", "skipped", true, 1000, 920) +
+		file("encode", "s/later.mp4", "skipped", true, 1000, 920) +
+		file("encode", "s/later.mp4", "failed", false, 1000, 0) +
+		file("encode", "s/changed.mp4", "skipped", true, 900, 800) +
+		file("estimate", "s/estimated.mp4", "skipped", true, 1000, 920) +
+		file("encode", "s/close.mp4", "skipped", true, 1000, 800)
+	if err := os.WriteFile(filepath.Join(n, TelemetryFile), []byte(log), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p := plan(t, o, n, out, DefaultOptions()) // 15%: 1000 vs 800 wins (25%)
+	Execute(p, false, nil)
+	moved := map[string]bool{}
+	for _, d := range p.Decisions {
+		if d.Status != MissingNew {
+			t.Errorf("%s: %s", d.Key, d.Status)
+		}
+		if d.Winner != nil {
+			moved[d.Key] = true
+		}
+	}
+	if len(moved) != 1 || !moved["s/skip"] {
+		t.Fatalf("moved %v", moved)
+	}
+	if size(t, filepath.Join(out, "s", "skip.mp4")) != 1000 {
+		t.Error("not in Output")
+	}
+	if d := p.Decisions[4]; !strings.Contains(d.Note, "Not worth encoding: AV1 predicted at about") || !strings.Contains(d.Note, "(92% of the original)") {
+		t.Errorf("note %q", d.Note)
+	}
+	// At 5%, the 920-byte prediction would have won: not moved.
+	o2, n2, out2 := dirs(t)
+	makeFile(t, filepath.Join(o2, "s", "skip.mp4"), 1000)
+	if err := os.WriteFile(filepath.Join(n2, TelemetryFile), []byte(log), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	opts := DefaultOptions()
+	opts.ThresholdPercent = 5
+	if d := plan(t, o2, n2, out2, opts).Decisions[0]; d.Winner != nil {
+		t.Errorf("at 5%%: %s", d.Note)
 	}
 }
 
