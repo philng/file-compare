@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -278,10 +279,21 @@ func TestEncodeEstimate(t *testing.T) {
 	s := stdout.String()
 	for _, want := range []string{"DRY RUN", "[1/2] film.mkv", "[2/2] show/e2.mkv", "CRF  speed    VMAF  worst 5%", "→  30      4   93.00",
 		"Would encode",
-		"Estimate for the whole folder, from 2 tested file(s)", "Encode  4 files  1.15 MB -> about", "of encoding", "time/run  file", "  show/e2.mkv"} {
+		"Estimate for the whole folder, from 2 tested file(s)", "Encode  4 files  1.15 MB -> about", "of encoding", "time/run  file", "  show/e2.mkv",
+		"Per file: estimated encoding time and AV1 size"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in:\n%s", want, s)
 		}
+	}
+	// Every file to encode has its own estimated time, not only the
+	// tested ones.
+	perFile := regexp.MustCompile(`(?m)^  +(<1 min|~[0-9hm ]+(min|m))  +[0-9.]+ [KMG]?B  +[0-9.]+ [KMG]?B  (\S+\.mkv)$`)
+	var files []string
+	for _, m := range perFile.FindAllStringSubmatch(s, -1) {
+		files = append(files, m[3])
+	}
+	if strings.Join(files, " ") != "film.mkv show/e1.mkv show/e2.mkv show/e3.mkv" {
+		t.Errorf("per-file times for %q in:\n%s", files, s)
 	}
 	for _, line := range strings.Split(log(), "\n") {
 		if strings.Contains(line, "-map_chapters") {

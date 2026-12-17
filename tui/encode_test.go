@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -380,6 +381,22 @@ func TestEncodeEstimateKeys(t *testing.T) {
 	}
 	if m.enc.plan == nil || len(m.enc.plan.Queued()) != 2 {
 		t.Errorf("plan not rebuilt: %+v", m.enc.plan)
+	}
+	// Each file to encode shows its own estimated time in the list, the
+	// untested one too.
+	tall, _ := m.Update(tea.WindowSizeMsg{Width: 200, Height: 80})
+	s = screen(tall.(Model))
+	for _, name := range []string{"c.mkv", "d.mkv"} {
+		row := regexp.MustCompile(`(?m)^  encode +[0-9.]+ [KMG]?B +(<1 min|~[0-9hm ]+(min|m)) +` + regexp.QuoteMeta(name) + `$`)
+		if !row.MatchString(s) {
+			t.Errorf("no estimated time for %s:\n%s", name, s)
+		}
+	}
+	// And the encoding screen shows the file in progress's.
+	enc := m
+	enc.step, enc.enc.current, enc.enc.index, enc.enc.total = stepEncoding, m.enc.plan.Queued()[0], 1, 2
+	if s := screen(enc); !regexp.MustCompile(`1/2  [cd]\.mkv  .* · estimated (<1 min|~[0-9hm ]+(min|m)) to encode`).MatchString(s) {
+		t.Errorf("no estimated time while encoding:\n%s", s)
 	}
 	if _, err := os.Stat(filepath.Join(f.n, "c.mkv")); err == nil {
 		t.Error("estimate encoded a file")

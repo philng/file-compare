@@ -391,14 +391,23 @@ func (m Model) renderEncode(b *strings.Builder) {
 		// it fits on screen with everything above it, wrapped.
 		footer := m.dashboardLine() + "\n" + m.encodeSetupFooter(len(queued))
 		rows := max(3, m.height-linesTall(b.String(), m.width)-linesTall(footer, m.width)-1)
-		// Two columns: what happens and the size, then the file (and why
-		// it's skipped).
+		// Columns: what happens and the size, after an estimate (t) each
+		// file's estimated encoding time, then the file (and why it's
+		// skipped).
+		est := m.enc.estimate
 		var lines []string
 		for _, j := range m.enc.plan.Jobs {
 			size := fmt.Sprintf("%10s", engine.HumanSize(j.Source.Size))
 			if j.Status == engine.EncodeQueued {
-				lines = append(lines, "  "+okStyle.Render("encode")+"  "+infoStyle.Render(size)+"  "+j.Name())
+				line := "  " + okStyle.Render("encode") + "  " + infoStyle.Render(size) + "  "
+				if est != nil {
+					line += fileTimeCell(est, j.Source.Rel) + "  "
+				}
+				lines = append(lines, line+j.Name())
 			} else {
+				if est != nil {
+					size += "  " + fmt.Sprintf("%8s", "")
+				}
 				lines = append(lines, "  "+warnStyle.Render("skip  ")+"  "+dimStyle.Render(size+"  "+j.Name()+"  "+j.Note))
 			}
 		}
@@ -418,7 +427,11 @@ func (m Model) renderEncode(b *strings.Builder) {
 		if j == nil {
 			b.WriteString("Starting…\n\n")
 		} else {
-			fmt.Fprintf(b, "%d/%d  %s  %s\n", m.enc.index, m.enc.total, j.Name(), dimStyle.Render(engine.HumanSize(j.Source.Size)))
+			info := engine.HumanSize(j.Source.Size)
+			if d, ok := m.enc.estimate.FileTime(j.Source.Rel); ok && !m.enc.estimating {
+				info += " · estimated " + engine.EstimatedTimeText(d, ok) + " to encode"
+			}
+			fmt.Fprintf(b, "%d/%d  %s  %s\n", m.enc.index, m.enc.total, j.Name(), dimStyle.Render(info))
 			if m.enc.group != "" {
 				b.WriteString(dimStyle.Render(m.enc.group) + "\n")
 			}
@@ -679,6 +692,17 @@ func (m Model) folderEstimate() string {
 		b.WriteString("\n" + dimStyle.Render("Search log: ") + m.enc.searchLog)
 	}
 	return b.String()
+}
+
+// fileTimeCell is a queued file's estimated encoding time in the encode
+// list, from the estimate (t).
+func fileTimeCell(est *engine.EncodeEstimate, rel string) string {
+	d, ok := est.FileTime(rel)
+	cell := fmt.Sprintf("%8s", engine.EstimatedTimeText(d, ok))
+	if !ok {
+		return dimStyle.Render(cell)
+	}
+	return infoStyle.Render(cell)
 }
 
 // tableStyle colours the search and estimate tables.
