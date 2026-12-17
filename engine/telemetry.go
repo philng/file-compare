@@ -94,6 +94,7 @@ type FileTelemetry struct {
 	SourceBytes  int64          `json:"source_bytes"`
 	Status       string         `json:"status"`
 	NotWorth     bool           `json:"not_worth,omitempty"`
+	NearMiss     bool           `json:"near_miss,omitempty"`
 	Note         string         `json:"note,omitempty"`
 
 	CRF       int    `json:"crf"`
@@ -293,7 +294,7 @@ func (t *telemetryLog) file(j *EncodeJob) {
 }
 
 func fileTelemetry(j *EncodeJob) *FileTelemetry {
-	f := &FileTelemetry{Rel: j.Source.Rel, Group: j.Group, SourceBytes: j.Source.Size, Status: string(j.Status), NotWorth: j.NotWorth,
+	f := &FileTelemetry{Rel: j.Source.Rel, Group: j.Group, SourceBytes: j.Source.Size, Status: string(j.Status), NotWorth: j.NotWorth, NearMiss: j.NearMiss,
 		Note: j.Note, CRF: j.CRF, CRFFrom: j.CRFFrom, Speed: j.Speed, FilmGrain: j.FilmGrain, VMAF: j.VMAF, LowVMAF: j.LowVMAF,
 		PredictedBytes: j.PredictedBytes, CheckVMAF: j.CheckVMAF, CheckLowVMAF: j.CheckLowVMAF, CheckEvery: j.CheckedEvery,
 		CheckShort: j.CheckShort, StartCRF: j.StartCRF, StartFrom: j.StartFrom, StartBytes: j.StartBytes, StartVMAF: j.StartVMAF,

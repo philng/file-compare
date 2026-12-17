@@ -49,6 +49,7 @@ const (
 	EnvNoSVT         = "FAKEFF_NO_SVT"         // "1": -encoders lists no libsvtav1
 	EnvFail          = "FAKEFF_FAIL"           // "1": full encodes fail
 	EnvSlowMS        = "FAKEFF_SLOW_MS"        // pause between progress reports
+	EnvSlowExtraMS   = "FAKEFF_SLOW_EXTRA_MS"  // encodes of extra (re-check) samples take this long
 	EnvVMAFDip       = "FAKEFF_VMAF_DIP"       // worst frame is this far below the mean (2)
 	EnvFrameMismatch = "FAKEFF_FRAME_MISMATCH" // "1": encodes have one frame fewer
 	EnvDovi          = "FAKEFF_DOVI"           // Dolby Vision profile of the source
@@ -67,6 +68,12 @@ const (
 	// EnvHardVMAFDrop: samples a redo took at the hardest stretches
 	// (named hard*) score this much lower (0).
 	EnvHardVMAFDrop = "FAKEFF_HARD_VMAF_DROP"
+	// EnvHardVMAFGrow adds this much to the hard samples' drop per CRF
+	// above 20, so the hardest stretches gain more from a lower CRF (0).
+	EnvHardVMAFGrow = "FAKEFF_HARD_VMAF_GROW"
+	// EnvFullDipGrow adds this much to a full encode's dip per CRF above
+	// 20, so its worst 5% gains more from a lower CRF than the samples' (0).
+	EnvFullDipGrow = "FAKEFF_FULL_DIP_GROW"
 	// EnvSampleSpread: search samples (named sampleN) score this much
 	// apart, odd ones half of it higher, even ones half of it lower (0).
 	EnvSampleSpread = "FAKEFF_SAMPLE_SPREAD"
@@ -149,7 +156,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		// rises by as much.
 		dip := envFloat(EnvVMAFDip, 2)
 		if strings.HasSuffix(inputs[0], ".filecompare-partial") {
-			dip = envFloat(EnvFullVMAFDip, dip)
+			dip = envFloat(EnvFullVMAFDip, dip) + envFloat(EnvFullDipGrow, 0)*float64(crf-20)
 		}
 		var idx int
 		if len(inputs) > 1 {
@@ -161,7 +168,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 			score -= envFloat(EnvStartVMAFDrop, 0)
 		}
 		if len(inputs) > 1 && strings.HasPrefix(filepath.Base(inputs[1]), "hard") {
-			score -= envFloat(EnvHardVMAFDrop, 0)
+			score -= envFloat(EnvHardVMAFDrop, 0) + envFloat(EnvHardVMAFGrow, 0)*float64(crf-20)
 		}
 		type frame struct {
 			FrameNum int                `json:"frameNum"`
@@ -263,6 +270,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		frac = min(max(frac, 0.02), 1.5)
 		if strings.HasPrefix(filepath.Base(inputs[0]), "extra") {
 			frac *= envFloat(EnvExtraScale, 1)
+			time.Sleep(time.Duration(envFloat(EnvSlowExtraMS, 0)) * time.Millisecond)
 		}
 		size := int(float64(info.Size()) * frac)
 		src, _ := os.ReadFile(inputs[0])

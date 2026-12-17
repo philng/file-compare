@@ -110,6 +110,14 @@ type EncodeOptions struct {
 	// 0.08), and a margin of 1× would have held both files that fell short
 	// on the mean the first time. 1 by default; 0 turns it off.
 	StartMargin float64
+	// NearMissVMAF and NearMissLow accept a file that falls short in the
+	// quality check by at most this much on the mean and on the worst 5%
+	// instead of redoing it, when its full encode took NearMissMinutes or
+	// more: a redo then costs at least that again for a difference nobody
+	// sees. In 0.4.18's telemetry one 45-minute file missed by 0.11 and
+	// its redo took 88 minutes. 0.25, 1 and 30 by default; 0 for either
+	// margin turns it off.
+	NearMissVMAF, NearMissLow, NearMissMinutes float64
 	// MaxEncodeRatio is the encode-time budget, as a multiple of the
 	// video's running time, judged from the first sample encode: a file
 	// that would take longer is searched and encoded 2 speed steps
@@ -143,6 +151,13 @@ type EncodeOptions struct {
 	// for the search and for grain detection.
 	Samples       int
 	SampleSeconds float64
+	// SampleEveryMinutes gives long files more samples: one per this many
+	// minutes of running time, at least Samples and at most
+	// maxScaledSamples. Two 10 s samples are about 1% of a 40-minute file;
+	// in 0.4.18's telemetry 2 of 4 such files fell short in the quality
+	// check (one by 2.7 points), each redo costing 75–90 minutes, while a
+	// sample costs about 20 s to encode. 8 by default; 0 turns it off.
+	SampleEveryMinutes float64
 	// RescorePick scores the search's pick again on every frame (the
 	// search scores every 3rd, see searchSubsample) and steps down while
 	// it falls short there. Off by default: in 0.4.13's telemetry it moved
@@ -213,7 +228,7 @@ func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 		CloseEnoughVMAF: 0.5, CloseEnoughLow: 1.5, SearchAim: 0.3, SpreadMargin: DefaultSpreadMargin, StartMargin: DefaultStartMargin, MaxEncodeRatio: 4, EncodeRatioPerGB: 2,
 		LeanBitsPerPixel: 0.05,
 		FilmGrain:        8, TemporalFilter: true, KeyframeSeconds: 10,
-		Samples: 2, SampleSeconds: DefaultSampleSeconds, StartSampleSeconds: DefaultStartSampleSeconds, MaxSampleShare: DefaultMaxSampleShare, ThresholdPercent: DefaultThresholdPercent, Batch: true,
+		Samples: 2, SampleSeconds: DefaultSampleSeconds, SampleEveryMinutes: DefaultSampleEveryMinutes, NearMissVMAF: 0.25, NearMissLow: 1, NearMissMinutes: 30, StartSampleSeconds: DefaultStartSampleSeconds, MaxSampleShare: DefaultMaxSampleShare, ThresholdPercent: DefaultThresholdPercent, Batch: true,
 		CheckEvery: DefaultCheckEvery,
 	}
 	switch p {
@@ -258,6 +273,10 @@ func (o EncodeOptions) validate() error {
 		return errors.New("the start sample's length must be zero (off) or positive")
 	case o.SpreadMargin < 0:
 		return errors.New("the spread margin must be zero or positive")
+	case o.NearMissVMAF < 0 || o.NearMissLow < 0 || o.NearMissMinutes < 0:
+		return errors.New("the near-miss margins and minutes must be zero or positive")
+	case o.SampleEveryMinutes < 0:
+		return errors.New("the minutes per sample must be zero (off) or positive")
 	case o.StartMargin < 0:
 		return errors.New("the start margin must be zero or positive")
 	case o.SearchAim < 0:
@@ -303,6 +322,25 @@ const DefaultSpreadMargin = 0.3
 // DefaultStartMargin is the default StartMargin.
 const DefaultStartMargin = 1.0
 
+// DefaultSampleEveryMinutes is the default SampleEveryMinutes: 2 samples
+// up to 16 minutes, 3 up to 24, and so on, 6 from 40 minutes.
+const DefaultSampleEveryMinutes = 8.0
+
+// maxScaledSamples caps the samples SampleEveryMinutes adds.
+const maxScaledSamples = 6
+
+// samplesFor is how many samples a file of this running time gets before
+// the MaxSampleShare cap: Samples, or more for a long file (see
+// SampleEveryMinutes).
+func (o EncodeOptions) samplesFor(info *MediaInfo) int {
+	n := o.Samples
+	if o.SampleEveryMinutes > 0 && info != nil && info.Duration > 0 {
+		k := int(math.Ceil(info.Duration / (o.SampleEveryMinutes * 60)))
+		n = max(n, min(k, maxScaledSamples))
+	}
+	return n
+}
+
 // MinSampleSeconds is the shortest sample MaxSampleShare shortens to.
 const MinSampleSeconds = 10.0
 
@@ -316,11 +354,11 @@ func (o EncodeOptions) samplePlan(info *MediaInfo) (n int, secs float64) {
 	return o.cappedPlan(info)
 }
 
-// cappedPlan is Samples × SampleSeconds capped at MaxSampleShare of the
-// file: shorter samples first, down to MinSampleSeconds, then fewer of
+// cappedPlan is samplesFor × SampleSeconds capped at MaxSampleShare of
+// the file: shorter samples first, down to MinSampleSeconds, then fewer of
 // them, down to 2.
 func (o EncodeOptions) cappedPlan(info *MediaInfo) (n int, secs float64) {
-	n, secs = o.Samples, o.SampleSeconds
+	n, secs = o.samplesFor(info), o.SampleSeconds
 	if o.MaxSampleShare <= 0 {
 		return n, secs
 	}
@@ -444,6 +482,9 @@ type EncodeJob struct {
 	// the quality check (nil without one).
 	Traits *ContentTraits
 	Spread *VMAFSpread
+	// NearMiss marks a file kept although it fell short in the quality
+	// check, by too little to be worth a redo (see NearMissVMAF).
+	NearMiss bool
 	// NotWorth marks a file skipped because its predicted AV1 size would
 	// lose the comparison.
 	NotWorth bool
@@ -1246,6 +1287,11 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 		if j.Redos == 0 && j.CheckedEvery > 0 { // how far the samples were off, for the group
 			j.firstGap, j.firstLowGap = max(0, j.VMAF-j.CheckVMAF), max(0, j.LowVMAF-j.CheckLowVMAF)
 		}
+		if j.CheckShort && nearMiss(o, j, lastEnc) {
+			j.CheckShort, j.NearMiss = false, true
+			j.addNote(fmt.Sprintf("accepted as a near miss (within %g, worst 5%% within %g): a redo would take another full encode of about %s",
+				o.NearMissVMAF, o.NearMissLow, lastEnc.Round(time.Minute)))
+		}
 		if !j.CheckShort || j.Redos == maxRedos || j.CRF <= o.MinCRF {
 			break
 		}
@@ -1576,6 +1622,15 @@ func checkQuality(ctx context.Context, o EncodeOptions, j *EncodeJob, encoded st
 	return nil
 }
 
+// nearMiss reports whether j, short in the quality check, is close enough
+// to keep (see NearMissVMAF) after a full encode that took took.
+func nearMiss(o EncodeOptions, j *EncodeJob, took time.Duration) bool {
+	if o.NearMissVMAF <= 0 || o.NearMissLow <= 0 || took.Minutes() < o.NearMissMinutes {
+		return false
+	}
+	return j.CheckVMAF >= o.TargetVMAF-o.NearMissVMAF && j.CheckLowVMAF >= o.TargetVMAF-o.LowVMAFMargin-o.NearMissLow
+}
+
 // CheckStage names the frames the quality check scores.
 func CheckStage(every int) string {
 	if every <= 1 {
@@ -1771,6 +1826,9 @@ type sample struct {
 	hard bool
 	// isStart marks the start sample (also hard).
 	isStart bool
+	// spot marks a sample a redo added at a stretch the quality check
+	// found hardest (also hard).
+	spot bool
 }
 
 // extractSamples copies short stretches of the video stream, spread across
@@ -1811,7 +1869,7 @@ func extractRedoSamples(ctx context.Context, o EncodeOptions, src string, info *
 		return nil, err
 	}
 	for i := range more {
-		more[i].hard = true
+		more[i].hard, more[i].spot = true, true
 	}
 	return append(smp, more...), nil
 }
@@ -2012,6 +2070,8 @@ type searcher struct {
 	done           float64 // the search's progress so far, 0 to 1
 	// stages, if set, gets the time spent extracting and scoring samples.
 	stages *StageTimes
+	// blendSpots: a redo's worst 5% is blendSpotLow, not the pooled one.
+	blendSpots bool
 }
 
 // vmafShare is the part of a trial's time spent scoring rather than
@@ -2402,6 +2462,9 @@ func (s *searcher) rescore(ctx context.Context, crf int) (sampleResult, error) {
 		_ = os.Remove(p)
 	}
 	r.vmaf, r.low = poolScores(s.samples, scored, s.info)
+	if s.blendSpots {
+		r.low = blendSpotLow(s.samples, scored, r.low)
+	}
 	r.spread, r.spreadKnown = meanSpread(s.samples, scored), true
 	r.startLag, r.startLagKnown = startLag(s.samples, scored), true
 	r.scratch, r.subsampled = nil, false
@@ -2730,6 +2793,9 @@ func (s *searcher) try(ctx context.Context, crf int) (sampleResult, error) {
 			SrcBytes: smp.size, EncBytes: st.Size(), EncodeSec: encTook.Seconds(), VMAFSec: scoreTook.Seconds(), Hard: smp.hard})
 	}
 	vm, low := poolScores(s.samples, scored, s.info)
+	if s.blendSpots {
+		low = blendSpotLow(s.samples, scored, low)
+	}
 	r := sampleResult{vmaf: vm, low: low, spread: meanSpread(s.samples, scored), spreadKnown: true,
 		startLag: startLag(s.samples, scored), startLagKnown: true, percent: sizes.percent(), sizes: sizes, encodeTime: took,
 		encodes: encodes, scratch: scratch, subsampled: s.subsample > 1, perSample: per}
@@ -2851,6 +2917,29 @@ func poolScores(samples []sample, v [][]float64, info *MediaInfo) (vmaf, low flo
 		}
 	}
 	return weightedMean(scores, weights), weightedPercentile(scores, weights, 5)
+}
+
+// blendSpotLow is what a redo with samples at the hardest stretches
+// (spot) tracks for the worst 5%: halfway between the pooled worst 5%
+// (low) and the spot samples' own worst 5%, averaged. The whole file's
+// worst 5% is mostly frames like those stretches, so it rises with the
+// CRF faster than the pooled figure, where they weigh only their few
+// seconds; in 0.4.18's telemetry it rose about halfway between the two.
+// A redo that held the pooled figure's gap at the failed CRF fixed
+// overshot: one file went from CRF 43 to 30 and came out 3.3 over the
+// floor; following this it would have stopped at about 37. low when
+// there are no spot samples.
+func blendSpotLow(samples []sample, v [][]float64, low float64) float64 {
+	var spots []float64
+	for i, x := range v {
+		if len(x) > 0 && i < len(samples) && samples[i].spot {
+			spots = append(spots, percentile(x, 5))
+		}
+	}
+	if len(spots) == 0 {
+		return low
+	}
+	return (low + mean(spots)) / 2
 }
 
 func weightedMean(v, w []float64) float64 {

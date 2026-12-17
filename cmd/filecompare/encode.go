@@ -66,6 +66,10 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	minCRF := fs.Int("min-crf", def.MinCRF, "lowest CRF the search may choose")
 	maxCRF := fs.Int("max-crf", def.MaxCRF, "highest CRF the search may choose")
 	samples := fs.Int("samples", def.Samples, "number of samples per file for the search")
+	sampleEvery := fs.Float64("sample-every", def.SampleEveryMinutes, "give long files one sample per this many `minutes` of running time, at least -samples and at most 6 (0 turns it off)")
+	nearMissVMAF := fs.Float64("near-miss-vmaf", def.NearMissVMAF, "keep a file that falls short in the quality check by at most this many `points` on the mean (and -near-miss-low on the worst 5%) instead of redoing it, when its encode took -near-miss-minutes or more (0 turns it off)")
+	nearMissLow := fs.Float64("near-miss-low", def.NearMissLow, "with -near-miss-vmaf, how many `points` the worst 5% may fall short")
+	nearMissMinutes := fs.Float64("near-miss-minutes", def.NearMissMinutes, "with -near-miss-vmaf, the shortest full encode, in `minutes`, whose near misses are kept")
 	sampleSecs := fs.Float64("sample-seconds", def.SampleSeconds, "length of each sample in `seconds`")
 	sampleShare := fs.Float64("max-sample-share", def.MaxSampleShare, "cap each file's samples at this `share` of its running time (shorter samples, down to 10 s, then fewer; 0 = no cap)")
 	threshold := fs.Float64("threshold", def.ThresholdPercent, "the comparison's threshold `percent`: with the search on, files predicted to lose the comparison are not encoded")
@@ -175,6 +179,18 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	}
 	if set["samples"] {
 		opts.Samples = *samples
+	}
+	if set["near-miss-vmaf"] {
+		opts.NearMissVMAF = *nearMissVMAF
+	}
+	if set["near-miss-low"] {
+		opts.NearMissLow = *nearMissLow
+	}
+	if set["near-miss-minutes"] {
+		opts.NearMissMinutes = *nearMissMinutes
+	}
+	if set["sample-every"] {
+		opts.SampleEveryMinutes = *sampleEvery
 	}
 	if set["sample-seconds"] {
 		opts.SampleSeconds = *sampleSecs

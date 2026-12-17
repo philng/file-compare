@@ -137,10 +137,13 @@ func TestRedoRecheckIsRedoSearchTime(t *testing.T) {
 	opts, _ := fakeOptions(t, fakeDefaults())
 	// As in TestRedoThatWouldLoseIsSkipped, but at a 38% threshold the
 	// redo's CRF 23 (35% margin) is a close call: re-checked on extra
-	// samples, which take a while.
+	// samples, which take a while (200 ms each, so the re-check stands
+	// well clear of the few milliseconds of bookkeeping between stages,
+	// which a loaded machine under -race can stretch to tens).
 	t.Setenv(fakeff.EnvFullVMAFDip, "8")
 	t.Setenv(fakeff.EnvHardVMAFDrop, "4")
 	t.Setenv(fakeff.EnvSlowMS, "20")
+	t.Setenv(fakeff.EnvSlowExtraMS, "200")
 	opts.ThresholdPercent = 38
 	plan, err := BuildEncodePlan(o, n, "", opts)
 	if err != nil {

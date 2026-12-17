@@ -409,8 +409,10 @@ func TestRedoSamplesTheHardestStretch(t *testing.T) {
 		t.Fatal(err)
 	}
 	j := plan.Jobs[0]
-	// The redo's bar is the floor plus the 6 the samples overrated it
-	// by, plus 0.1: worst 5% 96.1 on the samples, CRF 23.
+	// The redo tracks the worst 5% halfway between the pooled samples'
+	// (93) and the hard sample's (89): 91 at CRF 30, 4 over the whole
+	// file's 87. Its bar is the floor plus that, plus 0.1: 94.1, CRF 23
+	// (the hard sample falls as fast as the rest here).
 	if j.Status != EncodeDone || j.Redos != 1 || j.CheckShort || j.CRF != 23 {
 		t.Fatalf("%s, redos %d, short %v, CRF %d: %s", j.Status, j.Redos, j.CheckShort, j.CRF, j.Note)
 	}
@@ -434,7 +436,7 @@ func TestRedoSamplesTheHardestStretch(t *testing.T) {
 	joined := strings.Join(notes, "\n")
 	for _, want := range []string{
 		"searching below it, with 1 more sample at the hardest stretch the check found (0:01)",
-		"with them, CRF 30 scores VMAF 94.88, worst 5% 93.00 on the samples (95.00 and 87.00 on the whole file): the samples need VMAF 95.10 and worst 5% 96.10",
+		"with them, CRF 30 scores VMAF 94.88, worst 5% 91.00 on the samples (95.00 and 87.00 on the whole file): the samples need VMAF 95.10 and worst 5% 94.10",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("no note %q in:\n%s", want, joined)
@@ -447,6 +449,41 @@ func TestRedoSamplesTheHardestStretch(t *testing.T) {
 	last := steps[len(steps)-1]
 	if n := len(last.Samples); n != 5 || !last.Samples[4].Hard || last.Samples[0].Hard {
 		t.Errorf("last try's samples %+v", last.Samples)
+	}
+}
+
+// When the hardest stretches gain more from a lower CRF than the rest, as
+// the whole file's worst 5% then does, the redo follows them halfway and
+// stops where the whole file holds, not CRFs below.
+func TestRedoFollowsTheHardStretches(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000)
+	opts, _ := fakeOptions(t, fakeDefaults())
+	// Samples: VMAF 110 - 0.5 × CRF, worst 5% 2 lower. The whole file's
+	// worst 5% is 4 + 0.4 × (CRF - 20) lower: 87 at CRF 30, short of the
+	// floor of 90, and 90.6 at 26. The hard sample loses 0.8 × (CRF -
+	// 20) more: CRF 30 scores 87, worst 5% 85.
+	t.Setenv(fakeff.EnvFullVMAFDip, "4")
+	t.Setenv(fakeff.EnvFullDipGrow, "0.4")
+	t.Setenv(fakeff.EnvHardVMAFGrow, "0.8")
+	j := runFake(t, o, n, opts).Jobs[0]
+	// Holding the pooled gap (6) would need 96.1 on the samples: CRF 23,
+	// 3.3 over the floor on the whole file. Following the hard sample
+	// halfway: CRF 26, 0.6 over.
+	if j.Status != EncodeDone || j.Redos != 1 || j.CheckShort || j.CRF != 26 {
+		t.Fatalf("%s, redos %d, short %v, CRF %d: %s", j.Status, j.Redos, j.CheckShort, j.CRF, j.Note)
+	}
+}
+
+func TestBlendSpotLow(t *testing.T) {
+	smp := []sample{{}, {hard: true, isStart: true}, {hard: true, spot: true}, {hard: true, spot: true}}
+	v := [][]float64{{95}, {80}, {84}, {86}}
+	if got := blendSpotLow(smp, v, 94); got != 89.5 { // (94 + 85) / 2
+		t.Errorf("blend %g", got)
+	}
+	if got := blendSpotLow(smp[:2], v[:2], 94); got != 94 {
+		t.Errorf("no spots: %g", got)
 	}
 }
 
@@ -713,5 +750,42 @@ func TestStartLag(t *testing.T) {
 	}
 	if got := startLag(smp[:2], v[:2]); got != 0 {
 		t.Errorf("no start sample: %g", got)
+	}
+}
+
+// A file whose full encode took NearMissMinutes or more and that falls
+// short by at most NearMissVMAF (and NearMissLow) is kept, not redone.
+func TestNearMissIsKept(t *testing.T) {
+	base := t.TempDir()
+	o := filepath.Join(base, "o")
+	makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000)
+	opts, _ := fakeOptions(t, fakeDefaults())
+	if opts.NearMissVMAF != 0.25 || opts.NearMissLow != 1 || opts.NearMissMinutes != 30 {
+		t.Fatalf("defaults %g %g %g", opts.NearMissVMAF, opts.NearMissLow, opts.NearMissMinutes)
+	}
+	// CRF 30 scores 95 on the samples; the whole file 0.2 lower.
+	t.Setenv(fakeff.EnvFullVMAFDrop, "0.2")
+	// The fake's encodes take no time: under 30 minutes, so redone.
+	if j := runFake(t, o, filepath.Join(base, "n1"), opts).Jobs[0]; j.Redos != 1 || j.NearMiss {
+		t.Errorf("a quick encode: redos %d, near miss %v: %s", j.Redos, j.NearMiss, j.Note)
+	}
+	opts.NearMissMinutes = 0 // every encode counts as long
+	j := runFake(t, o, filepath.Join(base, "n2"), opts).Jobs[0]
+	if j.Status != EncodeDone || j.Redos != 0 || j.CheckShort || !j.NearMiss || j.CRF != 30 {
+		t.Fatalf("%s, redos %d, short %v, near miss %v, CRF %d: %s", j.Status, j.Redos, j.CheckShort, j.NearMiss, j.CRF, j.Note)
+	}
+	if !strings.Contains(j.Note, "fell short: VMAF 94.80") || !strings.Contains(j.Note, "accepted as a near miss (within 0.25, worst 5% within 1)") {
+		t.Errorf("note %q", j.Note)
+	}
+	// 0.3 short is past the margin: redone.
+	t.Setenv(fakeff.EnvFullVMAFDrop, "0.3")
+	if j := runFake(t, o, filepath.Join(base, "n3"), opts).Jobs[0]; j.Redos != 1 || j.NearMiss {
+		t.Errorf("0.3 short: redos %d, near miss %v", j.Redos, j.NearMiss)
+	}
+	// Off.
+	t.Setenv(fakeff.EnvFullVMAFDrop, "0.2")
+	opts.NearMissVMAF = 0
+	if j := runFake(t, o, filepath.Join(base, "n4"), opts).Jobs[0]; j.Redos != 1 || j.NearMiss {
+		t.Errorf("off: redos %d, near miss %v", j.Redos, j.NearMiss)
 	}
 }
