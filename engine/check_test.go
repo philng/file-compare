@@ -565,3 +565,41 @@ func TestSavedPointsKeepTheSpread(t *testing.T) {
 		t.Errorf("CRF 31: %+v %v", r, ok)
 	}
 }
+
+// Each sampled file gets a sample at its very start, which counts for its
+// own share of the file: a poor start of a short file shows in the worst
+// 5% and moves the pick, without weighing like a third of the file.
+func TestStartSampleCountsForItsShare(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000)
+	opts, cmds := fakeOptions(t, fakeDefaults())
+	opts.StartSampleSeconds = DefaultStartSampleSeconds
+	// 100 s: 2 samples of 10 s, plus 10 s at the start scoring 6 lower.
+	// That 10% of the file sets the worst 5% (needs 90: score 96, CRF 28)
+	// and pulls the mean down 0.6.
+	t.Setenv(fakeff.EnvDuration, "100")
+	t.Setenv(fakeff.EnvStartVMAFDrop, "6")
+	j := runFake(t, o, n, opts).Jobs[0]
+	if j.Status != EncodeDone || j.CRF != 28 {
+		t.Fatalf("%s, CRF %d: %s", j.Status, j.CRF, j.Note)
+	}
+	var starts [][]string
+	for _, c := range cmds() {
+		if filepath.Base(c[len(c)-1]) == "start.mkv" && argValue(c, "-c:v") == "copy" {
+			starts = append(starts, c)
+		}
+	}
+	if len(starts) != 1 || argValue(starts[0], "-ss") != "0.000" || argValue(starts[0], "-t") != "10.000" {
+		t.Fatalf("start samples %v", starts)
+	}
+	// Its size isn't in the prediction: the usual samples' share.
+	if s := j.sizes; s.Seconds != 20 {
+		t.Errorf("predicted from %g s of samples", s.Seconds)
+	}
+	// Off: CRF 30, as the usual samples alone say.
+	opts.StartSampleSeconds = 0
+	if j := runFake(t, o, filepath.Join(base, "n2"), opts).Jobs[0]; j.CRF != 30 {
+		t.Errorf("without the start sample: CRF %d", j.CRF)
+	}
+}

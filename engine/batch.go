@@ -106,7 +106,7 @@ type samplePoint struct {
 // budget) are left out, so measurements outlive changes to them.
 func (o EncodeOptions) encoderFingerprint(grain int, info *MediaInfo) string {
 	n, secs := o.samplePlan(info) // the samples this file is measured on
-	return fmt.Sprintf("p2 grain=%d kf=%g samples=%dx%g sub=%d", grain, o.KeyframeSeconds, n, secs, searchSubsample) + o.tfFingerprint(grain)
+	return fmt.Sprintf("p2 grain=%d kf=%g samples=%dx%g sub=%d", grain, o.KeyframeSeconds, n, secs, searchSubsample) + o.startFingerprint(info) + o.tfFingerprint(grain)
 }
 
 // tfFingerprint marks results measured with temporal filtering on. Off
@@ -334,7 +334,22 @@ func (g *groupChoice) start() int {
 func (o EncodeOptions) fingerprint() string {
 	return fmt.Sprintf("v10 vmaf=%g low=%g crf=%d-%d speed=%d grain=%d kf=%g samples=%dx%g close=%g ratio=%g pergb=%g",
 		o.TargetVMAF, o.LowVMAFMargin, o.MinCRF, o.MaxCRF, o.Preset, o.FilmGrain, o.KeyframeSeconds, o.Samples, o.SampleSeconds,
-		o.CloseEnoughVMAF, o.MaxEncodeRatio, o.EncodeRatioPerGB) + fmt.Sprintf(" fixed=%v share=%g aim=%g lowclose=%g", o.FixedSpeed, o.MaxSampleShare, o.SearchAim, o.CloseEnoughLow) + o.spreadFingerprint() + o.tfFingerprint(o.FilmGrain)
+		o.CloseEnoughVMAF, o.MaxEncodeRatio, o.EncodeRatioPerGB) + fmt.Sprintf(" fixed=%v share=%g aim=%g lowclose=%g", o.FixedSpeed, o.MaxSampleShare, o.SearchAim, o.CloseEnoughLow) + o.spreadFingerprint() + o.startFingerprint(nil) + o.tfFingerprint(o.FilmGrain)
+}
+
+// startFingerprint is " start=N" when the file gets a start sample, else
+// nothing, so results measured without one still count.
+func (o EncodeOptions) startFingerprint(info *MediaInfo) string {
+	if info == nil {
+		if o.StartSampleSeconds > 0 {
+			return fmt.Sprintf(" start=%g", o.StartSampleSeconds)
+		}
+		return ""
+	}
+	if span, ok := o.startSampleSpan(info); ok {
+		return fmt.Sprintf(" start=%g", span[1]-span[0])
+	}
+	return ""
 }
 
 // spreadFingerprint is " spread=N" with a spread margin, else nothing, so

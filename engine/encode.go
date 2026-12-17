@@ -135,6 +135,14 @@ type EncodeOptions struct {
 	// for the search and for grain detection.
 	Samples       int
 	SampleSeconds float64
+	// StartSampleSeconds adds a sample this long at the very start of
+	// each sampled file (0: none). The usual samples sit at ⅓ and ⅔ of the
+	// file, but in 0.4.13's telemetry the whole file's worst stretch was
+	// in its first or last 15 s for 8 of 17 redone files (3.5 by chance).
+	// Its frames count for its own share of the file (see poolScores), so
+	// it pulls the mean little but shows in the worst 5%, and its size is
+	// left out of the prediction.
+	StartSampleSeconds float64
 	// MaxSampleShare caps a file's samples at this share of its running
 	// time (0: no cap), so a short file isn't searched on a large part
 	// of itself: each sample is shortened, down to MinSampleSeconds, and
@@ -190,7 +198,7 @@ func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 		CloseEnoughVMAF: 0.5, CloseEnoughLow: 1.5, SearchAim: 0.3, SpreadMargin: DefaultSpreadMargin, MaxEncodeRatio: 4, EncodeRatioPerGB: 2,
 		LeanBitsPerPixel: 0.05,
 		FilmGrain:        8, TemporalFilter: true, KeyframeSeconds: 10,
-		Samples: 2, SampleSeconds: 20, MaxSampleShare: DefaultMaxSampleShare, ThresholdPercent: DefaultThresholdPercent, Batch: true,
+		Samples: 2, SampleSeconds: 20, StartSampleSeconds: DefaultStartSampleSeconds, MaxSampleShare: DefaultMaxSampleShare, ThresholdPercent: DefaultThresholdPercent, Batch: true,
 		CheckEvery: DefaultCheckEvery,
 	}
 	switch p {
@@ -231,6 +239,8 @@ func (o EncodeOptions) validate() error {
 		return errors.New("the worst-5% close-enough margin must be zero or positive")
 	case o.CloseEnoughVMAF < 0:
 		return errors.New("the close-enough margin must be zero or positive")
+	case o.StartSampleSeconds < 0:
+		return errors.New("the start sample's length must be zero (off) or positive")
 	case o.SpreadMargin < 0:
 		return errors.New("the spread margin must be zero or positive")
 	case o.SearchAim < 0:
@@ -248,6 +258,19 @@ func (o EncodeOptions) validate() error {
 // DefaultMaxSampleShare is the default MaxSampleShare: the 4 × 20 s
 // samples are used whole from about 11 minutes up.
 const DefaultMaxSampleShare = 0.12
+
+// DefaultStartSampleSeconds is the default StartSampleSeconds.
+const DefaultStartSampleSeconds = 10.0
+
+// startSampleSpan is where the start sample sits in a file, [start, end)
+// in seconds; ok is false when there is none (off, or a file sampled
+// whole).
+func (o EncodeOptions) startSampleSpan(info *MediaInfo) (span [2]float64, ok bool) {
+	if o.StartSampleSeconds <= 0 || info == nil || info.Duration <= 0 || wholeFileSample(o, info) {
+		return span, false
+	}
+	return [2]float64{0, math.Min(o.StartSampleSeconds, info.Duration)}, true
+}
 
 // DefaultSpreadMargin is the default SpreadMargin.
 const DefaultSpreadMargin = 0.3
@@ -1653,10 +1676,11 @@ type sample struct {
 	seconds float64
 	// start is where it begins in the original, in seconds.
 	start float64
-	// hard marks a sample a redo added at a stretch the quality check
-	// found hardest (see hardSpots): its frames count for the stretch it
-	// stands for (see poolScores), and its size is left out of the
-	// prediction.
+	// hard marks a sample that stands only for its own stretch: the start
+	// sample (StartSampleSeconds), or one a redo added at a stretch the
+	// quality check found hardest (see hardSpots). Its frames count for
+	// that stretch's share of the file (see poolScores), and its size is
+	// left out of the prediction and its mean out of the spread.
 	hard bool
 }
 
@@ -1671,7 +1695,19 @@ func extractSamples(ctx context.Context, o EncodeOptions, src string, info *Medi
 	for i := range at {
 		at[i] = float64(i+1) / float64(n+1)
 	}
-	return extractSamplesAt(ctx, o, src, info, work, "sample", at)
+	smp, err := extractSamplesAt(ctx, o, src, info, work, "sample", at)
+	if err != nil {
+		return nil, err
+	}
+	if span, ok := o.startSampleSpan(info); ok {
+		st, err := extractSpan(ctx, o, src, info, filepath.Join(work, "start.mkv"), span[0], span[1]-span[0])
+		if err != nil {
+			return nil, err
+		}
+		st.hard = true
+		smp = append(smp, st)
+	}
+	return smp, nil
 }
 
 // extractRedoSamples takes the usual samples plus a hard one centred at
@@ -1723,34 +1759,45 @@ func extraSampleSpots(n int) []float64 {
 // extractSamplesAt takes a sample centred at each fraction of the file, or
 // the whole video stream when at is nil.
 func extractSamplesAt(ctx context.Context, o EncodeOptions, src string, info *MediaInfo, work, prefix string, at []float64) ([]sample, error) {
-	_, secs := o.samplePlan(info)
-	n := len(at)
-	whole := at == nil
-	if whole {
-		n = 1
+	if at == nil {
+		smp, err := extractSpan(ctx, o, src, info, filepath.Join(work, prefix+"0.mkv"), 0, -1)
+		if err != nil {
+			return nil, err
+		}
+		return []sample{smp}, nil
 	}
+	_, secs := o.samplePlan(info)
 	var out []sample
-	for i := 0; i < n; i++ {
-		p := filepath.Join(work, fmt.Sprintf("%s%d.mkv", prefix, i))
-		args := []string{"-hide_banner", "-nostdin", "-y"}
-		length, start := info.Duration, 0.0
-		if !whole {
-			// Centred on the spot, but kept inside the file.
-			start = math.Max(0, math.Min(info.Duration*at[i]-secs/2, info.Duration-secs))
-			length = math.Min(secs, info.Duration-start)
-			args = append(args, "-ss", strconv.FormatFloat(start, 'f', 3, 64), "-t", strconv.FormatFloat(secs, 'f', 3, 64))
+	for i, f := range at {
+		// Centred on the spot, but kept inside the file.
+		start := math.Max(0, math.Min(info.Duration*f-secs/2, info.Duration-secs))
+		smp, err := extractSpan(ctx, o, src, info, filepath.Join(work, fmt.Sprintf("%s%d.mkv", prefix, i)), start, secs)
+		if err != nil {
+			return nil, err
 		}
-		args = append(args, "-i", src, "-map", fmt.Sprintf("0:v:%d", info.VideoIndex), "-c:v", "copy", "-an", "-sn", "-dn", "-f", "matroska", p)
-		if err := runFFmpeg(ctx, o.FFmpeg, args, nil); err != nil {
-			return nil, fmt.Errorf("taking a sample: %w", err)
-		}
-		st, err := os.Stat(p)
-		if err != nil || st.Size() == 0 {
-			return nil, errors.New("taking a sample: ffmpeg produced no output")
-		}
-		out = append(out, sample{path: p, size: st.Size(), seconds: length, start: start})
+		out = append(out, smp)
 	}
 	return out, nil
+}
+
+// extractSpan copies secs seconds of the video stream from start into p,
+// without re-encoding it; secs below 0 copies all of it.
+func extractSpan(ctx context.Context, o EncodeOptions, src string, info *MediaInfo, p string, start, secs float64) (sample, error) {
+	args := []string{"-hide_banner", "-nostdin", "-y"}
+	length := info.Duration
+	if secs >= 0 {
+		length = math.Min(secs, info.Duration-start)
+		args = append(args, "-ss", strconv.FormatFloat(start, 'f', 3, 64), "-t", strconv.FormatFloat(secs, 'f', 3, 64))
+	}
+	args = append(args, "-i", src, "-map", fmt.Sprintf("0:v:%d", info.VideoIndex), "-c:v", "copy", "-an", "-sn", "-dn", "-f", "matroska", p)
+	if err := runFFmpeg(ctx, o.FFmpeg, args, nil); err != nil {
+		return sample{}, fmt.Errorf("taking a sample: %w", err)
+	}
+	st, err := os.Stat(p)
+	if err != nil || st.Size() == 0 {
+		return sample{}, errors.New("taking a sample: ffmpeg produced no output")
+	}
+	return sample{path: p, size: st.Size(), seconds: length, start: start}, nil
 }
 
 type sampleResult struct {
