@@ -32,6 +32,7 @@ var (
 	okStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("10"))
 	warnStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("11"))
 	keyStyle   = lipgloss.NewStyle().Bold(true)
+	linkStyle  = lipgloss.NewStyle().Underline(true).Foreground(lipgloss.Color("12"))
 	// settingStyle marks the values of settings, infoStyle the facts
 	// listed before each file (sizes, groups), so neither reads as part
 	// of a file name.
@@ -82,6 +83,12 @@ type Config struct {
 	Now func() time.Time
 	// Version is recorded in each run log.
 	Version string
+	// ServeDashboard, if set, serves the dashboard of the New folder it is
+	// given and returns its web address. The encode screens call it and
+	// show the address as a link; d opens it with OpenURL.
+	ServeDashboard func(newRoot string) (url string, err error)
+	// OpenURL opens a web address in the browser; nil does nothing.
+	OpenURL func(url string) error
 }
 
 type (
@@ -305,7 +312,7 @@ func (m Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.handleSettingsKey(key)
 	}
 	if m.step >= stepEncodeSetup {
-		if m.step == stepEncodeDone && key != "enter" && key != "esc" && key != "q" {
+		if m.step == stepEncodeDone && key != "enter" && key != "esc" && key != "q" && key != "d" {
 			return m.forward(k)
 		}
 		return m.handleEncodeKey(key)
@@ -368,6 +375,7 @@ func (m Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case "e":
 			m.step, m.enc.plan, m.enc.planErr, m.enc.confirm = stepEncodeSetup, nil, nil, false
 			m.enc.ff = ffmpegState{}
+			m.serveDashboard()
 			return m, tea.Batch(m.buildEncodePlan(), m.checkTools())
 		}
 		return m.forward(k)

@@ -135,3 +135,21 @@ func controlOptions(a net.Addr, allow bool) engine.DashboardServeOptions {
 	}
 	return engine.DashboardServeOptions{ControlOffNote: "other computers can open this page; serve it with --allow-control to pause from it"}
 }
+
+// appDashboard serves the app's dashboard: started the first time it's
+// needed, then switched to whichever New folder the app is on. It runs
+// until the app exits.
+func appDashboard() func(newRoot string) (string, error) {
+	var srv *engine.DashboardServer
+	return func(newRoot string) (string, error) {
+		if srv == nil {
+			s, err := engine.StartDashboardServer()
+			if err != nil {
+				return "", err
+			}
+			srv = s
+		}
+		srv.SetRoot(newRoot)
+		return srv.URL(), nil
+	}
+}
