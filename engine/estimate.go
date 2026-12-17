@@ -58,6 +58,10 @@ type EncodeEstimate struct {
 	// WhatIf predicts the folder at other VMAF targets from the
 	// measurements saved so far, without encoding anything.
 	WhatIf []WhatIfRow
+	// Predictions are the files predicted to be encoded, in the plan's
+	// order, each with its AV1 size and encoding time (Seconds 0: no
+	// speed measured yet to predict it from).
+	Predictions []FilePrediction
 	// groupBytes and groupFiles are each tested file's group's size and
 	// file count, in Tested's order.
 	groupBytes []int64
@@ -214,6 +218,16 @@ func EstimateEncode(ctx context.Context, plan *EncodePlan, opts EstimateOptions)
 		ev.Kind = EncodeJobFinished
 		emit(ev)
 	}
+	// The plan's order (by group above), so a per-file list reads like
+	// the plan's.
+	order := map[string]int{}
+	for i, j := range todo {
+		order[j.Source.Rel] = i
+	}
+	sort.SliceStable(pred.Predictions, func(a, b int) bool {
+		return order[pred.Predictions[a].Rel] < order[pred.Predictions[b].Rel]
+	})
+	est.Predictions = pred.Predictions
 	est.Mode = plan.Options.Mode()
 	pred.Mode, pred.Groups, pred.Files, pred.SourceBytes, pred.Bytes = est.Mode, est.Groups, est.Files, est.SourceBytes, est.Bytes
 	pred.TimeSec, pred.SkipFiles, pred.SkipBytes = est.Time.Seconds(), est.SkipFiles, est.SkipBytes
@@ -320,10 +334,72 @@ func WriteEstimate(w io.Writer, est *EncodeEstimate, st Styler) {
 	if est.Reused > 0 {
 		fmt.Fprintf(w, "\n%s\n", st.apply(ColNote, fmt.Sprintf("%d of %d CRF tries came from measurements saved by earlier searches; %d encoded now", est.Reused, est.Reused+est.Ran, est.Ran), false, false))
 	}
+	writePerFile(w, est, st)
 	writeWhatIf(w, est, st)
 	writeComparison(w, est, st)
 	if len(est.Clips) > 0 {
 		fmt.Fprintf(w, "\nClips to watch (%d): %s\n", len(est.Clips), filepath.Dir(est.Clips[0]))
+	}
+}
+
+// FileTime is the estimated encoding time of the file at rel (relative
+// to Original), from the estimate's per-file predictions. ok is false for
+// a file the estimate has no time for: skipped, not in the plan, or no
+// speed measured yet to predict it from.
+func (est *EncodeEstimate) FileTime(rel string) (d time.Duration, ok bool) {
+	if est == nil {
+		return 0, false
+	}
+	for _, p := range est.Predictions {
+		if p.Rel == rel {
+			return p.Duration()
+		}
+	}
+	return 0, false
+}
+
+// Duration is the predicted encoding time; ok is false when there is
+// none.
+func (p FilePrediction) Duration() (time.Duration, bool) {
+	if p.Seconds <= 0 {
+		return 0, false
+	}
+	return time.Duration(p.Seconds * float64(time.Second)), true
+}
+
+// EstimatedTimeText is a per-file estimated time for a column, e.g.
+// "~3h 20m", "~12 min", "<1 min", or "–" when there is none.
+func EstimatedTimeText(d time.Duration, ok bool) string {
+	switch {
+	case !ok:
+		return "–"
+	case d < time.Minute:
+		return "<1 min"
+	default:
+		return "~" + DurationText(d)
+	}
+}
+
+// writePerFile prints each file the estimate would encode with its
+// estimated encoding time and AV1 size.
+func writePerFile(w io.Writer, est *EncodeEstimate, st Styler) {
+	if len(est.Predictions) == 0 {
+		return
+	}
+	fmt.Fprintf(w, "\n%s\n", st.apply(ColHeader, "Per file: estimated encoding time and AV1 size (not counting the searches)", false, false))
+	fmt.Fprintln(w, st.apply(ColHeader, fmt.Sprintf("  %8s%s%10s%s%10s%s%s", "time", gap, "size", gap, "AV1 size", gap, "file"), false, false))
+	missing := 0
+	for _, p := range est.Predictions {
+		d, ok := p.Duration()
+		if !ok {
+			missing++
+		}
+		fmt.Fprintf(w, "  %s%s%10s%s%s%s%s\n", st.apply(ColTime, fmt.Sprintf("%8s", EstimatedTimeText(d, ok)), false, !ok), gap,
+			HumanSize(p.SourceBytes), gap, st.apply(ColSize, fmt.Sprintf("%10s", HumanSize(p.Bytes)), false, false), gap,
+			st.apply(ColFile, filepath.ToSlash(p.Rel), p.Tested, false))
+	}
+	if missing > 0 {
+		fmt.Fprintf(w, "%s\n", st.apply(ColNote, fmt.Sprintf("  – no time yet for %d file(s): no encode measured at their speed", missing), false, true))
 	}
 }
 
