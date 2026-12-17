@@ -1209,6 +1209,7 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 	_ = os.Remove(tmp) // a partial left by an interrupted earlier run
 	note := j.Note
 	var out os.FileInfo
+	lost := false // a redo's CRF would lose the comparison
 	// What the attempt that is kept took; the rest is redo time.
 	var lastEnc, lastCheck, lastVerify time.Duration
 	defer func() {
@@ -1248,6 +1249,14 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 		note = joinNotes(note, redo)
 		j.Note, j.CRF, j.CheckShort = note, crf, false
 		emit(EncodeEvent{Kind: EncodeSearchNote, Stage: redo})
+		// The lower CRF makes a bigger file: predict it again, and stop
+		// if it would now lose the comparison.
+		if lost, err = redoLoses(ctx, o, j, emit); err != nil {
+			return err
+		}
+		if lost {
+			break
+		}
 	}
 	if o.TargetVMAF > 0 && j.CheckedEvery > 0 {
 		batch.recordCheck(j)
@@ -1257,6 +1266,9 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 			_ = os.Remove(tmp)
 			return fmt.Errorf("saving the search cache: %w", err)
 		}
+	}
+	if lost {
+		return nil
 	}
 	if _, err := os.Lstat(j.Dest); err == nil {
 		_ = os.Remove(tmp)
@@ -1272,6 +1284,24 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 		j.addNote(fmt.Sprintf("Dolby Vision (profile %d) layer dropped; the HDR base layer is kept", info.DolbyVision))
 	}
 	return nil
+}
+
+// redoLoses predicts the whole file again at the CRF a redo chose (the
+// samples it scored there are in j.sizes) and reports whether it would now
+// lose the comparison. If so, j is skipped as not worth encoding: the
+// encode that fell short is already gone, and the original stays.
+func redoLoses(ctx context.Context, o EncodeOptions, j *EncodeJob, emit func(EncodeEvent)) (bool, error) {
+	if j.Speed > 0 {
+		o.Preset = j.Speed
+	}
+	worth, err := worthEncoding(ctx, o, j, emit)
+	if err != nil || worth {
+		return false, err
+	}
+	j.Status, j.NotWorth = EncodeSkipped, true
+	j.addNote(fmt.Sprintf("Not worth encoding at CRF %d: AV1 predicted at about %s (%.0f%% of the original), which would lose the comparison at the %g%% threshold",
+		j.CRF, HumanSize(j.PredictedBytes), float64(j.PredictedBytes)/float64(j.Source.Size)*100, o.ThresholdPercent))
+	return true, nil
 }
 
 // encodeAndCheck encodes j at j.CRF into tmp, verifies it and, in target
