@@ -449,7 +449,8 @@ func TestRedoSamplesTheHardestStretch(t *testing.T) {
 // covered, at most maxHardSamples, a sample apart; none for a file
 // sampled whole.
 func TestHardSpots(t *testing.T) {
-	o := DefaultEncodeOptions() // 2 × 20 s from 333 s up
+	o := DefaultEncodeOptions()
+	o.SampleSeconds = 20 // 2 × 20 s from 333 s up
 	info := &MediaInfo{Duration: 600}
 	sp := &VMAFSpread{Worst: []WorstSpot{
 		{Start: 198, InSample: true}, {Start: 2}, {Start: 14}, {Start: 590}, {Start: 300},

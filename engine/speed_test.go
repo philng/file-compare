@@ -90,7 +90,9 @@ func TestShortFileClipsNotEncodedAgain(t *testing.T) {
 			encodes++
 		}
 	}
-	if vm := countSearchVMAF(cmds()); encodes != vm || countVMAF(cmds())-vm != 1 {
+	// Every encode scored once: the pick isn't scored again (RescorePick
+	// is off).
+	if vm := countSearchVMAF(cmds()); encodes != vm || countVMAF(cmds())-vm != 0 {
 		t.Errorf("%d encodes, %d search VMAF scores, %d in all", encodes, vm, countVMAF(cmds()))
 	}
 	j := plan.Jobs[0]
@@ -317,6 +319,7 @@ func TestSearchExplainsEachTry(t *testing.T) {
 	measure := s.measure
 	s.measure = func(o EncodeOptions, c int) sampleResult { r := measure(o, c); r.subsampled = true; return r }
 	s.measureFull = func(o EncodeOptions, c int) sampleResult { return sampleResult{vmaf: mean(c), low: mean(c) - 2} }
+	s.o.RescorePick = true
 	var events []EncodeEvent
 	s.emit = func(e EncodeEvent) { events = append(events, e) }
 	s.why = "start (suits 1080p)"

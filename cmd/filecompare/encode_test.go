@@ -556,9 +556,11 @@ func TestEncodeMaxSampleShare(t *testing.T) {
 		args []string
 		want string
 	}{
-		{nil, "-t 18.000"}, // the fake runs 10 minutes: 12% is 4 × 18 s
-		{[]string{"-max-sample-share", "0"}, "-t 20.000"},
-		{[]string{"-max-sample-share", "0.1"}, "-t 15.000"},
+		{nil, "-t 10.000"}, // 2 × 10 s by default: under the cap
+		// With 4 × 20 s, the fake's 10 minutes: 12% is 4 × 18 s.
+		{[]string{"-samples", "4", "-sample-seconds", "20"}, "-t 18.000"},
+		{[]string{"-samples", "4", "-sample-seconds", "20", "-max-sample-share", "0"}, "-t 20.000"},
+		{[]string{"-samples", "4", "-sample-seconds", "20", "-max-sample-share", "0.1"}, "-t 15.000"},
 	} {
 		base := t.TempDir()
 		o, n := filepath.Join(base, "o"), filepath.Join(base, "n")

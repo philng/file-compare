@@ -50,6 +50,11 @@ func fakeOptions(t *testing.T, o EncodeOptions) (EncodeOptions, func() [][]strin
 	if o.StartSampleSeconds == DefaultEncodeOptions().StartSampleSeconds {
 		o.StartSampleSeconds = 0
 	}
+	// They are laid out for 20 s samples too; the 10 s default has its
+	// own test (TestSamplePlan).
+	if o.SampleSeconds == DefaultEncodeOptions().SampleSeconds {
+		o.SampleSeconds = 20
+	}
 	if o.Samples == DefaultEncodeOptions().Samples {
 		o.Samples = 4
 	}
@@ -585,7 +590,17 @@ func TestCheckVMAF(t *testing.T) {
 // Samples are capped at MaxSampleShare of the running time: shorter
 // first, down to MinSampleSeconds, then fewer, never under 2.
 func TestSamplePlan(t *testing.T) {
-	o := DefaultEncodeOptions() // 2 × 20 s, 12%, whole below 40 s
+	o := DefaultEncodeOptions()
+	if o.SampleSeconds != 10 || o.Samples != 2 {
+		t.Fatalf("default samples %d × %g s", o.Samples, o.SampleSeconds)
+	}
+	// By default every file of 40 s or more gets 2 × 10 s.
+	for _, dur := range []float64{40, 65, 300, 3600} {
+		if n, secs := o.samplePlan(&MediaInfo{Duration: dur}); n != 2 || secs != 10 || wholeFileSample(o, &MediaInfo{Duration: dur}) {
+			t.Errorf("default, %g s: %d × %g s", dur, n, secs)
+		}
+	}
+	o.SampleSeconds = 20 // 2 × 20 s, 12%, whole below 40 s
 	for _, tc := range []struct {
 		dur  float64
 		n    int
