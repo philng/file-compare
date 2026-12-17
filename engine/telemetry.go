@@ -142,6 +142,25 @@ type FileTelemetry struct {
 	VerifySec       float64 `json:"verify_seconds"`
 	CheckSec        float64 `json:"check_seconds"`
 	TotalSec        float64 `json:"total_seconds"`
+	// What redos cost, inside the times above: their searches (in
+	// search_seconds) and the full encodes, checks and verifying of the
+	// attempts they threw away. Set on every file a redo was tried on;
+	// records from before these fields have none (see RedoKnown).
+	RedoSearchSec float64 `json:"redo_search_seconds,omitempty"`
+	RedoEncodeSec float64 `json:"redo_encode_seconds,omitempty"`
+	RedoCheckSec  float64 `json:"redo_check_seconds,omitempty"`
+	RedoVerifySec float64 `json:"redo_verify_seconds,omitempty"`
+}
+
+// RedoSec is all the time f's redos cost.
+func (f *FileTelemetry) RedoSec() float64 {
+	return f.RedoSearchSec + f.RedoEncodeSec + f.RedoCheckSec + f.RedoVerifySec
+}
+
+// RedoKnown says whether f's redo time is recorded: a file with no redo
+// has none to record; one with redos from before the redo fields doesn't.
+func (f *FileTelemetry) RedoKnown() bool {
+	return f.RedoSec() > 0 || (f.Redos == 0 && !strings.Contains(f.Note, "Redo 1:"))
 }
 
 // TryTelemetry is one CRF a search tried: the raw search steps behind
@@ -279,7 +298,9 @@ func fileTelemetry(j *EncodeJob) *FileTelemetry {
 		ProbeSec: j.Stages.Probe.Seconds(), ExtractSec: j.Stages.Extract.Seconds(), SampleVMAFSec: j.Stages.SampleVMAF.Seconds(),
 		RecheckSec: j.Stages.Recheck.Seconds(), VerifySec: j.Stages.Verify.Seconds(),
 		Traits: j.Traits, CheckSpread: j.Spread,
-		EncodeSec: j.FullEncodeTime.Seconds(), CheckSec: j.CheckTime.Seconds(), TotalSec: j.EncodeTime.Seconds()}
+		EncodeSec: j.FullEncodeTime.Seconds(), CheckSec: j.CheckTime.Seconds(), TotalSec: j.EncodeTime.Seconds(),
+		RedoSearchSec: j.RedoSearchTime.Seconds(), RedoEncodeSec: j.RedoEncodeTime.Seconds(), RedoCheckSec: j.RedoCheckTime.Seconds(),
+		RedoVerifySec: j.RedoVerifyTime.Seconds()}
 	if j.Status == EncodeDone {
 		f.OutputBytes = j.OutputSize
 	}
