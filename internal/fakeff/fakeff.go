@@ -49,6 +49,7 @@ const (
 	EnvNoSVT         = "FAKEFF_NO_SVT"         // "1": -encoders lists no libsvtav1
 	EnvFail          = "FAKEFF_FAIL"           // "1": full encodes fail
 	EnvSlowMS        = "FAKEFF_SLOW_MS"        // pause between progress reports
+	EnvSlowExtraMS   = "FAKEFF_SLOW_EXTRA_MS"  // encodes of extra (re-check) samples take this long
 	EnvVMAFDip       = "FAKEFF_VMAF_DIP"       // worst frame is this far below the mean (2)
 	EnvFrameMismatch = "FAKEFF_FRAME_MISMATCH" // "1": encodes have one frame fewer
 	EnvDovi          = "FAKEFF_DOVI"           // Dolby Vision profile of the source
@@ -269,6 +270,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		frac = min(max(frac, 0.02), 1.5)
 		if strings.HasPrefix(filepath.Base(inputs[0]), "extra") {
 			frac *= envFloat(EnvExtraScale, 1)
+			time.Sleep(time.Duration(envFloat(EnvSlowExtraMS, 0)) * time.Millisecond)
 		}
 		size := int(float64(info.Size()) * frac)
 		src, _ := os.ReadFile(inputs[0])
