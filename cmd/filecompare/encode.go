@@ -76,6 +76,7 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	rescorePick := fs.Bool("rescore-pick", def.RescorePick, "score the search's pick again on every frame (it scores every 3rd while searching), stepping down if it falls short there")
 	startSample := fs.Float64("start-sample", def.StartSampleSeconds, "also sample this many `seconds` at the very start of each file, where its worst stretch often is; it counts for its own share of the file (0 turns it off)")
 	spreadMargin := fs.Float64("spread-margin", def.SpreadMargin, "make the samples' mean beat the target by this `multiple` of how far apart the samples' own means are, since samples that disagree pin the file down less well (0 turns it off)")
+	startMargin := fs.Float64("start-margin", def.StartMargin, "make the samples' mean beat the target by this `multiple` of how far the start sample's mean trails the other samples', since a weak start often means the samples missed the file's hardest parts (0 turns it off)")
 	closeEnoughLow := fs.Float64("close-enough-low", def.CloseEnoughLow, "also stop the search at a passing CRF whose worst 5% is within this many `points` of its floor, however high its mean (0 turns it off)")
 	closeEnough := fs.Float64("close-enough-vmaf", def.CloseEnoughVMAF, "stop the search at a CRF that passes the target by at most this many `points` (a slightly smaller file isn't worth more tries)")
 	maxRatio := fs.Float64("max-encode-ratio", def.MaxEncodeRatio, "encode 2 speed steps faster (up to 8) when a file would take more than this `multiple` of the video's running time (0 turns it off)")
@@ -199,6 +200,9 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	}
 	if set["spread-margin"] {
 		opts.SpreadMargin = *spreadMargin
+	}
+	if set["start-margin"] {
+		opts.StartMargin = *startMargin
 	}
 	if set["search-aim"] {
 		opts.SearchAim = *searchAim

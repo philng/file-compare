@@ -102,6 +102,14 @@ type EncodeOptions struct {
 	// of 62 to about 6) for about 2.4% more size, a third of what a flat
 	// margin catching as many costs. 0 turns it off.
 	SpreadMargin float64
+	// StartMargin raises the bar for the samples' mean by this many times
+	// how far the start sample's mean falls below the regular samples'
+	// (StartSampleSeconds; nothing when it scores as well or better). In
+	// 0.4.16's telemetry the start sample scored below the others on all
+	// 3 of 15 files that needed a redo and on none of the rest (one by
+	// 0.08), and a margin of 1× would have held both files that fell short
+	// on the mean the first time. 1 by default; 0 turns it off.
+	StartMargin float64
 	// MaxEncodeRatio is the encode-time budget, as a multiple of the
 	// video's running time, judged from the first sample encode: a file
 	// that would take longer is searched and encoded 2 speed steps
@@ -202,7 +210,7 @@ func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 	o := EncodeOptions{
 		FFmpeg: "ffmpeg", FFprobe: "ffprobe",
 		Preset: 4, TargetVMAF: 93, LowVMAFMargin: 5, CRF: 30, MinCRF: 10, MaxCRF: 55,
-		CloseEnoughVMAF: 0.5, CloseEnoughLow: 1.5, SearchAim: 0.3, SpreadMargin: DefaultSpreadMargin, MaxEncodeRatio: 4, EncodeRatioPerGB: 2,
+		CloseEnoughVMAF: 0.5, CloseEnoughLow: 1.5, SearchAim: 0.3, SpreadMargin: DefaultSpreadMargin, StartMargin: DefaultStartMargin, MaxEncodeRatio: 4, EncodeRatioPerGB: 2,
 		LeanBitsPerPixel: 0.05,
 		FilmGrain:        8, TemporalFilter: true, KeyframeSeconds: 10,
 		Samples: 2, SampleSeconds: DefaultSampleSeconds, StartSampleSeconds: DefaultStartSampleSeconds, MaxSampleShare: DefaultMaxSampleShare, ThresholdPercent: DefaultThresholdPercent, Batch: true,
@@ -250,6 +258,8 @@ func (o EncodeOptions) validate() error {
 		return errors.New("the start sample's length must be zero (off) or positive")
 	case o.SpreadMargin < 0:
 		return errors.New("the spread margin must be zero or positive")
+	case o.StartMargin < 0:
+		return errors.New("the start margin must be zero or positive")
 	case o.SearchAim < 0:
 		return errors.New("the search aim must be zero or positive")
 	case o.MinSizeBytes < 0 || o.LeanBitsPerPixel < 0:
@@ -289,6 +299,9 @@ func (o EncodeOptions) startSampleSpan(info *MediaInfo) (span [2]float64, ok boo
 
 // DefaultSpreadMargin is the default SpreadMargin.
 const DefaultSpreadMargin = 0.3
+
+// DefaultStartMargin is the default StartMargin.
+const DefaultStartMargin = 1.0
 
 // MinSampleSeconds is the shortest sample MaxSampleShare shortens to.
 const MinSampleSeconds = 10.0
@@ -354,6 +367,9 @@ func (o EncodeOptions) Mode() string {
 		m := fmt.Sprintf("target VMAF %g, worst 5%% of frames ≥ %g (CRF %d–%d), speed %d, film grain %s", o.TargetVMAF, o.TargetVMAF-o.LowVMAFMargin, o.MinCRF, o.MaxCRF, o.Preset, grain)
 		if o.SpreadMargin > 0 {
 			m += fmt.Sprintf(", samples beating it by %g× their spread", o.SpreadMargin)
+		}
+		if o.StartMargin > 0 && o.StartSampleSeconds > 0 {
+			m += fmt.Sprintf(" and %g× how far the start sample trails them", o.StartMargin)
 		}
 		if o.SearchAim > 0 {
 			m += fmt.Sprintf(", search aiming for VMAF %g", o.TargetVMAF+o.SearchAim)
@@ -1464,7 +1480,7 @@ func redoSearch(ctx context.Context, o EncodeOptions, plan *EncodePlan, batch *b
 	r.MinCRF = min(o.MinCRF, r.MaxCRF)
 	r.FixedSpeed, r.Batch, r.AlwaysEncode = true, false, true
 	r.CloseEnoughVMAF, r.CloseEnoughLow = 0, 0
-	r.SpreadMargin = 0 // the bar comes from the whole file's scores
+	r.SpreadMargin, r.StartMargin = 0, 0 // the bar comes from the whole file's scores
 	redo := &redoPlan{failed: j.CRF, hard: hardSpots(o, j.Info, j.Spread)}
 	failedAt := fmt.Sprintf("CRF %d fell short on the whole file (VMAF %.2f, worst 5%% %.2f; the samples said %.2f and %.2f)",
 		j.CRF, j.CheckVMAF, j.CheckLowVMAF, j.VMAF, j.LowVMAF)
@@ -1743,6 +1759,8 @@ type sample struct {
 	// that stretch's share of the file (see poolScores), and its size is
 	// left out of the prediction and its mean out of the spread.
 	hard bool
+	// isStart marks the start sample (also hard).
+	isStart bool
 }
 
 // extractSamples copies short stretches of the video stream, spread across
@@ -1765,7 +1783,7 @@ func extractSamples(ctx context.Context, o EncodeOptions, src string, info *Medi
 		if err != nil {
 			return nil, err
 		}
-		st.hard = true
+		st.hard, st.isStart = true, true
 		smp = append(smp, st)
 	}
 	return smp, nil
@@ -1880,6 +1898,11 @@ type sampleResult struct {
 	// it was recorded.
 	spread      float64
 	spreadKnown bool
+	// startLag is how far the start sample's mean falls below the regular
+	// samples' (see startLag); startLagKnown is false for a measurement
+	// saved before it was recorded.
+	startLag      float64
+	startLagKnown bool
 	// perSample is each sample's own scores and sizes, in sample order
 	// (nil for a saved measurement).
 	perSample []SampleScore
@@ -2370,6 +2393,7 @@ func (s *searcher) rescore(ctx context.Context, crf int) (sampleResult, error) {
 	}
 	r.vmaf, r.low = poolScores(s.samples, scored, s.info)
 	r.spread, r.spreadKnown = meanSpread(s.samples, scored), true
+	r.startLag, r.startLagKnown = startLag(s.samples, scored), true
 	r.scratch, r.subsampled = nil, false
 	s.tried[crf] = r
 	if s.record != nil {
@@ -2623,7 +2647,7 @@ func (s *searcher) try(ctx context.Context, crf int) (sampleResult, error) {
 		return r, nil
 	}
 	if s.known != nil {
-		if r, ok := s.known(s.o.Preset, crf); ok && (r.spreadKnown || s.o.SpreadMargin == 0) {
+		if r, ok := s.known(s.o.Preset, crf); ok && (r.spreadKnown || s.o.SpreadMargin == 0) && (r.startLagKnown || s.o.StartMargin == 0) {
 			s.tried[crf] = r
 			s.trials++
 			s.reused++
@@ -2696,7 +2720,8 @@ func (s *searcher) try(ctx context.Context, crf int) (sampleResult, error) {
 			SrcBytes: smp.size, EncBytes: st.Size(), EncodeSec: encTook.Seconds(), VMAFSec: scoreTook.Seconds(), Hard: smp.hard})
 	}
 	vm, low := poolScores(s.samples, scored, s.info)
-	r := sampleResult{vmaf: vm, low: low, spread: meanSpread(s.samples, scored), spreadKnown: true, percent: sizes.percent(), sizes: sizes, encodeTime: took,
+	r := sampleResult{vmaf: vm, low: low, spread: meanSpread(s.samples, scored), spreadKnown: true,
+		startLag: startLag(s.samples, scored), startLagKnown: true, percent: sizes.percent(), sizes: sizes, encodeTime: took,
 		encodes: encodes, scratch: scratch, subsampled: s.subsample > 1, perSample: per}
 	s.tried[crf] = r
 	s.trials++
@@ -2719,9 +2744,33 @@ func (s *searcher) passes(r sampleResult) bool {
 }
 
 // meanBar is what the samples' mean must reach: the target plus
-// SpreadMargin times how far apart the samples' own means are.
+// SpreadMargin times how far apart the samples' own means are, plus
+// StartMargin times how far the start sample trails them.
 func (s *searcher) meanBar(r sampleResult) float64 {
-	return s.o.TargetVMAF + s.o.SpreadMargin*r.spread
+	return s.o.TargetVMAF + s.o.SpreadMargin*r.spread + s.o.StartMargin*r.startLag
+}
+
+// startLag is how far the start sample's mean falls below the regular
+// (not hard) samples' mean, frames counting alike: 0 when it scores as
+// well or better, or there is no start sample.
+func startLag(samples []sample, v [][]float64) float64 {
+	var reg []float64
+	start, ok := 0.0, false
+	for i, x := range v {
+		if len(x) == 0 || i >= len(samples) {
+			continue
+		}
+		switch {
+		case samples[i].isStart:
+			start, ok = mean(x), true
+		case !samples[i].hard:
+			reg = append(reg, x...)
+		}
+	}
+	if !ok || len(reg) == 0 {
+		return 0
+	}
+	return max(0, mean(reg)-start)
 }
 
 // meanSpread is how far apart the regular (not hard) samples' means

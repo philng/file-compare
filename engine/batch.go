@@ -98,6 +98,9 @@ type samplePoint struct {
 	// Spread is how far apart the samples' own means were (nil: saved
 	// before it was recorded).
 	Spread *float64 `json:"spread,omitempty"`
+	// StartLag is how far the start sample trailed the others (see
+	// startLag); nil when it was measured before that was recorded.
+	StartLag *float64 `json:"start_lag,omitempty"`
 }
 
 // encoderFingerprint captures the settings that change what a sample
@@ -144,6 +147,9 @@ func (p samplePoint) result() sampleResult {
 	if p.Spread != nil {
 		r.spread, r.spreadKnown = *p.Spread, true
 	}
+	if p.StartLag != nil {
+		r.startLag, r.startLagKnown = *p.StartLag, true
+	}
 	return r
 }
 
@@ -161,6 +167,10 @@ func (b *batchState) recordPoint(j *EncodeJob, efp string, speed, crf int, r sam
 	if r.spreadKnown {
 		spread := r.spread
 		p.Spread = &spread
+	}
+	if r.startLagKnown {
+		lag := r.startLag
+		p.StartLag = &lag
 	}
 	for i, q := range fp.Points {
 		if q.Speed == speed && q.CRF == crf && q.AllFrames == p.AllFrames {
@@ -334,7 +344,7 @@ func (g *groupChoice) start() int {
 func (o EncodeOptions) fingerprint() string {
 	return fmt.Sprintf("v10 vmaf=%g low=%g crf=%d-%d speed=%d grain=%d kf=%g samples=%dx%g close=%g ratio=%g pergb=%g",
 		o.TargetVMAF, o.LowVMAFMargin, o.MinCRF, o.MaxCRF, o.Preset, o.FilmGrain, o.KeyframeSeconds, o.Samples, o.SampleSeconds,
-		o.CloseEnoughVMAF, o.MaxEncodeRatio, o.EncodeRatioPerGB) + fmt.Sprintf(" fixed=%v share=%g aim=%g lowclose=%g", o.FixedSpeed, o.MaxSampleShare, o.SearchAim, o.CloseEnoughLow) + o.spreadFingerprint() + o.startFingerprint(nil) + o.tfFingerprint(o.FilmGrain)
+		o.CloseEnoughVMAF, o.MaxEncodeRatio, o.EncodeRatioPerGB) + fmt.Sprintf(" fixed=%v share=%g aim=%g lowclose=%g", o.FixedSpeed, o.MaxSampleShare, o.SearchAim, o.CloseEnoughLow) + o.spreadFingerprint() + o.startMarginFingerprint() + o.startFingerprint(nil) + o.tfFingerprint(o.FilmGrain)
 }
 
 // startFingerprint is " start=N" when the file gets a start sample, else
@@ -359,6 +369,15 @@ func (o EncodeOptions) spreadFingerprint() string {
 		return ""
 	}
 	return fmt.Sprintf(" spread=%g", o.SpreadMargin)
+}
+
+// startMarginFingerprint is " startmargin=N" with a start margin and a
+// start sample, else nothing, so results found without one still count.
+func (o EncodeOptions) startMarginFingerprint() string {
+	if o.StartMargin == 0 || o.StartSampleSeconds == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" startmargin=%g", o.StartMargin)
 }
 
 func loadBatchState(plan *EncodePlan) *batchState {
@@ -674,9 +693,16 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 		done.CRF, done.Stage = -1, fmt.Sprintf("VMAF %g not reached even at CRF %d", o.TargetVMAF, o.MinCRF)
 	default:
 		done.Stage = fmt.Sprintf("highest CRF reaching VMAF %g, worst 5%% ≥ %g", o.TargetVMAF, o.TargetVMAF-o.LowVMAFMargin)
+		var plus []string
 		if o.SpreadMargin > 0 && r.spread > 0 {
-			done.Stage = fmt.Sprintf("highest CRF reaching VMAF %g (the target plus %g × the samples' spread of %.2f), worst 5%% ≥ %g",
-				s.meanBar(r), o.SpreadMargin, r.spread, o.TargetVMAF-o.LowVMAFMargin)
+			plus = append(plus, fmt.Sprintf("%g × the samples' spread of %.2f", o.SpreadMargin, r.spread))
+		}
+		if o.StartMargin > 0 && r.startLag > 0 {
+			plus = append(plus, fmt.Sprintf("%g × the %.2f the start sample trails them by", o.StartMargin, r.startLag))
+		}
+		if len(plus) > 0 {
+			done.Stage = fmt.Sprintf("highest CRF reaching VMAF %.2f (the target plus %s), worst 5%% ≥ %g",
+				s.meanBar(r), strings.Join(plus, " and "), o.TargetVMAF-o.LowVMAFMargin)
 		}
 		if crf == o.MaxCRF {
 			done.Stage = fmt.Sprintf("the CRF cap (%d); VMAF %g reached", o.MaxCRF, o.TargetVMAF)
