@@ -272,10 +272,15 @@ func TestReportShowsSettledAndSpeed(t *testing.T) {
 	}
 }
 
-// The pick is scored again on every frame; if it falls short there, the
-// CRF steps down until it holds.
+// With RescorePick, the pick is scored again on every frame; if it falls
+// short there, the CRF steps down until it holds. Without it (the
+// default), the every-3rd-frame scores stand.
 func TestFullRescoreStepsDown(t *testing.T) {
 	o := searchDefaults()
+	if o.RescorePick {
+		t.Fatal("RescorePick on by default")
+	}
+	o.RescorePick = true
 	mean := func(c int) float64 { return 100 - 0.25*float64(c) } // 93 at CRF 28
 	s, _ := curveSearcher(o, mean, func(c int) int64 { return int64(1000 * (70 - c)) }, func(int) float64 { return 1 })
 	inner := s.measure
@@ -292,6 +297,17 @@ func TestFullRescoreStepsDown(t *testing.T) {
 	crf, r, _, err := s.quality(context.Background(), o.MinCRF, o.MaxCRF, 22)
 	if err != nil || crf != 25 || r.vmaf < o.TargetVMAF || r.subsampled {
 		t.Errorf("CRF %d, VMAF %.2f, subsampled %v, %v", crf, r.vmaf, r.subsampled, err)
+	}
+	// Off: the pick stands on the every-3rd-frame scores, above 25.
+	s, _ = curveSearcher(searchDefaults(), mean, func(c int) int64 { return int64(1000 * (70 - c)) }, func(int) float64 { return 1 })
+	s.measure = func(o EncodeOptions, c int) sampleResult {
+		r := inner(o, c)
+		r.subsampled = true
+		return r
+	}
+	s.measureFull = func(EncodeOptions, int) sampleResult { t.Fatal("rescored with RescorePick off"); return sampleResult{} }
+	if crf, r, _, err := s.quality(context.Background(), o.MinCRF, o.MaxCRF, 22); err != nil || crf <= 25 || !r.subsampled {
+		t.Errorf("off: CRF %d, subsampled %v, %v", crf, r.subsampled, err)
 	}
 }
 

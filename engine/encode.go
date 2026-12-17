@@ -135,6 +135,13 @@ type EncodeOptions struct {
 	// for the search and for grain detection.
 	Samples       int
 	SampleSeconds float64
+	// RescorePick scores the search's pick again on every frame (the
+	// search scores every 3rd, see searchSubsample) and steps down while
+	// it falls short there. Off by default: in 0.4.13's telemetry it moved
+	// the pick's VMAF by ±0.04 on average and changed the verdict in 3 of
+	// 80 picks, for 0.2 h of 17.6 h; the quality check judges the whole
+	// file anyway.
+	RescorePick bool
 	// StartSampleSeconds adds a sample this long at the very start of
 	// each sampled file (0: none). The usual samples sit at ⅓ and ⅔ of the
 	// file, but in 0.4.13's telemetry the whole file's worst stretch was
@@ -2072,7 +2079,7 @@ func tooLeanToEncode(o EncodeOptions, size int64, info *MediaInfo) string {
 var errLoses = errors.New("would lose the comparison")
 
 // searchSubsample scores every 3rd frame while searching, about three
-// times as fast; the final pick is scored on every frame. Not every 2nd:
+// times as fast; with RescorePick, the final pick is scored on every frame. Not every 2nd:
 // SVT-AV1's mini-GOPs are powers of two long, so even frames sit in the
 // better-coded layers more often and every 2nd frame scores about half a
 // point high. A step of 3 meets every layer equally.
@@ -2225,6 +2232,9 @@ func (s *searcher) quality(ctx context.Context, lo, hi, start int) (crf int, r s
 	s.targetCRF = crf
 	if err != nil || crf < 0 {
 		return crf, r, note, err
+	}
+	if !s.o.RescorePick {
+		return crf, r, note, nil
 	}
 	if r, err = s.rescore(ctx, crf); err != nil { // the pick, on every frame
 		return 0, r, note, err
