@@ -94,3 +94,26 @@ func TestControlOptions(t *testing.T) {
 		}
 	}
 }
+
+// The app's dashboard is started once and follows the New folder.
+func TestAppDashboard(t *testing.T) {
+	serve := appDashboard()
+	a, b := t.TempDir(), t.TempDir()
+	u1, err := serve(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u2, err := serve(b)
+	if err != nil || u2 != u1 {
+		t.Fatalf("second: %s %v (first %s)", u2, err, u1)
+	}
+	resp, err := http.Get(u1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(body), b) {
+		t.Error("doesn't follow the folder")
+	}
+}

@@ -88,6 +88,10 @@ type encodeState struct {
 	// dashboard is the New folder's telemetry dashboard, rewritten after
 	// each encode and estimate.
 	dashboard string
+	// dashURL is where the app serves the dashboard ("" if it doesn't);
+	// dashErr why it couldn't, or why d couldn't open it.
+	dashURL string
+	dashErr error
 
 	// The whole-folder estimate (t): estimating shows its progress on the
 	// encoding screen; clips saves scenes to watch while estimating.
@@ -295,6 +299,9 @@ func (m Model) handleEncodeKey(key string) (tea.Model, tea.Cmd) {
 		case "v":
 			m.enc.clips = !m.enc.clips
 			return m, nil
+		case "d":
+			m.openDashboard()
+			return m, nil
 		case "enter", "r":
 			if m.enc.plan != nil && len(m.enc.plan.Queued()) > 0 {
 				m.enc.confirm = true
@@ -304,6 +311,10 @@ func (m Model) handleEncodeKey(key string) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case stepEncoding:
+		if m.enc.stopKey == "" && key == "d" {
+			m.openDashboard()
+			return m, nil
+		}
 		if m.enc.stopKey == "" && !m.enc.estimating && (key == "p" || key == "P") {
 			m.pauseKeyPressed(key)
 			return m, nil
@@ -313,6 +324,9 @@ func (m Model) handleEncodeKey(key string) (tea.Model, tea.Cmd) {
 
 	case stepEncodeDone:
 		switch key {
+		case "d":
+			m.openDashboard()
+			return m, nil
 		case "q":
 			m.quitting = true
 			return m, tea.Quit
@@ -375,7 +389,7 @@ func (m Model) renderEncode(b *strings.Builder) {
 		fmt.Fprintf(b, "To encode: %s (%s) · already done or skipped: %d\n\n", okStyle.Render(itoa(len(queued))), engine.HumanSize(size), s.Skipped)
 		// The question or key help goes below the list; size the list so
 		// it fits on screen with everything above it, wrapped.
-		footer := m.encodeSetupFooter(len(queued))
+		footer := m.dashboardLine() + "\n" + m.encodeSetupFooter(len(queued))
 		rows := max(3, m.height-linesTall(b.String(), m.width)-linesTall(footer, m.width)-1)
 		// Two columns: what happens and the size, then the file (and why
 		// it's skipped).
@@ -442,9 +456,7 @@ func (m Model) renderEncode(b *strings.Builder) {
 		frac := done / float64(max(1, m.enc.total))
 		b.WriteString("\nOverall " + dimStyle.Render(fmt.Sprintf("%d files", m.enc.total)+m.skippedText()+etaText(m.now().Sub(m.enc.started)-m.pausedFor(), frac)) + "\n")
 		b.WriteString(m.bar.ViewAs(frac) + "\n\n")
-		if !m.enc.estimating && m.enc.plan != nil && m.enc.plan.NewRoot != "" {
-			b.WriteString(dimStyle.Render("Live dashboard: ") + "filecompare dashboard --serve " + engine.ShellArg(m.enc.plan.NewRoot) + "\n\n")
-		}
+		b.WriteString(m.dashboardLine() + "\n\n")
 		if m.enc.stopKey != "" {
 			b.WriteString(warnStyle.Render(fmt.Sprintf("Stop encoding (%s pressed)? The file in progress is discarded; finished files are kept. y/n", m.enc.stopKey)) + "\n")
 		} else if m.enc.estimating {
@@ -508,12 +520,50 @@ func (m Model) renderEncode(b *strings.Builder) {
 			f.WriteString(dimStyle.Render("Search log: ") + m.enc.searchLog + "\n")
 		}
 		if m.enc.dashboard != "" {
-			f.WriteString(dimStyle.Render("Dashboard: ") + m.enc.dashboard + "\n")
+			f.WriteString(dimStyle.Render("Dashboard file: ") + m.enc.dashboard + "\n")
+		}
+		if m.enc.dashURL != "" {
+			f.WriteString(m.dashboardLine() + "\n")
 		}
 		f.WriteString(help("↑↓", "scroll", "enter", "compare now", "q", "quit"))
 		b.WriteString("\n\n" + m.reportView(b.String()+"\n\n", f.String()) + "\n")
 		b.WriteString(f.String())
 	}
+}
+
+// serveDashboard serves the New folder's dashboard (Config.ServeDashboard)
+// for the encode screens.
+func (m *Model) serveDashboard() {
+	if m.cfg.ServeDashboard == nil {
+		return
+	}
+	m.enc.dashURL, m.enc.dashErr = m.cfg.ServeDashboard(m.dirs[1])
+}
+
+// dashboardLine is the encode screens' link to the served dashboard, or
+// how to serve it by hand.
+func (m Model) dashboardLine() string {
+	if m.enc.dashURL == "" {
+		line := dimStyle.Render("Dashboard: ") + "filecompare dashboard --serve " + engine.ShellArg(m.dirs[1])
+		if m.enc.dashErr != nil {
+			line += "\n" + errStyle.Render("Couldn't serve it here: "+m.enc.dashErr.Error())
+		}
+		return line
+	}
+	line := dimStyle.Render("Dashboard: ") + linkStyle.Hyperlink(m.enc.dashURL).Render(m.enc.dashURL) + "  " + help("d", "open in the browser")
+	if m.enc.dashErr != nil {
+		line += "\n" + errStyle.Render("Couldn't open the browser: "+m.enc.dashErr.Error())
+	}
+	return line
+}
+
+// openDashboard opens the served dashboard in the browser (d).
+func (m *Model) openDashboard() {
+	m.enc.dashErr = nil
+	if m.enc.dashURL == "" || m.cfg.OpenURL == nil {
+		return
+	}
+	m.enc.dashErr = m.cfg.OpenURL(m.enc.dashURL)
 }
 
 // encodeSetupFooter is the encode screen's last line: the start question,
@@ -623,7 +673,7 @@ func (m Model) folderEstimate() string {
 		b.WriteString("\n" + dimStyle.Render("Clips to watch: ") + filepath.Dir(e.Clips[0]))
 	}
 	if m.enc.dashboard != "" {
-		b.WriteString("\n" + dimStyle.Render("Dashboard: ") + m.enc.dashboard)
+		b.WriteString("\n" + dimStyle.Render("Dashboard file: ") + m.enc.dashboard)
 	}
 	if m.enc.searchLog != "" {
 		b.WriteString("\n" + dimStyle.Render("Search log: ") + m.enc.searchLog)

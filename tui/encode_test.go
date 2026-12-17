@@ -74,7 +74,7 @@ func TestEncodeScreenEncodesMissingFiles(t *testing.T) {
 	if !strings.Contains(s, "Search log: ") {
 		t.Errorf("no search log on the done screen:\n%s", s)
 	}
-	if !strings.Contains(s, "Dashboard: ") {
+	if !strings.Contains(s, "Dashboard file: ") {
 		t.Errorf("no dashboard on the done screen:\n%s", s)
 	}
 	if !strings.Contains(m.encodeReportText(), "checked on every 11th frame") {
@@ -256,7 +256,7 @@ func TestEncodeCancelAndErrors(t *testing.T) {
 		m = model.(Model)
 	}
 	// The running encode says how to watch it live.
-	if !strings.Contains(screen(m), "Live dashboard: filecompare dashboard --serve") {
+	if !strings.Contains(screen(m), "Dashboard: filecompare dashboard --serve") {
 		t.Errorf("no live dashboard line:\n%s", screen(m))
 	}
 	// One stray key doesn't stop it: esc asks, anything but y carries on.
@@ -375,7 +375,7 @@ func TestEncodeEstimateKeys(t *testing.T) {
 		!strings.Contains(s, "from 1 tested files") || !strings.Contains(s, "Clips to watch: ") ||
 		!strings.Contains(s, "time/run  file") || !strings.Contains(s, "  c.mkv") && !strings.Contains(s, "  d.mkv") ||
 		!strings.Contains(s, "Search log: "+filepath.Join(f.n, "filecompare-search-")) ||
-		!strings.Contains(s, "Dashboard: "+filepath.Join(f.n, engine.DashboardFile)) {
+		!strings.Contains(s, "Dashboard file: "+filepath.Join(f.n, engine.DashboardFile)) {
 		t.Fatalf("estimate: step %d, err %v\n%s", m.step, m.enc.estimateErr, s)
 	}
 	if m.enc.plan == nil || len(m.enc.plan.Queued()) != 2 {
@@ -448,7 +448,7 @@ func TestEncodeDoneScreenFitsSmallWindow(t *testing.T) {
 	for _, size := range []tea.WindowSizeMsg{{Width: 40, Height: 40}, {Width: 60, Height: 30}, {Width: 120, Height: 40}} {
 		mm, _ := m.Update(size)
 		s := mm.(Model).View().Content
-		if !strings.Contains(s, "Dashboard:") || !strings.Contains(s, "quit") || strings.Contains(s, "lines hidden") {
+		if !strings.Contains(s, "Dashboard file:") || !strings.Contains(s, "quit") || strings.Contains(s, "lines hidden") {
 			t.Errorf("%dx%d: paths or key help off screen:\n%s", size.Width, size.Height, s)
 		}
 	}

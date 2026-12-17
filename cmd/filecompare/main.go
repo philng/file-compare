@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/x/term"
 
 	"github.com/philng/file-compare/engine"
+	"github.com/philng/file-compare/internal/browser"
 	"github.com/philng/file-compare/internal/fftools"
 	"github.com/philng/file-compare/internal/settings"
 	"github.com/philng/file-compare/tui"
@@ -125,6 +126,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 			Options: engine.Options{ThresholdPercent: *threshold, Extensions: exts, AllFiles: *allFiles, IncludeMissing: *includeMissing},
 			Store:   settings.DefaultStore(),
 			Version: currentVersion(),
+			// The encode screens serve New's dashboard while the app is
+			// open, on this computer only.
+			ServeDashboard: appDashboard(),
+			OpenURL:        browser.Open,
 		}
 		tools := fftools.Resolve("", "")
 		cfg.Encode.FFmpeg, cfg.Encode.FFprobe = tools.FFmpeg, tools.FFprobe

@@ -439,6 +439,10 @@ type EncodeJob struct {
 	// samples, FullEncodeTime the ffmpeg runs of the whole file and
 	// CheckTime the quality checks of the finished file.
 	SearchTime, SampleEncodeTime, FullEncodeTime, CheckTime time.Duration
+	// The part of those that redos cost: their searches, and the full
+	// encodes, checks and verifying of the attempts they threw away. The
+	// file's time less these is what it takes when its first pick holds.
+	RedoSearchTime, RedoEncodeTime, RedoCheckTime, RedoVerifyTime time.Duration
 	// Stages times the steps that SearchTime and the rest are made of.
 	Stages StageTimes
 	// Remuxed says the full encode only copied in the search's encode of
@@ -1190,8 +1194,18 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 	_ = os.Remove(tmp) // a partial left by an interrupted earlier run
 	note := j.Note
 	var out os.FileInfo
+	// What the attempt that is kept took; the rest is redo time.
+	var lastEnc, lastCheck, lastVerify time.Duration
+	defer func() {
+		j.RedoEncodeTime = j.FullEncodeTime - lastEnc
+		j.RedoCheckTime = j.CheckTime - lastCheck
+		j.RedoVerifyTime = j.Stages.Verify - lastVerify
+	}()
 	for {
-		if out, err = encodeAndCheck(ctx, o, j, tmp, emit); err != nil {
+		e0, c0, v0 := j.FullEncodeTime, j.CheckTime, j.Stages.Verify
+		out, err = encodeAndCheck(ctx, o, j, tmp, emit)
+		lastEnc, lastCheck, lastVerify = j.FullEncodeTime-e0, j.CheckTime-c0, j.Stages.Verify-v0
+		if err != nil {
 			return err
 		}
 		if j.Redos == 0 && j.CheckedEvery > 0 { // how far the samples were off, for the group
@@ -1202,7 +1216,9 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 		}
 		redoStart := time.Now()
 		crf, err := redoSearch(ctx, o, plan, batch, j, emit)
-		j.SearchTime += since(ctx, redoStart)
+		took := since(ctx, redoStart)
+		j.SearchTime += took
+		j.RedoSearchTime += took
 		if err != nil {
 			_ = os.Remove(tmp)
 			return err
