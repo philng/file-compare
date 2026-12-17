@@ -318,5 +318,8 @@ func sampleSpans(o EncodeOptions, info *MediaInfo) [][2]float64 {
 		start := math.Max(0, info.Duration*f-secs/2)
 		out = append(out, [2]float64{start, math.Min(info.Duration, start+secs)})
 	}
+	if span, ok := o.startSampleSpan(info); ok {
+		out = append(out, span)
+	}
 	return out
 }

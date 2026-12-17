@@ -70,6 +70,9 @@ const (
 	// EnvSampleSpread: search samples (named sampleN) score this much
 	// apart, odd ones half of it higher, even ones half of it lower (0).
 	EnvSampleSpread = "FAKEFF_SAMPLE_SPREAD"
+	// EnvStartVMAFDrop: the start sample (named start*) scores this much
+	// lower (0).
+	EnvStartVMAFDrop = "FAKEFF_START_VMAF_DROP"
 )
 
 // Enabled reports whether this process should act as the fake.
@@ -153,6 +156,9 @@ func Main(args []string, stdout, stderr io.Writer) int {
 			if _, err := fmt.Sscanf(filepath.Base(inputs[1]), "sample%d.mkv", &idx); err == nil {
 				score += envFloat(EnvSampleSpread, 0) * (float64(idx%2) - 0.5)
 			}
+		}
+		if len(inputs) > 1 && strings.HasPrefix(filepath.Base(inputs[1]), "start") {
+			score -= envFloat(EnvStartVMAFDrop, 0)
 		}
 		if len(inputs) > 1 && strings.HasPrefix(filepath.Base(inputs[1]), "hard") {
 			score -= envFloat(EnvHardVMAFDrop, 0)

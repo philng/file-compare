@@ -46,6 +46,10 @@ func fakeOptions(t *testing.T, o EncodeOptions) (EncodeOptions, func() [][]strin
 	if o.SearchAim == DefaultEncodeOptions().SearchAim {
 		o.SearchAim = 0
 	}
+	// The start sample has its own tests.
+	if o.StartSampleSeconds == DefaultEncodeOptions().StartSampleSeconds {
+		o.StartSampleSeconds = 0
+	}
 	if o.Samples == DefaultEncodeOptions().Samples {
 		o.Samples = 4
 	}

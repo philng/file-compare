@@ -70,11 +70,19 @@ func TestSampleSpans(t *testing.T) {
 	info := &MediaInfo{Duration: 600}
 	spans := sampleSpans(o, info)
 	n, secs := o.samplePlan(info)
-	if len(spans) != n || spans[0][0] != 600.0/(float64(n)+1)-secs/2 || spans[0][1]-spans[0][0] != secs {
+	// The usual samples, then the start sample.
+	if len(spans) != n+1 || spans[n] != [2]float64{0, DefaultStartSampleSeconds} {
+		t.Errorf("start sample: %v", spans)
+	}
+	if len(spans) < n || spans[0][0] != 600.0/(float64(n)+1)-secs/2 || spans[0][1]-spans[0][0] != secs {
 		t.Errorf("%v", spans)
 	}
 	if s := sampleSpans(o, &MediaInfo{Duration: 30}); len(s) != 1 || s[0] != [2]float64{0, 30} {
 		t.Errorf("a short file is its own sample: %v", s)
+	}
+	o.StartSampleSeconds = 0
+	if len(sampleSpans(o, info)) != n {
+		t.Errorf("without a start sample: %v", sampleSpans(o, info))
 	}
 	if sampleSpans(o, nil) != nil || sampleSpans(o, &MediaInfo{}) != nil {
 		t.Error("no length, no spans")
