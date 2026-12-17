@@ -198,7 +198,7 @@ func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 		CloseEnoughVMAF: 0.5, CloseEnoughLow: 1.5, SearchAim: 0.3, SpreadMargin: DefaultSpreadMargin, MaxEncodeRatio: 4, EncodeRatioPerGB: 2,
 		LeanBitsPerPixel: 0.05,
 		FilmGrain:        8, TemporalFilter: true, KeyframeSeconds: 10,
-		Samples: 2, SampleSeconds: 20, StartSampleSeconds: DefaultStartSampleSeconds, MaxSampleShare: DefaultMaxSampleShare, ThresholdPercent: DefaultThresholdPercent, Batch: true,
+		Samples: 2, SampleSeconds: DefaultSampleSeconds, StartSampleSeconds: DefaultStartSampleSeconds, MaxSampleShare: DefaultMaxSampleShare, ThresholdPercent: DefaultThresholdPercent, Batch: true,
 		CheckEvery: DefaultCheckEvery,
 	}
 	switch p {
@@ -255,8 +255,16 @@ func (o EncodeOptions) validate() error {
 	return nil
 }
 
-// DefaultMaxSampleShare is the default MaxSampleShare: the 4 × 20 s
-// samples are used whole from about 11 minutes up.
+// DefaultSampleSeconds is the default SampleSeconds. 10 s samples are
+// no noisier than 20 s ones: in 0.4.13's telemetry two samples of a file
+// differed by ±1.07 VMAF at 10–12 s and ±0.96 at 18–20 s (the scenes
+// differ, not the lengths), and 10 s instead of up to 20 s would have
+// saved about an hour of its 3.5 h of sample encodes.
+const DefaultSampleSeconds = 10.0
+
+// DefaultMaxSampleShare is the default MaxSampleShare: with the default
+// 2 × 10 s it only decides which files are sampled whole (MinSampleSeconds
+// keeps the samples at 10 s).
 const DefaultMaxSampleShare = 0.12
 
 // DefaultStartSampleSeconds is the default StartSampleSeconds.
