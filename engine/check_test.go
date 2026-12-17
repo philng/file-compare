@@ -276,6 +276,7 @@ func TestRedosAreCapped(t *testing.T) {
 	// help (CRF 30, then 17, then 2).
 	t.Setenv(fakeff.EnvFullVMAFGrow, "0.6")
 	opts.MinCRF = 1
+	opts.AlwaysEncode = true // CRF 2 would lose the comparison
 	j := runFake(t, o, n, opts).Jobs[0]
 	if j.Status != EncodeDone || j.Redos != maxRedos || len(fullEncodes(cmds())) != maxRedos+1 || !j.CheckShort {
 		t.Fatalf("%s, redos %d, %d encodes, short %v: %s", j.Status, j.Redos, len(fullEncodes(cmds())), j.CheckShort, j.Note)
@@ -413,6 +414,10 @@ func TestRedoSamplesTheHardestStretch(t *testing.T) {
 	if j.Status != EncodeDone || j.Redos != 1 || j.CheckShort || j.CRF != 23 {
 		t.Fatalf("%s, redos %d, short %v, CRF %d: %s", j.Status, j.Redos, j.CheckShort, j.CRF, j.Note)
 	}
+	// The prediction is the redo's CRF's, not the one that fell short.
+	if want := j.sizes.predictBytes(j.Source.Size, j.Info.Duration); j.PredictedBytes != want || want <= 0 {
+		t.Errorf("predicted %d bytes, the redo's samples say %d", j.PredictedBytes, want)
+	}
 	var hard [][]string
 	for _, c := range cmds() {
 		if strings.HasPrefix(filepath.Base(c[len(c)-1]), "hard") && argValue(c, "-c:v") == "copy" {
@@ -442,6 +447,49 @@ func TestRedoSamplesTheHardestStretch(t *testing.T) {
 	last := steps[len(steps)-1]
 	if n := len(last.Samples); n != 5 || !last.Samples[4].Hard || last.Samples[0].Hard {
 		t.Errorf("last try's samples %+v", last.Samples)
+	}
+}
+
+// A redo's lower CRF makes a bigger file. When that file would lose the
+// comparison, the redo stops there and the file is skipped as not worth
+// encoding, rather than encoded again for the comparison to throw away.
+func TestRedoThatWouldLoseIsSkipped(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000)
+	opts, cmds := fakeOptions(t, fakeDefaults())
+	// As in TestRedoSamplesTheHardestStretch: CRF 30 passes on the
+	// samples, falls short on the whole file, and the redo picks CRF 23.
+	// The fake's encodes are (60 - CRF) / 50 of the source: 0.6 at CRF
+	// 30 wins at a 50% threshold, 0.74 at CRF 23 loses.
+	t.Setenv(fakeff.EnvFullVMAFDip, "8")
+	t.Setenv(fakeff.EnvHardVMAFDrop, "4")
+	opts.ThresholdPercent = 50
+	plan, err := BuildEncodePlan(o, n, "", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RunEncode(context.Background(), plan, EncodeRunOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	j := plan.Jobs[0]
+	if j.Status != EncodeSkipped || !j.NotWorth || j.Redos != 1 || j.CRF != 23 {
+		t.Fatalf("%s, not worth %v, redos %d, CRF %d: %s", j.Status, j.NotWorth, j.Redos, j.CRF, j.Note)
+	}
+	if !strings.Contains(j.Note, "Redo 1: CRF 30") || !strings.Contains(j.Note, "Not worth encoding at CRF 23") {
+		t.Errorf("note %q", j.Note)
+	}
+	if full := len(fullEncodes(cmds())); full != 1 { // only the encode that fell short
+		t.Errorf("%d full encodes", full)
+	}
+	if _, err := os.Stat(filepath.Join(n, "a.mkv")); !os.IsNotExist(err) {
+		t.Errorf("New has a.mkv: %v", err)
+	}
+	entries, _ := os.ReadDir(n)
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".filecompare-partial") {
+			t.Errorf("left %s", e.Name())
+		}
 	}
 }
 
