@@ -573,7 +573,7 @@ func TestSpreadMarginRaisesTheBar(t *testing.T) {
 	if j.Status != EncodeDone || j.CRF != 28 || j.Redos != 0 {
 		t.Fatalf("%s, CRF %d, redos %d: %s", j.Status, j.CRF, j.Redos, j.Note)
 	}
-	if len(done) != 1 || !strings.Contains(done[0], "highest CRF reaching VMAF 95.6 (the target plus 0.3 × the samples' spread of 2.00)") {
+	if len(done) != 1 || !strings.Contains(done[0], "highest CRF reaching VMAF 95.60 (the target plus 0.3 × the samples' spread of 2.00)") {
 		t.Errorf("done %q", done)
 	}
 	// Off: back to CRF 30.
@@ -624,6 +624,7 @@ func TestStartSampleCountsForItsShare(t *testing.T) {
 	makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000)
 	opts, cmds := fakeOptions(t, fakeDefaults())
 	opts.StartSampleSeconds = DefaultStartSampleSeconds
+	opts.StartMargin = 0 // see TestStartMarginRaisesTheBar
 	// 100 s: 2 samples of 10 s, plus 10 s at the start scoring 6 lower.
 	// That 10% of the file sets the worst 5% (needs 90: score 96, CRF 28)
 	// and pulls the mean down 0.6.
@@ -650,5 +651,67 @@ func TestStartSampleCountsForItsShare(t *testing.T) {
 	opts.StartSampleSeconds = 0
 	if j := runFake(t, o, filepath.Join(base, "n2"), opts).Jobs[0]; j.CRF != 30 {
 		t.Errorf("without the start sample: CRF %d", j.CRF)
+	}
+}
+
+// A start sample that trails the others raises the bar by StartMargin
+// times how far it trails them, so the search settles lower.
+func TestStartMarginRaisesTheBar(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000)
+	opts, _ := fakeOptions(t, fakeDefaults())
+	if opts.StartMargin != 1 {
+		t.Fatalf("default start margin %g", opts.StartMargin)
+	}
+	opts.StartSampleSeconds = DefaultStartSampleSeconds
+	// 100 s: samples score 110 - 0.5 × CRF, the start sample 1 lower,
+	// counting for a tenth of the mean. The bar is 96: CRF 27 (96.4), not
+	// CRF 29 (95.4), which passes without the margin.
+	t.Setenv(fakeff.EnvDuration, "100")
+	t.Setenv(fakeff.EnvStartVMAFDrop, "1")
+	var done []string
+	plan, err := BuildEncodePlan(o, n, "", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RunEncode(context.Background(), plan, EncodeRunOptions{OnEvent: func(e EncodeEvent) {
+		if e.Kind == EncodeSearchDone {
+			done = append(done, e.Stage)
+		}
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	j := plan.Jobs[0]
+	if j.Status != EncodeDone || j.CRF != 27 {
+		t.Fatalf("%s, CRF %d: %s", j.Status, j.CRF, j.Note)
+	}
+	if len(done) != 1 || !strings.Contains(done[0], "highest CRF reaching VMAF 96.00 (the target plus 1 × the 1.00 the start sample trails them by)") {
+		t.Errorf("done %q", done)
+	}
+	opts.StartMargin = 0
+	if j := runFake(t, o, filepath.Join(base, "n2"), opts).Jobs[0]; j.CRF != 29 {
+		t.Errorf("without the margin: CRF %d", j.CRF)
+	}
+	// A start sample scoring better than the others changes nothing.
+	t.Setenv(fakeff.EnvStartVMAFDrop, "-1")
+	opts.StartMargin = 1
+	if j := runFake(t, o, filepath.Join(base, "n3"), opts).Jobs[0]; j.CRF != 30 {
+		t.Errorf("a better start: CRF %d", j.CRF)
+	}
+}
+
+func TestStartLag(t *testing.T) {
+	smp := []sample{{}, {}, {hard: true, isStart: true}, {hard: true}}
+	v := [][]float64{{94, 96}, {92, 94}, {91}, {50}}
+	if got := startLag(smp, v); got != 3 {
+		t.Errorf("lag %g", got)
+	}
+	v[2] = []float64{97}
+	if got := startLag(smp, v); got != 0 {
+		t.Errorf("a better start: %g", got)
+	}
+	if got := startLag(smp[:2], v[:2]); got != 0 {
+		t.Errorf("no start sample: %g", got)
 	}
 }
