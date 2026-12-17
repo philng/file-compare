@@ -511,6 +511,7 @@ func saveClips(ctx context.Context, plan *EncodePlan, j *EncodeJob, progress fun
 	if err != nil {
 		return nil, err
 	}
+	o = o.for4K(j.Info)
 	o.Preset = j.Speed
 	work, err := os.MkdirTemp("", "filecompare-clips-")
 	if err != nil {

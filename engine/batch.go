@@ -822,7 +822,7 @@ func applyBatchSettings(o EncodeOptions, originalRoot, rel string) (EncodeOption
 			if err != nil {
 				return o, fmt.Errorf("%s: temporal-filter %w", BatchMarker, err)
 			}
-			o.TemporalFilter = on
+			o.TemporalFilter, o.tfSet = on, true
 		default:
 			return o, fmt.Errorf("%s: unknown setting %q (only grain= and temporal-filter= are supported)", BatchMarker, k)
 		}

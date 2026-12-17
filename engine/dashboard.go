@@ -434,7 +434,11 @@ func AnalyzeTelemetry(recs []TelemetryRecord) DashboardData {
 				if _, seen := spreads[f.Rel]; !seen {
 					spreadOrder = append(spreadOrder, f.Rel)
 				}
-				spreads[f.Rel] = FileSpread{Rel: f.Rel, CRF: f.CRF, TargetVMAF: targets[r.RunID], CheckVMAF: f.CheckVMAF,
+				target := targets[r.RunID]
+				if f.TargetVMAF > 0 {
+					target = f.TargetVMAF
+				}
+				spreads[f.Rel] = FileSpread{Rel: f.Rel, CRF: f.CRF, TargetVMAF: target, CheckVMAF: f.CheckVMAF,
 					Spread: *f.CheckSpread, Short: f.CheckShort}
 			}
 			if f.Traits != nil {

@@ -95,7 +95,9 @@ type FileTelemetry struct {
 	Status       string         `json:"status"`
 	NotWorth     bool           `json:"not_worth,omitempty"`
 	NearMiss     bool           `json:"near_miss,omitempty"`
-	Note         string         `json:"note,omitempty"`
+	// TargetVMAF is the file's own target when it isn't the run's (4K).
+	TargetVMAF float64 `json:"target_vmaf,omitempty"`
+	Note       string  `json:"note,omitempty"`
 
 	CRF       int    `json:"crf"`
 	CRFFrom   string `json:"crf_from,omitempty"`
@@ -294,7 +296,7 @@ func (t *telemetryLog) file(j *EncodeJob) {
 }
 
 func fileTelemetry(j *EncodeJob) *FileTelemetry {
-	f := &FileTelemetry{Rel: j.Source.Rel, Group: j.Group, SourceBytes: j.Source.Size, Status: string(j.Status), NotWorth: j.NotWorth, NearMiss: j.NearMiss,
+	f := &FileTelemetry{Rel: j.Source.Rel, Group: j.Group, SourceBytes: j.Source.Size, Status: string(j.Status), NotWorth: j.NotWorth, NearMiss: j.NearMiss, TargetVMAF: j.TargetVMAF,
 		Note: j.Note, CRF: j.CRF, CRFFrom: j.CRFFrom, Speed: j.Speed, FilmGrain: j.FilmGrain, VMAF: j.VMAF, LowVMAF: j.LowVMAF,
 		PredictedBytes: j.PredictedBytes, CheckVMAF: j.CheckVMAF, CheckLowVMAF: j.CheckLowVMAF, CheckEvery: j.CheckedEvery,
 		CheckShort: j.CheckShort, StartCRF: j.StartCRF, StartFrom: j.StartFrom, StartBytes: j.StartBytes, StartVMAF: j.StartVMAF,
