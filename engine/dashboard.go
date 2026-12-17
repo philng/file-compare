@@ -109,9 +109,14 @@ type TimeSplit struct {
 	// estimated by splitting the file's time evenly over its attempts
 	// (RedoEstimated is how much of the redo time is such an estimate),
 	// and the search part isn't known (RedoSearchUnknown counts them).
+	// RedoSampleEncode is the part of RedoSearch spent encoding samples;
+	// RedoSampleUnknown counts files whose redo search was recorded before
+	// that was kept apart (their redo search is all in the rest).
 	RedoSearch, RedoEncode, RedoCheck, RedoVerify float64
+	RedoSampleEncode                              float64
 	RedoEstimated                                 float64
 	RedoFiles, RedoSearchUnknown                  int
+	RedoSampleUnknown                             int
 }
 
 // add adds a file's times.
@@ -132,6 +137,12 @@ func (t *TimeSplit) add(f *FileTelemetry) {
 		t.RedoEncode += f.RedoEncodeSec
 		t.RedoCheck += f.RedoCheckSec
 		t.RedoVerify += f.RedoVerifySec
+		switch {
+		case f.RedoSampleEncodeSec != nil:
+			t.RedoSampleEncode += *f.RedoSampleEncodeSec
+		case f.RedoSearchSec > 0:
+			t.RedoSampleUnknown++
+		}
 	case f.Redos > 0:
 		// Recorded before the redo fields: each attempt is taken to
 		// cost the same.
@@ -148,6 +159,10 @@ func (t *TimeSplit) add(f *FileTelemetry) {
 
 // Redo is the time redos cost, as far as it is known.
 func (t TimeSplit) Redo() float64 { return t.RedoSearch + t.RedoEncode + t.RedoCheck + t.RedoVerify }
+
+// RedoSearchRest is the redo searches' time outside sample encodes:
+// cutting and scoring the samples, and the size re-check.
+func (t TimeSplit) RedoSearchRest() float64 { return math.Max(0, t.RedoSearch-t.RedoSampleEncode) }
 
 // Ideal is the time without redos: every file's first pick held.
 func (t TimeSplit) Ideal() float64 { return math.Max(0, t.Total()-t.Redo()) }
@@ -171,6 +186,8 @@ func (t *TimeSplit) sum(o TimeSplit) {
 	t.RedoEstimated += o.RedoEstimated
 	t.RedoFiles += o.RedoFiles
 	t.RedoSearchUnknown += o.RedoSearchUnknown
+	t.RedoSampleEncode += o.RedoSampleEncode
+	t.RedoSampleUnknown += o.RedoSampleUnknown
 }
 
 // Stage is one step and the seconds it took.
@@ -936,6 +953,7 @@ func renderTime(b *strings.Builder, d DashboardData) {
 	})
 
 	renderRedo(b, t)
+	renderRedoRuns(b, d.RunTimes)
 
 	b.WriteString("<div class='viz'><h3>What the time goes on, step by step</h3><div class='sub'>All runs together, most first. Hover a bar for what the step is.</div>")
 	legend(b, [2]string{"Search", colSearch}, [2]string{"Full encode", colEncode}, [2]string{"Quality check", colCheck}, [2]string{"Other", colOther})
@@ -1042,29 +1060,86 @@ func renderRedo(b *strings.Builder, t TimeSplit) {
 	}
 	fmt.Fprintf(b, "<p class='answer'>Redos on <b>%d</b> files cost %s<b>%s</b> (%s of all time). Without them it would have taken %s<b>%s</b>.</p>\n",
 		t.RedoFiles, approx, secs(t.Redo()), share(t.Redo(), t.Total()), approx, secs(t.Ideal()))
+	fmt.Fprintf(b, "<p>Of that, sample encodes took <b>%s</b>, full encodes of the attempts thrown away <b>%s</b> and their quality checks <b>%s</b>.</p>\n",
+		secs(t.RedoSampleEncode), secs(t.RedoEncode), secs(t.RedoCheck))
 	cards(b, [][2]string{
 		{"Ideal total (no redos)", secs(t.Ideal())},
 		{"Redos cost", secs(t.Redo())},
 		{"Files redone", fmt.Sprint(t.RedoFiles)},
+		{"Redo sample encodes", secs(t.RedoSampleEncode)},
+		{"Redo full encodes", secs(t.RedoEncode)},
+		{"Redo quality checks", secs(t.RedoCheck)},
 	})
-	b.WriteString("<details open><summary>Where the redo time went</summary><table><tr><th>Part</th><th>What it is</th><th class='n'>Time</th><th class='n'>Share of the stage</th></tr>")
-	for _, r := range []struct {
-		name, about string
-		sec, of     float64
-	}{
-		{"Redo searches", "searching again after a file fell short (part of Searching)", t.RedoSearch, t.Search},
-		{"Thrown-away encodes", "full encodes of the attempts that fell short (part of Full encodes)", t.RedoEncode, t.Encode},
-		{"Their quality checks", "checking those attempts (part of Quality checks)", t.RedoCheck, t.Check},
-		{"Their verifying", "ffprobe on those attempts (part of Other)", t.RedoVerify, t.Verify},
-	} {
-		fmt.Fprintf(b, "<tr><td>%s</td><td>%s</td><td class='n'>%s</td><td class='n'>%s</td></tr>", r.name, r.about, secs(r.sec), share(r.sec, r.of))
+	parts := redoParts(t)
+	b.WriteString("<h3>Where the redo time went</h3><div class='sub'>Hover a bar for what the part is.</div>")
+	var bars []hbar
+	for _, p := range parts {
+		bars = append(bars, hbar{Label: p.name, Value: p.sec, Color: p.color,
+			Text: fmt.Sprintf("%s (%s of the redo time): %s", secs(p.sec), share(p.sec, t.Redo()), p.about)})
+	}
+	b.WriteString(hbars(bars, colSearch, func(v float64) string { return secs(v) + " · " + share(v, t.Redo()) }))
+	b.WriteString("<details><summary>Table</summary><table><tr><th>Part</th><th>What it is</th><th class='n'>Time</th><th class='n'>Share of redo time</th><th class='n'>Share of the stage</th></tr>")
+	for _, p := range parts {
+		fmt.Fprintf(b, "<tr><td>%s</td><td>%s</td><td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td></tr>",
+			p.name, p.about, secs(p.sec), share(p.sec, t.Redo()), share(p.sec, p.of))
 	}
 	b.WriteString("</table></details>")
+	if t.RedoSampleUnknown > 0 {
+		fmt.Fprintf(b, "<p class='sub'>The redo searches of %d files were recorded before filecompare kept their sample encodes apart: their time is all under the rest of the search, so redo sample encodes are higher than shown.</p>", t.RedoSampleUnknown)
+	}
 	if t.RedoEstimated > 0 || t.RedoSearchUnknown > 0 {
 		fmt.Fprintf(b, "<p class='sub'>Estimated: %s of it comes from files recorded before filecompare kept redo time apart; their encodes, checks and verifying are split evenly over their attempts (redos encode at a lower CRF, which tends to be slower, so this likely runs a little low). Their redo searches (%d files) can't be told apart from the first search and are left out, so the redo time is higher and the ideal lower than shown (marked ~ and + in the run table).</p>",
 			secs(t.RedoEstimated), t.RedoSearchUnknown)
 	}
 	b.WriteString("</div>\n")
+}
+
+type redoPart struct {
+	name, about string
+	sec, of     float64 // of: the stage it is part of
+	color       string
+}
+
+// redoParts is what the redo time is made of, in the order a redo runs.
+func redoParts(t TimeSplit) []redoPart {
+	return []redoPart{
+		{"Sample encodes", "SVT-AV1 encoding samples in the redo searches (part of Sample encodes)", t.RedoSampleEncode, t.SampleEncode, colSearch},
+		{"Rest of the redo searches", "cutting and scoring the samples, and predicting the size again (part of Searching)", t.RedoSearchRest(), t.Search, colSearch},
+		{"Thrown-away full encodes", "full encodes of the attempts that fell short (part of Full encodes)", t.RedoEncode, t.Encode, colEncode},
+		{"Their quality checks", "checking those attempts (part of Quality checks)", t.RedoCheck, t.Check, colCheck},
+		{"Their verifying", "ffprobe on those attempts (part of Other)", t.RedoVerify, t.Verify, colOther},
+	}
+}
+
+// renderRedoRuns is each run's redo time by part, for the runs that had
+// redos.
+func renderRedoRuns(b *strings.Builder, runs []RunTime) {
+	var rows []stackRow
+	var with []RunTime
+	for _, r := range runs {
+		if r.Time.RedoFiles == 0 {
+			continue
+		}
+		t := r.Time
+		rows = append(rows, stackRow{Label: r.When.Format("Jan 2 15:04") + " " + r.Kind,
+			Values: []float64{t.RedoSampleEncode, t.RedoEncode, t.RedoCheck, t.RedoSearchRest() + t.RedoVerify}})
+		with = append(with, r)
+	}
+	if len(rows) == 0 {
+		return
+	}
+	b.WriteString("<div class='viz'><h3>Redo time by run</h3><div class='sub'>Runs with redos, oldest at the top. Hover a bar for its figures.</div>")
+	names := []string{"Sample encodes", "Full encodes", "Quality checks", "Other (rest of the search, verifying)"}
+	legend(b, [2]string{names[0], colSearch}, [2]string{names[1], colEncode}, [2]string{names[2], colCheck}, [2]string{names[3], colOther})
+	b.WriteString(stackedBars(rows, names, []string{colSearch, colEncode, colCheck, colOther}, secs))
+	b.WriteString("<details><summary>Table</summary><table><tr><th>Run</th><th class='n'>Files redone</th><th class='n'>Sample encodes</th><th class='n'>Full encodes</th><th class='n'>Quality checks</th><th class='n'>Rest of the search</th><th class='n'>Verifying</th><th class='n'>Redos cost</th><th class='n'>Share of the run</th></tr>")
+	for _, r := range with {
+		t := r.Time
+		fmt.Fprintf(b, "<tr><td>%s %s</td><td class='n'>%d</td><td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td></tr>",
+			r.When.Format("2006-01-02 15:04"), r.Kind, t.RedoFiles, secs(t.RedoSampleEncode), secs(t.RedoEncode), secs(t.RedoCheck),
+			secs(t.RedoSearchRest()), secs(t.RedoVerify), redoCell(t), share(t.Redo(), t.Total()))
+	}
+	b.WriteString("</table></details></div>\n")
 }
 
 func renderSavings(b *strings.Builder, d DashboardData) {

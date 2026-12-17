@@ -151,6 +151,10 @@ type FileTelemetry struct {
 	RedoEncodeSec float64 `json:"redo_encode_seconds,omitempty"`
 	RedoCheckSec  float64 `json:"redo_check_seconds,omitempty"`
 	RedoVerifySec float64 `json:"redo_verify_seconds,omitempty"`
+	// RedoSampleEncodeSec is the part of redo_search_seconds spent
+	// encoding samples. Set (even to 0) on every file with redo search
+	// time; nil on records from before it was kept apart.
+	RedoSampleEncodeSec *float64 `json:"redo_sample_encode_seconds,omitempty"`
 }
 
 // RedoSec is all the time f's redos cost.
@@ -302,6 +306,10 @@ func fileTelemetry(j *EncodeJob) *FileTelemetry {
 		EncodeSec: j.FullEncodeTime.Seconds(), CheckSec: j.CheckTime.Seconds(), TotalSec: j.EncodeTime.Seconds(),
 		RedoSearchSec: j.RedoSearchTime.Seconds(), RedoEncodeSec: j.RedoEncodeTime.Seconds(), RedoCheckSec: j.RedoCheckTime.Seconds(),
 		RedoVerifySec: j.RedoVerifyTime.Seconds()}
+	if j.RedoSearchTime > 0 {
+		sec := j.RedoSampleEncodeTime.Seconds()
+		f.RedoSampleEncodeSec = &sec
+	}
 	if j.Status == EncodeDone {
 		f.OutputBytes = j.OutputSize
 	}

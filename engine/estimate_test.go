@@ -56,12 +56,43 @@ func TestEstimateOneFilePerGroup(t *testing.T) {
 		t.Errorf("time %s, want %s", est.Time, want)
 	}
 
+	// Each file's own time and size, in the plan's order, adding up to
+	// the folder's.
+	if len(est.Predictions) != 3 {
+		t.Fatalf("predictions %+v", est.Predictions)
+	}
+	var sum time.Duration
+	for i, rel := range []string{"a.mkv", "b.mkv", "c.mkv"} {
+		p := est.Predictions[i]
+		d, ok := est.FileTime(rel)
+		want := time.Duration(p.Seconds * float64(time.Second))
+		if p.Rel != rel || !ok || d != want || d <= 0 || p.Tested != (rel == "b.mkv") || p.Bytes <= 0 || p.Bytes >= p.SourceBytes {
+			t.Errorf("%s: %+v, time %s %v", rel, p, d, ok)
+		}
+		sum += d
+	}
+	if (sum - est.Time).Abs() > time.Microsecond {
+		t.Errorf("per-file times add up to %s, folder %s", sum, est.Time)
+	}
+	if _, ok := est.FileTime("nope.mkv"); ok {
+		t.Error("time for a file not in the estimate")
+	}
+	if _, ok := (*EncodeEstimate)(nil).FileTime("a.mkv"); ok {
+		t.Error("time from no estimate")
+	}
+
 	var out strings.Builder
 	WriteEstimate(&out, est, nil)
-	for _, want := range []string{"from 1 tested file(s)", "Encode  3 files", "of encoding", "time/run  file", "  b.mkv"} {
+	for _, want := range []string{"from 1 tested file(s)", "Encode  3 files", "of encoding", "time/run  file", "  b.mkv",
+		"Per file: estimated encoding time", "      time        size    AV1 size  file"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("no %q in:\n%s", want, out.String())
 		}
+	}
+
+	perFile := regexp.MustCompile(`(?m)^  +(<1 min|~[0-9hm ]+(min|m))  +[0-9.]+ [KMG]?B  +[0-9.]+ [KMG]?B  ([abc])\.mkv$`)
+	if got := perFile.FindAllStringSubmatch(out.String(), -1); len(got) != 3 || got[0][3] != "a" || got[2][3] != "c" {
+		t.Errorf("per-file rows %q in:\n%s", got, out.String())
 	}
 
 	// The encode takes the tested file's search from the cache.
@@ -351,5 +382,44 @@ func TestEstimatesReuseMeasurements(t *testing.T) {
 	grain.FilmGrain = 20
 	if fourth, _ := estimate(grain); fourth.Reused != 0 {
 		t.Errorf("grain change reused %d", fourth.Reused)
+	}
+}
+
+// Per-file times read as a rough duration, and "–" when there is none.
+func TestEstimatedTimeText(t *testing.T) {
+	for _, c := range []struct {
+		d    time.Duration
+		ok   bool
+		want string
+	}{
+		{0, false, "–"},
+		{20 * time.Second, true, "<1 min"},
+		{12*time.Minute + 20*time.Second, true, "~12 min"},
+		{3*time.Hour + 20*time.Minute, true, "~3h 20m"},
+	} {
+		if got := EstimatedTimeText(c.d, c.ok); got != c.want {
+			t.Errorf("%s %v: %q, want %q", c.d, c.ok, got, c.want)
+		}
+	}
+	if d, ok := (FilePrediction{Seconds: 90}).Duration(); !ok || d != 90*time.Second {
+		t.Errorf("90 s: %s %v", d, ok)
+	}
+	if _, ok := (FilePrediction{}).Duration(); ok {
+		t.Error("a prediction with no time has one")
+	}
+}
+
+// A file with no speed measured to predict it from shows "–" and a note.
+func TestPerFileWithoutTime(t *testing.T) {
+	est := &EncodeEstimate{Files: 2, SourceBytes: 3000, Bytes: 1500, Time: 2 * time.Hour, Predictions: []FilePrediction{
+		{Rel: "a.mkv", SourceBytes: 1000, Bytes: 500, Seconds: 7200},
+		{Rel: "b.mkv", SourceBytes: 2000, Bytes: 1000},
+	}}
+	var out strings.Builder
+	WriteEstimate(&out, est, nil)
+	for _, want := range []string{"   ~2h 00m", "         –", "no time yet for 1 file(s)"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("no %q in:\n%s", want, out.String())
+		}
 	}
 }

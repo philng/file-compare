@@ -514,7 +514,10 @@ type EncodeJob struct {
 	// The part of those that redos cost: their searches, and the full
 	// encodes, checks and verifying of the attempts they threw away. The
 	// file's time less these is what it takes when its first pick holds.
+	// RedoSampleEncodeTime is the part of RedoSearchTime spent encoding
+	// samples (inside SampleEncodeTime too).
 	RedoSearchTime, RedoEncodeTime, RedoCheckTime, RedoVerifyTime time.Duration
+	RedoSampleEncodeTime                                          time.Duration
 	// Stages times the steps that SearchTime and the rest are made of.
 	Stages StageTimes
 	// Remuxed says the full encode only copied in the search's encode of
@@ -1292,11 +1295,12 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 		if !j.CheckShort || j.Redos == maxRedos || j.CRF <= o.MinCRF {
 			break
 		}
-		redoStart := time.Now()
+		redoStart, sampleEnc0 := time.Now(), j.SampleEncodeTime
 		crf, err := redoSearch(ctx, o, plan, batch, j, emit)
 		took := since(ctx, redoStart)
 		j.SearchTime += took
 		j.RedoSearchTime += took
+		j.RedoSampleEncodeTime += j.SampleEncodeTime - sampleEnc0
 		if err != nil {
 			_ = os.Remove(tmp)
 			return err
@@ -1313,7 +1317,13 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 		emit(EncodeEvent{Kind: EncodeSearchNote, Stage: redo})
 		// The lower CRF makes a bigger file: predict it again, and stop
 		// if it would now lose the comparison.
-		if lost, err = redoLoses(ctx, o, j, emit); err != nil {
+		// Its close-call re-check is part of the redo's search.
+		recheckStart := time.Now()
+		lost, err = redoLoses(ctx, o, j, emit)
+		took = since(ctx, recheckStart)
+		j.SearchTime += took
+		j.RedoSearchTime += took
+		if err != nil {
 			return err
 		}
 		if lost {
