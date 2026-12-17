@@ -344,7 +344,7 @@ func (g *groupChoice) start() int {
 func (o EncodeOptions) fingerprint() string {
 	return fmt.Sprintf("v10 vmaf=%g low=%g crf=%d-%d speed=%d grain=%d kf=%g samples=%dx%g close=%g ratio=%g pergb=%g",
 		o.TargetVMAF, o.LowVMAFMargin, o.MinCRF, o.MaxCRF, o.Preset, o.FilmGrain, o.KeyframeSeconds, o.Samples, o.SampleSeconds,
-		o.CloseEnoughVMAF, o.MaxEncodeRatio, o.EncodeRatioPerGB) + fmt.Sprintf(" fixed=%v share=%g aim=%g lowclose=%g", o.FixedSpeed, o.MaxSampleShare, o.SearchAim, o.CloseEnoughLow) + o.spreadFingerprint() + o.startMarginFingerprint() + o.startFingerprint(nil) + o.tfFingerprint(o.FilmGrain)
+		o.CloseEnoughVMAF, o.MaxEncodeRatio, o.EncodeRatioPerGB) + fmt.Sprintf(" fixed=%v share=%g aim=%g lowclose=%g", o.FixedSpeed, o.MaxSampleShare, o.SearchAim, o.CloseEnoughLow) + o.spreadFingerprint() + o.startMarginFingerprint() + o.sampleEveryFingerprint() + o.startFingerprint(nil) + o.tfFingerprint(o.FilmGrain)
 }
 
 // startFingerprint is " start=N" when the file gets a start sample, else
@@ -369,6 +369,15 @@ func (o EncodeOptions) spreadFingerprint() string {
 		return ""
 	}
 	return fmt.Sprintf(" spread=%g", o.SpreadMargin)
+}
+
+// sampleEveryFingerprint is " every=N" when long files get more samples,
+// else nothing, so results found without them still count.
+func (o EncodeOptions) sampleEveryFingerprint() string {
+	if o.SampleEveryMinutes == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" every=%g", o.SampleEveryMinutes)
 }
 
 // startMarginFingerprint is " startmargin=N" with a start margin and a
@@ -653,6 +662,7 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 		// nothing is saved.
 		s.loadSamples = func() ([]sample, error) { return extractRedoSamples(ctx, o, j.Source.Path, j.Info, work, redo.hard) }
 		s.known, s.record = nil, nil
+		s.blendSpots = true
 		if redo.calibrate != nil {
 			s.why = "the CRF that fell short, with the hardest stretches sampled too"
 			r, err := s.try(ctx, redo.failed)

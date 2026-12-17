@@ -67,6 +67,12 @@ const (
 	// EnvHardVMAFDrop: samples a redo took at the hardest stretches
 	// (named hard*) score this much lower (0).
 	EnvHardVMAFDrop = "FAKEFF_HARD_VMAF_DROP"
+	// EnvHardVMAFGrow adds this much to the hard samples' drop per CRF
+	// above 20, so the hardest stretches gain more from a lower CRF (0).
+	EnvHardVMAFGrow = "FAKEFF_HARD_VMAF_GROW"
+	// EnvFullDipGrow adds this much to a full encode's dip per CRF above
+	// 20, so its worst 5% gains more from a lower CRF than the samples' (0).
+	EnvFullDipGrow = "FAKEFF_FULL_DIP_GROW"
 	// EnvSampleSpread: search samples (named sampleN) score this much
 	// apart, odd ones half of it higher, even ones half of it lower (0).
 	EnvSampleSpread = "FAKEFF_SAMPLE_SPREAD"
@@ -149,7 +155,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		// rises by as much.
 		dip := envFloat(EnvVMAFDip, 2)
 		if strings.HasSuffix(inputs[0], ".filecompare-partial") {
-			dip = envFloat(EnvFullVMAFDip, dip)
+			dip = envFloat(EnvFullVMAFDip, dip) + envFloat(EnvFullDipGrow, 0)*float64(crf-20)
 		}
 		var idx int
 		if len(inputs) > 1 {
@@ -161,7 +167,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 			score -= envFloat(EnvStartVMAFDrop, 0)
 		}
 		if len(inputs) > 1 && strings.HasPrefix(filepath.Base(inputs[1]), "hard") {
-			score -= envFloat(EnvHardVMAFDrop, 0)
+			score -= envFloat(EnvHardVMAFDrop, 0) + envFloat(EnvHardVMAFGrow, 0)*float64(crf-20)
 		}
 		type frame struct {
 			FrameNum int                `json:"frameNum"`

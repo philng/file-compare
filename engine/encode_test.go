@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -594,11 +595,29 @@ func TestSamplePlan(t *testing.T) {
 	if o.SampleSeconds != 10 || o.Samples != 2 {
 		t.Fatalf("default samples %d × %g s", o.Samples, o.SampleSeconds)
 	}
-	// By default every file of 40 s or more gets 2 × 10 s.
-	for _, dur := range []float64{40, 65, 300, 3600} {
+	// By default every file from 40 s up to 16 minutes gets 2 × 10 s.
+	for _, dur := range []float64{40, 65, 300, 960} {
 		if n, secs := o.samplePlan(&MediaInfo{Duration: dur}); n != 2 || secs != 10 || wholeFileSample(o, &MediaInfo{Duration: dur}) {
 			t.Errorf("default, %g s: %d × %g s", dur, n, secs)
 		}
+	}
+	// Longer files get one per 8 minutes, up to 6.
+	for _, tc := range []struct {
+		dur float64
+		n   int
+	}{{961, 3}, {1440, 3}, {1777, 4}, {2219, 5}, {2400, 5}, {2401, 6}, {7200, 6}} {
+		if n, secs := o.samplePlan(&MediaInfo{Duration: tc.dur}); n != tc.n || secs != 10 {
+			t.Errorf("%g s: %d × %g s, want %d", tc.dur, n, secs, tc.n)
+		}
+	}
+	more := o
+	more.Samples = 8 // more asked for than the scaling gives: kept
+	if n, _ := more.samplePlan(&MediaInfo{Duration: 7200}); n != 8 {
+		t.Errorf("8 asked for: %d", n)
+	}
+	o.SampleEveryMinutes = 0
+	if n, _ := o.samplePlan(&MediaInfo{Duration: 3600}); n != 2 {
+		t.Errorf("scaling off: %d", n)
 	}
 	o.SampleSeconds = 20 // 2 × 20 s, 12%, whole below 40 s
 	for _, tc := range []struct {
@@ -761,5 +780,29 @@ func TestSearchAim(t *testing.T) {
 	}
 	if j := run(0.3); j.VMAF < 95 || j.Status != EncodeDone {
 		t.Errorf("aim 0.3: CRF %d, VMAF %.2f %s", j.CRF, j.VMAF, j.Status)
+	}
+}
+
+// A long file is searched on more samples, spread evenly through it.
+func TestLongFileGetsMoreSamples(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000)
+	opts, cmds := fakeOptions(t, fakeDefaults())
+	opts.SampleSeconds = 10
+	t.Setenv(fakeff.EnvDuration, "1800") // 30 minutes: 4 samples
+	j := runFake(t, o, n, opts).Jobs[0]
+	if j.Status != EncodeDone {
+		t.Fatalf("%s: %s", j.Status, j.Note)
+	}
+	var at []string
+	for _, c := range cmds() {
+		if strings.HasPrefix(filepath.Base(c[len(c)-1]), "sample") && argValue(c, "-c:v") == "copy" {
+			at = append(at, argValue(c, "-ss"))
+		}
+	}
+	want := []string{"355.000", "715.000", "1075.000", "1435.000"} // centred on 1/5 … 4/5
+	if !slices.Equal(at, want) {
+		t.Errorf("samples at %v, want %v", at, want)
 	}
 }
