@@ -789,3 +789,52 @@ func TestNearMissIsKept(t *testing.T) {
 		t.Errorf("off: redos %d, near miss %v", j.Redos, j.NearMiss)
 	}
 }
+
+// A 4K source aims Target4KPlus higher and is encoded without temporal
+// filtering, unless TemporalFilter4K or its folder's settings keep it.
+func TestFourKAimsHigherWithoutTemporalFilter(t *testing.T) {
+	base := t.TempDir()
+	o := filepath.Join(base, "o")
+	makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000)
+	opts, cmds := fakeOptions(t, fakeDefaults())
+	if opts.Target4KPlus != 2 || opts.TemporalFilter4K || !opts.TemporalFilter {
+		t.Fatalf("defaults: plus %g, 4K filter %v, filter %v", opts.Target4KPlus, opts.TemporalFilter4K, opts.TemporalFilter)
+	}
+	tfOff := func(c []string) bool { return strings.Contains(argValue(c, "-svtav1-params"), "enable-tf=0") }
+	fullTF := func() (off bool) {
+		for _, c := range fullEncodes(cmds()) {
+			off = tfOff(c)
+		}
+		return off
+	}
+	// 1080p: VMAF 110 - 0.5 × CRF reaches 95 at CRF 30, filtered.
+	j := runFake(t, o, filepath.Join(base, "n1"), opts).Jobs[0]
+	if j.CRF != 30 || fullTF() || j.TargetVMAF != 0 {
+		t.Fatalf("1080p: CRF %d, filter off %v, target %g", j.CRF, fullTF(), j.TargetVMAF)
+	}
+	// 4K: 97 by CRF 26 (25 passes close enough), unfiltered.
+	t.Setenv(fakeff.EnvWidth, "3840")
+	t.Setenv(fakeff.EnvHeight, "2160")
+	j = runFake(t, o, filepath.Join(base, "n2"), opts).Jobs[0]
+	if j.Status != EncodeDone || j.CRF < 25 || j.CRF > 26 || j.VMAF < 97 || !fullTF() || j.TargetVMAF != 97 || j.TemporalFilter {
+		t.Fatalf("4K: %s, CRF %d, filter off %v, target %g: %s", j.Status, j.CRF, fullTF(), j.TargetVMAF, j.Note)
+	}
+	// Kept on by the option, or by the folder.
+	opts.TemporalFilter4K = true
+	if j := runFake(t, o, filepath.Join(base, "n3"), opts).Jobs[0]; fullTF() || !j.TemporalFilter {
+		t.Errorf("4K filter on: off %v", fullTF())
+	}
+	opts.TemporalFilter4K = false
+	if err := os.WriteFile(filepath.Join(o, BatchMarker), []byte("temporal-filter=on\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if j := runFake(t, o, filepath.Join(base, "n4"), opts).Jobs[0]; fullTF() || !j.TemporalFilter {
+		t.Errorf("folder on: off %v", fullTF())
+	}
+	_ = os.Remove(filepath.Join(o, BatchMarker))
+	// No raise: the same target as 1080p.
+	opts.Target4KPlus = 0
+	if j := runFake(t, o, filepath.Join(base, "n5"), opts).Jobs[0]; j.CRF != 30 || j.TargetVMAF != 0 {
+		t.Errorf("no raise: CRF %d, target %g", j.CRF, j.TargetVMAF)
+	}
+}

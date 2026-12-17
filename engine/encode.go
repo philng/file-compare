@@ -144,6 +144,17 @@ type EncodeOptions struct {
 	// folder with temporal-filter=on|off. FilmGrainKeep always turns it
 	// off.
 	TemporalFilter bool
+	// Target4KPlus raises the target for 4K sources (wider than 2560, the
+	// ones scored with VMAF's 4K model) by this much, and TemporalFilter4K
+	// keeps temporal filtering on for them. The 4K model assumes a big TV
+	// seen from a distance, so it forgives more than the 1080p one; in
+	// 0.4.18 a sharp 4K file passed at CRF 51 (91% smaller) with its worst
+	// stretches at 84-87, and the loss showed up close. 2 and off by
+	// default; a folder's temporal-filter= setting still wins.
+	Target4KPlus     float64
+	TemporalFilter4K bool
+	// tfSet says a .filecompare-batch file set TemporalFilter.
+	tfSet bool
 	// KeyframeSeconds sets the keyframe interval, scaled to each file's
 	// frame rate (scene cuts still get their own keyframes).
 	KeyframeSeconds float64
@@ -227,7 +238,7 @@ func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 		Preset: 4, TargetVMAF: 93, LowVMAFMargin: 5, CRF: 30, MinCRF: 10, MaxCRF: 55,
 		CloseEnoughVMAF: 0.5, CloseEnoughLow: 1.5, SearchAim: 0.3, SpreadMargin: DefaultSpreadMargin, StartMargin: DefaultStartMargin, MaxEncodeRatio: 4, EncodeRatioPerGB: 2,
 		LeanBitsPerPixel: 0.05,
-		FilmGrain:        8, TemporalFilter: true, KeyframeSeconds: 10,
+		FilmGrain:        8, TemporalFilter: true, Target4KPlus: 2, KeyframeSeconds: 10,
 		Samples: 2, SampleSeconds: DefaultSampleSeconds, SampleEveryMinutes: DefaultSampleEveryMinutes, NearMissVMAF: 0.25, NearMissLow: 1, NearMissMinutes: 30, StartSampleSeconds: DefaultStartSampleSeconds, MaxSampleShare: DefaultMaxSampleShare, ThresholdPercent: DefaultThresholdPercent, Batch: true,
 		CheckEvery: DefaultCheckEvery,
 	}
@@ -275,6 +286,8 @@ func (o EncodeOptions) validate() error {
 		return errors.New("the spread margin must be zero or positive")
 	case o.NearMissVMAF < 0 || o.NearMissLow < 0 || o.NearMissMinutes < 0:
 		return errors.New("the near-miss margins and minutes must be zero or positive")
+	case o.Target4KPlus < 0:
+		return errors.New("the 4K target raise must be zero or positive")
 	case o.SampleEveryMinutes < 0:
 		return errors.New("the minutes per sample must be zero (off) or positive")
 	case o.StartMargin < 0:
@@ -482,6 +495,9 @@ type EncodeJob struct {
 	// the quality check (nil without one).
 	Traits *ContentTraits
 	Spread *VMAFSpread
+	// TargetVMAF is the file's own target, when it differs from the run's
+	// (a 4K source, see Target4KPlus); 0 otherwise.
+	TargetVMAF float64
 	// NearMiss marks a file kept although it fell short in the quality
 	// check, by too little to be worth a redo (see NearMissVMAF).
 	NearMiss bool
@@ -1082,6 +1098,26 @@ func causeText(ctx context.Context) string {
 	return ""
 }
 
+// uses4KModel reports whether info is scored with VMAF's 4K model: wider
+// than 2560.
+func uses4KModel(info *MediaInfo) bool { return info != nil && info.Width > 2560 }
+
+// for4K is o for a file of info: for a 4K source, the target raised by
+// Target4KPlus and temporal filtering off unless TemporalFilter4K or the
+// folder's settings keep it.
+func (o EncodeOptions) for4K(info *MediaInfo) EncodeOptions {
+	if !uses4KModel(info) {
+		return o
+	}
+	if o.TargetVMAF > 0 {
+		o.TargetVMAF += o.Target4KPlus
+	}
+	if !o.tfSet && !o.TemporalFilter4K {
+		o.TemporalFilter = false
+	}
+	return o
+}
+
 // prepareJob reads the file's settings and video, and skips it (setting
 // its status) when it can't or needn't be encoded, before any samples.
 func prepareJob(ctx context.Context, plan *EncodePlan, j *EncodeJob) (EncodeOptions, error) {
@@ -1096,6 +1132,11 @@ func prepareJob(ctx context.Context, plan *EncodePlan, j *EncodeJob) (EncodeOpti
 		return o, err
 	}
 	j.Info = info
+	if o4 := o.for4K(info); o4.TargetVMAF != o.TargetVMAF {
+		j.TargetVMAF, o = o4.TargetVMAF, o4
+	} else {
+		o = o4
+	}
 	if info.Codec == "av1" {
 		j.Status = EncodeSkipped
 		j.Note = "Already AV1; not re-encoded"
@@ -3044,7 +3085,7 @@ func scoreVMAF(ctx context.Context, v vmafRun) ([]float64, error) {
 	if v.subsample > 1 {
 		opts += fmt.Sprintf(":n_subsample=%d", v.subsample)
 	}
-	if v.info.Width > 2560 {
+	if uses4KModel(v.info) {
 		opts += ":model=version=vmaf_4k_v0.6.1"
 	}
 	// The 1080p model assumes a 1080p picture on a TV. Smaller sources are
