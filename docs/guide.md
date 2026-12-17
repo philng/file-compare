@@ -74,6 +74,8 @@ filecompare [options] ORIGINAL NEW OUTPUT
 | `--defaults` | ignore the threshold and include-missing saved in the app |
 | `-q`, `--quiet` | only print the summary |
 
+Originals that `filecompare encode` skipped as not worth encoding are moved to Output even without `--include-missing`: the encoder predicted the AV1 file and found the original wins, the same verdict the comparison would reach. The comparison reads that from New's telemetry log (the file's latest encode run), and moves the original only if it hasn't changed since and still wins at the comparison's threshold; the report says "Not worth encoding: AV1 predicted at about …". Other originals with no AV1 file stay where they are unless `--include-missing` is on.
+
 The threshold and include-missing saved in the app's settings are used unless a flag gives them. Options can go before or after the folders. The exit code is `0` when everything is fine, `1` if any file had an error, and `2` for bad arguments.
 
 ## Encoding to AV1

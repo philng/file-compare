@@ -194,6 +194,30 @@ func Decide(originalSize, newSize int64, thresholdPercent float64) Status {
 	return KeepNew
 }
 
+// notWorthEncoding finds the originals the encoder last skipped as not
+// worth encoding, from New's telemetry log: their latest file record, by
+// match key. A file encoded or skipped for another reason since is left
+// out, as is everything when the log can't be read.
+func notWorthEncoding(newRoot string) map[string]*FileTelemetry {
+	recs, err := ReadTelemetry(newRoot)
+	if err != nil {
+		return nil
+	}
+	latest := map[string]*FileTelemetry{}
+	for _, r := range recs {
+		if r.Kind == "file" && r.RunKind == "encode" && r.File != nil && r.File.Rel != "" {
+			latest[matchKey(r.File.Rel)] = r.File
+		}
+	}
+	out := map[string]*FileTelemetry{}
+	for k, f := range latest {
+		if f.NotWorth && f.Status == string(EncodeSkipped) && f.PredictedBytes > 0 {
+			out[k] = f
+		}
+	}
+	return out
+}
+
 func matchKey(rel string) string {
 	return strings.ToLower(strings.TrimSuffix(rel, filepath.Ext(rel)))
 }
@@ -432,6 +456,8 @@ func BuildPlan(original, newDir, output string, opts Options) (*Plan, error) {
 	}
 	sort.Strings(keys)
 
+	notWorth := notWorthEncoding(newDir)
+
 	plan := &Plan{OriginalRoot: original, NewRoot: newDir, OutputRoot: output,
 		ThresholdPercent: opts.ThresholdPercent, DryRun: true,
 		Warnings: append(origScan.Warnings, newScan.Warnings...)}
@@ -460,7 +486,13 @@ func BuildPlan(original, newDir, output string, opts Options) (*Plan, error) {
 		case o != nil && n == nil:
 			d.Status = MissingNew
 			d.Note = "No re-encoded file found in New folder"
-			if opts.IncludeMissing {
+			if f := notWorth[k]; f != nil && f.SourceBytes == o.Size && Decide(o.Size, f.PredictedBytes, opts.ThresholdPercent) == KeepOriginal {
+				// The encoder skipped it: the original wins, as it
+				// would against the AV1 file it predicted.
+				d.Winner = o
+				d.Note = fmt.Sprintf("Not worth encoding: AV1 predicted at about %s (%.0f%% of the original), so the original wins; moved to Output",
+					HumanSize(f.PredictedBytes), float64(f.PredictedBytes)/float64(o.Size)*100)
+			} else if opts.IncludeMissing {
 				d.Winner = o
 				d.addNote("original moved to Output")
 			}
