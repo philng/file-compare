@@ -435,6 +435,9 @@ func (o EncodeOptions) Mode() string {
 		if o.CheckEvery > 0 {
 			m += ", each encode checked on " + CheckStage(o.CheckEvery)
 		}
+		if k := o.FourKMode(); k != "" {
+			m += "; " + k
+		}
 		return m
 	}
 	return fmt.Sprintf("fixed CRF %d, speed %d, film grain %s", o.CRF, o.Preset, grain)
@@ -1118,6 +1121,42 @@ func (o EncodeOptions) for4K(info *MediaInfo) EncodeOptions {
 	return o
 }
 
+// fourKNote says how a 4K source's settings o differ from the run's
+// (see for4K), e.g. "4K source: target VMAF 95 (93 + 2), temporal
+// filtering off"; "" when they don't.
+func fourKNote(run, o EncodeOptions, info *MediaInfo) string {
+	if !uses4KModel(info) {
+		return ""
+	}
+	var parts []string
+	if o.TargetVMAF != run.TargetVMAF {
+		parts = append(parts, fmt.Sprintf("target VMAF %g (%g + %g)", o.TargetVMAF, run.TargetVMAF, o.TargetVMAF-run.TargetVMAF))
+	}
+	if run.TemporalFilter && !o.TemporalFilter {
+		parts = append(parts, "temporal filtering off")
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "4K source: " + strings.Join(parts, ", ")
+}
+
+// FourKMode is the 4K part of a settings summary, e.g. "4K sources: VMAF
+// 95, temporal filtering off"; "" when 4K sources get the same settings.
+func (o EncodeOptions) FourKMode() string {
+	var parts []string
+	if o.TargetVMAF > 0 && o.Target4KPlus > 0 {
+		parts = append(parts, fmt.Sprintf("VMAF %g", o.TargetVMAF+o.Target4KPlus))
+	}
+	if o.TemporalFilter && !o.TemporalFilter4K && o.FilmGrain != FilmGrainKeep {
+		parts = append(parts, "temporal filtering off")
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "4K sources: " + strings.Join(parts, ", ")
+}
+
 // prepareJob reads the file's settings and video, and skips it (setting
 // its status) when it can't or needn't be encoded, before any samples.
 func prepareJob(ctx context.Context, plan *EncodePlan, j *EncodeJob) (EncodeOptions, error) {
@@ -1174,6 +1213,9 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 		return err
 	}
 	info := j.Info
+	if note := fourKNote(plan.Options, o, info); note != "" {
+		emit(EncodeEvent{Kind: EncodeSearchNote, Stage: note})
+	}
 
 	// Progress over the whole file: the search's share is its expected
 	// video encoded (about four tries of the samples, plus scoring)

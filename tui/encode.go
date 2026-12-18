@@ -352,10 +352,14 @@ func (m Model) encodeSettingsLine() string {
 	if o.CheckEvery > 0 && o.TargetVMAF > 0 {
 		check = engine.CheckStage(o.CheckEvery)
 	}
-	return fmt.Sprintf("Preset: %s · quality search: %s · speed %s · film grain %s · batch similar files: %s · quality check: %s · clips to watch: %s",
+	line := fmt.Sprintf("Preset: %s · quality search: %s · speed %s · film grain %s · batch similar files: %s · quality check: %s · clips to watch: %s",
 		settingStyle.Render(string(m.enc.preset)), settingStyle.Render(search), settingStyle.Render(speed),
 		settingStyle.Render(engine.GrainLabel(o.FilmGrain)), settingStyle.Render(onOff(o.Batch)), settingStyle.Render(check),
 		settingStyle.Render(onOff(m.enc.clips)))
+	if k := o.FourKMode(); k != "" {
+		line += " · " + settingStyle.Render(k)
+	}
+	return line
 }
 
 func (m Model) renderEncode(b *strings.Builder) {

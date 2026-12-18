@@ -254,7 +254,26 @@ func TestTemporalFilterSetting(t *testing.T) {
 	if on.encoderFingerprint(FilmGrainKeep, info) != off.encoderFingerprint(FilmGrainKeep, info) {
 		t.Error("keep grain encodes the same either way")
 	}
-	if strings.Contains(on.Mode(), "temporal") || !strings.Contains(off.Mode(), "temporal filtering off") {
+	// On: only 4K sources go without it, and the summary says so.
+	if strings.Contains(on.Mode(), "film grain 8, temporal") || !strings.HasSuffix(on.Mode(), "; 4K sources: VMAF 95, temporal filtering off") ||
+		!strings.Contains(off.Mode(), "temporal filtering off") || !strings.HasSuffix(off.Mode(), "; 4K sources: VMAF 95") {
 		t.Errorf("modes: %s / %s", on.Mode(), off.Mode())
+	}
+}
+
+// A 4K source's search says how its settings differ from the run's.
+func TestFourKNote(t *testing.T) {
+	run := DefaultEncodeOptions()
+	k := &MediaInfo{Width: 3840, Height: 2160}
+	if got := fourKNote(run, run.for4K(k), k); got != "4K source: target VMAF 95 (93 + 2), temporal filtering off" {
+		t.Errorf("4K: %q", got)
+	}
+	hd := &MediaInfo{Width: 1920, Height: 1080}
+	if got := fourKNote(run, run.for4K(hd), hd); got != "" {
+		t.Errorf("1080p: %q", got)
+	}
+	run.Target4KPlus, run.TemporalFilter4K = 0, true
+	if got := fourKNote(run, run.for4K(k), k); got != "" || run.FourKMode() != "" {
+		t.Errorf("4K the same: %q, %q", got, run.FourKMode())
 	}
 }
