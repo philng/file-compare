@@ -97,7 +97,9 @@ type samplePoint struct {
 	EncodeSec float64     `json:"encode_seconds"`
 	// Spread is how far apart the samples' own means were (nil: saved
 	// before it was recorded).
-	Spread *float64 `json:"spread,omitempty"`
+	// (Saved as spread2: a "spread" from before it was scaled for the
+	// sample count, see meanSpread, isn't reused.)
+	Spread *float64 `json:"spread2,omitempty"`
 	// StartLag is how far the start sample trailed the others (see
 	// startLag); nil when it was measured before that was recorded.
 	StartLag *float64 `json:"start_lag,omitempty"`
@@ -368,7 +370,7 @@ func (o EncodeOptions) spreadFingerprint() string {
 	if o.SpreadMargin == 0 {
 		return ""
 	}
-	return fmt.Sprintf(" spread=%g", o.SpreadMargin)
+	return fmt.Sprintf(" spread=%g/%d", o.SpreadMargin, spreadBaseSamples)
 }
 
 // sampleEveryFingerprint is " every=N" when long files get more samples,

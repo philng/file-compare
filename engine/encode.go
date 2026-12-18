@@ -95,7 +95,8 @@ type EncodeOptions struct {
 	// of it scores. Any try reaching the target still passes.
 	SearchAim float64
 	// SpreadMargin raises the bar for the samples' mean by this many times
-	// the spread of their own means (best minus worst sample) at that CRF:
+	// the spread of their own means (best minus worst sample, scaled to two
+	// samples' worth for files with more; see meanSpread) at that CRF:
 	// samples that disagree pin the whole file's mean down less well, so
 	// they must beat the target by more. 0.3 by default; in 0.4.13's
 	// telemetry it halved the files whose whole-file mean fell short (11
@@ -2933,7 +2934,15 @@ func startLag(samples []sample, v [][]float64) float64 {
 }
 
 // meanSpread is how far apart the regular (not hard) samples' means
-// are: best minus worst, 0 with fewer than 2.
+// are, on the scale of two samples: 0 with fewer than 2.
+//
+// The best-minus-worst range of more samples is wider for the same file
+// (each extra sample is another chance at an outlier), so a long file's
+// 6 samples would face a higher bar than a short file's 2 that agree as
+// well. The range is scaled by d2(spreadBaseSamples)/d2(n), d2 being the
+// expected range of n draws from a unit normal, so files with
+// spreadBaseSamples samples, the count SpreadMargin was tuned on, keep
+// their bar.
 func meanSpread(samples []sample, v [][]float64) float64 {
 	lo, hi, n := math.Inf(1), math.Inf(-1), 0
 	for i, x := range v {
@@ -2946,7 +2955,18 @@ func meanSpread(samples []sample, v [][]float64) float64 {
 	if n < 2 {
 		return 0
 	}
-	return hi - lo
+	return (hi - lo) * rangeFactor(spreadBaseSamples) / rangeFactor(n)
+}
+
+// spreadBaseSamples is the sample count meanSpread is scaled to: the
+// default Samples, on which SpreadMargin was tuned.
+const spreadBaseSamples = 2
+
+// rangeFactor is d2(n), the expected range of n draws from a unit normal
+// (n from 2; past the table it grows slowly, so the last entry is used).
+func rangeFactor(n int) float64 {
+	d2 := []float64{2: 1.128, 1.693, 2.059, 2.326, 2.534, 2.704, 2.847, 2.970, 3.078}
+	return d2[min(max(n, 2), len(d2)-1)]
 }
 
 func mean(v []float64) float64 {

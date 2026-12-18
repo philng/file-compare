@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"os"
@@ -591,8 +592,9 @@ func TestSpreadMarginRaisesTheBar(t *testing.T) {
 	if opts.SpreadMargin != 0.3 {
 		t.Fatalf("default spread margin %g", opts.SpreadMargin)
 	}
-	// Mean 110 - 0.5 × CRF, the samples 2 apart: the bar is 95.6, so
-	// CRF 28 (96) rather than 30 (95).
+	// Mean 110 - 0.5 × CRF, the 4 samples 2 apart: scaled to two
+	// samples' worth (see meanSpread) that is 1.10, so the bar is 95.33
+	// and the search settles on CRF 29 (95.5) rather than 30 (95).
 	t.Setenv(fakeff.EnvSampleSpread, "2")
 	var done []string
 	plan, err := BuildEncodePlan(o, n, "", opts)
@@ -607,10 +609,10 @@ func TestSpreadMarginRaisesTheBar(t *testing.T) {
 		t.Fatal(err)
 	}
 	j := plan.Jobs[0]
-	if j.Status != EncodeDone || j.CRF != 28 || j.Redos != 0 {
-		t.Fatalf("%s, CRF %d, redos %d: %s", j.Status, j.CRF, j.Redos, j.Note)
+	if j.Status != EncodeDone || j.CRF != 29 || j.Redos != 0 {
+		t.Fatalf("%s, CRF %d, redos %d: %s %q", j.Status, j.CRF, j.Redos, j.Note, done)
 	}
-	if len(done) != 1 || !strings.Contains(done[0], "highest CRF reaching VMAF 95.60 (the target plus 0.3 × the samples' spread of 2.00)") {
+	if len(done) != 1 || !strings.Contains(done[0], "highest CRF reaching VMAF 95.33 (the target plus 0.3 × the samples' spread of 1.10)") {
 		t.Errorf("done %q", done)
 	}
 	// Off: back to CRF 30.
@@ -629,6 +631,39 @@ func TestMeanSpread(t *testing.T) {
 	}
 	if got := meanSpread(smp[:1], v[:1]); got != 0 {
 		t.Errorf("one sample: %g", got)
+	}
+	// Six samples spanning the same 4 points are scaled to two samples'
+	// worth: a wider range is expected from more samples.
+	six := make([]sample, 6)
+	sv := [][]float64{{90}, {91}, {92}, {93}, {94}, {92}}
+	if got := meanSpread(six, sv); math.Abs(got-4*1.128/2.534) > 1e-9 {
+		t.Errorf("six samples: %g", got)
+	}
+	// Izen at CRF 36 in 0.4.22's telemetry: a raw range of 3.96 over 6
+	// samples, mean 95.96, target 95. Unscaled the bar was 96.19 (fail);
+	// scaled it is about 95.53.
+	izen := [][]float64{{95.76}, {96.76}, {96.23}, {98.37}, {94.41}, {94.45}}
+	if bar := 95 + 0.3*meanSpread(six, izen); bar > 95.6 || bar < 95.5 {
+		t.Errorf("bar %.2f", bar)
+	}
+	// Past the table, the last factor is used.
+	if rangeFactor(20) != rangeFactor(10) || rangeFactor(1) != rangeFactor(2) {
+		t.Error("rangeFactor bounds")
+	}
+}
+
+// A spread saved before it was scaled for the sample count (json
+// "spread") isn't read back as one.
+func TestOldUnscaledSpreadIsNotReused(t *testing.T) {
+	var p samplePoint
+	if err := json.Unmarshal([]byte(`{"crf":30,"vmaf":95,"spread":3.96}`), &p); err != nil {
+		t.Fatal(err)
+	}
+	if p.Spread != nil {
+		t.Errorf("old spread read as %g", *p.Spread)
+	}
+	if err := json.Unmarshal([]byte(`{"crf":30,"vmaf":95,"spread2":1.76}`), &p); err != nil || p.Spread == nil || *p.Spread != 1.76 {
+		t.Errorf("new spread: %v", err)
 	}
 }
 
