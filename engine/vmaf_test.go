@@ -71,6 +71,32 @@ func TestMisalignedSampleFramesFailClearly(t *testing.T) {
 	}
 }
 
+// A stream-copied sample can hold a packet the decoder drops (open GOP):
+// its decoded frames still line up with the encode, so it's scored.
+func TestUndecodablePacketStillScores(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000)
+	opts, cmds := fakeOptions(t, fakeDefaults())
+	t.Setenv(fakeff.EnvUndecodablePacket, "1")
+	plan := runFake(t, o, n, opts)
+	if j := plan.Jobs[0]; j.Status != EncodeDone {
+		t.Errorf("%s %s", j.Status, j.Note)
+	}
+	if len(vmafCmds(cmds())) == 0 {
+		t.Error("never scored")
+	}
+	counted := false
+	for _, c := range cmds() {
+		if slices.Contains(c, "-count_frames") {
+			counted = true
+		}
+	}
+	if !counted {
+		t.Error("didn't count the decoded frames")
+	}
+}
+
 func TestVMAFModelAndGrainHandling(t *testing.T) {
 	for _, tc := range []struct {
 		name, width string

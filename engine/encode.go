@@ -3119,7 +3119,18 @@ func scoreVMAF(ctx context.Context, v vmafRun) ([]float64, error) {
 		return nil, fmt.Errorf("counting frames: %w", err)
 	}
 	if ne != nr {
-		return nil, fmt.Errorf("%w: the encode has %d frames but the original has %d", errFrameMismatch, ne, nr)
+		// A stream-copied cut can keep a packet the decoder drops, such as
+		// a leading frame that refers to a picture before the cut (open
+		// GOP). The encode never had it, and the score's decode of the
+		// original drops it too, so the frames still line up: count what
+		// the original decodes to before calling it a mismatch.
+		nd, err := frameCount(ctx, v.o.FFprobe, v.ref, v.refStream)
+		if err != nil {
+			return nil, fmt.Errorf("counting frames: %w", err)
+		}
+		if ne != nd {
+			return nil, fmt.Errorf("%w: the encode has %d frames but the original has %d", errFrameMismatch, ne, nd)
+		}
 	}
 	// The log path is relative to the work folder: a Windows drive letter
 	// would break the filter syntax.
@@ -3209,6 +3220,17 @@ var errFrameMismatch = errors.New("frame counts differ")
 func packetCount(ctx context.Context, ffprobe, path string, stream int) (int, error) {
 	out, err := exec.CommandContext(ctx, ffprobe, "-v", "error", "-select_streams", fmt.Sprintf("v:%d", stream), "-count_packets",
 		"-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", path).Output()
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(strings.TrimSpace(strings.Split(strings.TrimSpace(string(out)), "\n")[0]))
+}
+
+// frameCount counts the frames a file's video stream stream decodes to.
+// Slower than packetCount: it decodes the stream.
+func frameCount(ctx context.Context, ffprobe, path string, stream int) (int, error) {
+	out, err := exec.CommandContext(ctx, ffprobe, "-v", "error", "-select_streams", fmt.Sprintf("v:%d", stream), "-count_frames",
+		"-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", path).Output()
 	if err != nil {
 		return 0, err
 	}

@@ -52,13 +52,16 @@ const (
 	EnvSlowExtraMS   = "FAKEFF_SLOW_EXTRA_MS"  // encodes of extra (re-check) samples take this long
 	EnvVMAFDip       = "FAKEFF_VMAF_DIP"       // worst frame is this far below the mean (2)
 	EnvFrameMismatch = "FAKEFF_FRAME_MISMATCH" // "1": encodes have one frame fewer
-	EnvDovi          = "FAKEFF_DOVI"           // Dolby Vision profile of the source
-	EnvMastering     = "FAKEFF_MASTERING"      // "1": first frame has HDR10 metadata
-	EnvOutDuration   = "FAKEFF_OUT_DURATION"   // duration ffprobe reports for encodes
-	EnvOutAudio      = "FAKEFF_OUT_AUDIO"      // audio tracks ffprobe reports for encodes (1)
-	EnvExtraScale    = "FAKEFF_EXTRA_SCALE"    // encodes of extra (re-check) samples are this times the usual size (1)
-	EnvFullVMAFDrop  = "FAKEFF_FULL_VMAF_DROP" // full encodes (not samples) score this much lower (0)
-	EnvFullVMAFFail  = "FAKEFF_FULL_VMAF_FAIL" // "1": scoring a full encode fails
+	// "1": originals have one packet more than they decode to (and than
+	// encodes have).
+	EnvUndecodablePacket = "FAKEFF_UNDECODABLE_PACKET"
+	EnvDovi              = "FAKEFF_DOVI"           // Dolby Vision profile of the source
+	EnvMastering         = "FAKEFF_MASTERING"      // "1": first frame has HDR10 metadata
+	EnvOutDuration       = "FAKEFF_OUT_DURATION"   // duration ffprobe reports for encodes
+	EnvOutAudio          = "FAKEFF_OUT_AUDIO"      // audio tracks ffprobe reports for encodes (1)
+	EnvExtraScale        = "FAKEFF_EXTRA_SCALE"    // encodes of extra (re-check) samples are this times the usual size (1)
+	EnvFullVMAFDrop      = "FAKEFF_FULL_VMAF_DROP" // full encodes (not samples) score this much lower (0)
+	EnvFullVMAFFail      = "FAKEFF_FULL_VMAF_FAIL" // "1": scoring a full encode fails
 	// EnvFullVMAFGrow adds this much to a full encode's drop per CRF below
 	// 40, so a lower CRF can't make up for it (0).
 	EnvFullVMAFGrow = "FAKEFF_FULL_VMAF_GROW"
@@ -94,10 +97,13 @@ func Main(args []string, stdout, stderr io.Writer) int {
 			_ = f.Close()
 		}
 	}
-	if has(args, "-count_packets") {
+	if has(args, "-count_packets") || has(args, "-count_frames") {
 		n := 100
 		if os.Getenv(EnvFrameMismatch) == "1" && isFakeAV1(args[len(args)-1]) {
 			n = 99
+		}
+		if os.Getenv(EnvUndecodablePacket) == "1" && has(args, "-count_packets") && !isFakeAV1(args[len(args)-1]) {
+			n = 101 // a packet the decoder drops
 		}
 		fmt.Fprintln(stdout, n)
 		return 0
