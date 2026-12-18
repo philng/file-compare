@@ -205,8 +205,9 @@ type EncodeOptions struct {
 	MinSizeBytes int64
 	// LeanBitsPerPixel skips files whose bitrate is already low for their
 	// codec, before any samples are encoded: bits per pixel per frame,
-	// for H.264. Other codecs are scaled by how efficient they are (see
-	// codecBitsFactor). 0 turns this off.
+	// for H.264 at 1080p. Other codecs are scaled by how efficient they
+	// are (see codecBitsFactor), and sources above 1080p by their pixel
+	// count (see resolutionBitsFactor). 0 turns this off.
 	LeanBitsPerPixel float64
 	// Batch starts the search of later files of a group (see GroupKey) at
 	// the CRF the group's first file found.
@@ -2271,6 +2272,21 @@ func codecBitsFactor(codec string) float64 {
 	return 0
 }
 
+// resolutionBitsFactor scales LeanBitsPerPixel for sources above 1080p,
+// which need fewer bits per pixel for the same look: by the square root
+// of 1080p's pixel count over theirs (0.5 for 4K, 0.75 for 1440p). 1080p
+// and below: 1. At 4K, 0.049 bits per pixel is about 12 Mbit/s at 30
+// fps, and in 0.4.22's telemetry two 4K files at 0.12 came out at 0.016
+// and 0.033 in AV1 at VMAF 95. A lean 4K file the cutoff misses is still
+// caught after its samples, as not worth encoding.
+func resolutionBitsFactor(info *MediaInfo) float64 {
+	const hd = 1920 * 1080
+	if px := info.Width * info.Height; px > hd {
+		return math.Sqrt(float64(hd) / float64(px))
+	}
+	return 1
+}
+
 // BitsPerPixel is the file's bitrate (all streams, so it errs high) per
 // pixel per frame; 0 when it can't be told.
 func BitsPerPixel(size int64, info *MediaInfo) float64 {
@@ -2290,7 +2306,7 @@ func tooLeanToEncode(o EncodeOptions, size int64, info *MediaInfo) string {
 	if o.MinSizeBytes > 0 && size < o.MinSizeBytes {
 		return fmt.Sprintf("Not worth encoding: only %s (smaller than %s)", HumanSize(size), HumanSize(o.MinSizeBytes))
 	}
-	f := codecBitsFactor(info.Codec)
+	f := codecBitsFactor(info.Codec) * resolutionBitsFactor(info)
 	if bpp := BitsPerPixel(size, info); o.LeanBitsPerPixel > 0 && f > 0 && bpp > 0 && bpp < o.LeanBitsPerPixel*f {
 		return fmt.Sprintf("Not worth encoding: already lean, %s at %.3f bits per pixel (below %.3f)", info.Codec, bpp, o.LeanBitsPerPixel*f)
 	}

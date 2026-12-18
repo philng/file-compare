@@ -231,6 +231,24 @@ func TestTooLeanToEncode(t *testing.T) {
 			t.Errorf("%d bytes %s: %q, want %q", tc.size, tc.codec, got, tc.want)
 		}
 	}
+	// Above 1080p the cutoff is lower: 4K 0.025, 1440p 0.0375. The 4K
+	// file Philip's batch skipped was 0.049; 1080p is unchanged.
+	uhd := &MediaInfo{Codec: "h264", Width: 3840, Height: 2160, FrameRate: 30, Duration: 3600}
+	px := int64(3840 * 2160 * 30 * 3600)
+	o.MinSizeBytes = 0
+	if got := tooLeanToEncode(o, px*49/1000/8, uhd); got != "" {
+		t.Errorf("4K at 0.049 skipped: %q", got)
+	}
+	if got := tooLeanToEncode(o, px*20/1000/8, uhd); !strings.Contains(got, "below 0.025") {
+		t.Errorf("4K at 0.020: %q", got)
+	}
+	qhd := &MediaInfo{Codec: "h264", Width: 2560, Height: 1440, FrameRate: 30, Duration: 3600}
+	if got := tooLeanToEncode(o, int64(2560*1440*30*3600)*30/1000/8, qhd); !strings.Contains(got, "below 0.038") {
+		t.Errorf("1440p at 0.030: %q", got)
+	}
+	if f := resolutionBitsFactor(&MediaInfo{Width: 1280, Height: 720}); f != 1 {
+		t.Errorf("720p factor %g", f)
+	}
 	o.AlwaysEncode = true
 	if got := tooLeanToEncode(o, 1, hd("h264")); got != "" {
 		t.Errorf("always encode: %q", got)
