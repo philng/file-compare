@@ -55,8 +55,22 @@ func TestVMAFSpread(t *testing.T) {
 	if len(sp.Worst) > worstSpots {
 		t.Errorf("%d stretches", len(sp.Worst))
 	}
+	// The profile: ten 10-second windows. 30–40 s holds 10 frames at 80
+	// and 5 at 82 among 50: mean 90.7; 20–30 s has the 70 among 95s.
+	if sp.ProfileSeconds != 10 || len(sp.ProfileVMAF) != 10 || len(sp.ProfileLow) != 10 || len(sp.ProfileFrames) != 10 {
+		t.Fatalf("profile %g s, %d/%d/%d windows", sp.ProfileSeconds, len(sp.ProfileVMAF), len(sp.ProfileLow), len(sp.ProfileFrames))
+	}
+	if sp.ProfileVMAF[3] != 90.7 || sp.ProfileLow[3] != 80 || sp.ProfileFrames[3] != 50 {
+		t.Errorf("window 3: %g, low %g, %d frames", sp.ProfileVMAF[3], sp.ProfileLow[3], sp.ProfileFrames[3])
+	}
+	if sp.ProfileVMAF[2] != 94.5 || sp.ProfileVMAF[1] != 95 || sp.ProfileVMAF[7] != 93.6 {
+		t.Errorf("windows %v", sp.ProfileVMAF)
+	}
+	if len(sp.SampleSpans) != 1 || sp.SampleSpans[0] != [2]float64{65, 75} {
+		t.Errorf("sample spans %v", sp.SampleSpans)
+	}
 	// Without frame numbers or a frame rate, only the percentiles.
-	if sp := vmafSpread(scores, nil, fps, nil); sp.Min != 70 || sp.Worst != nil {
+	if sp := vmafSpread(scores, nil, fps, nil); sp.Min != 70 || sp.Worst != nil || sp.ProfileVMAF != nil {
 		t.Errorf("%+v", sp)
 	}
 	if vmafSpread(nil, nil, fps, nil) != nil {
@@ -141,6 +155,9 @@ func TestTelemetrySourceMachineAndSpread(t *testing.T) {
 	sp := file.CheckSpread
 	if sp == nil || sp.Min > sp.P1 || sp.P1 > sp.P5 || sp.P5 > file.CheckVMAF || len(sp.Worst) == 0 {
 		t.Fatalf("spread %+v (check %.2f)", sp, file.CheckVMAF)
+	}
+	if sp.ProfileSeconds != ProfileSeconds || len(sp.ProfileVMAF) == 0 || len(sp.ProfileVMAF) != len(sp.ProfileFrames) || len(sp.SampleSpans) == 0 {
+		t.Errorf("profile %g s %v, frames %v, sample spans %v", sp.ProfileSeconds, sp.ProfileVMAF, sp.ProfileFrames, sp.SampleSpans)
 	}
 	if w := sp.Worst[0]; w.Start != 0 || w.InSample || w.Min != sp.Min {
 		t.Errorf("worst %+v: the fake's dip is at frame 35 (1.5 s), before any sample", w)
