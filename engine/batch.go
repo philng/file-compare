@@ -354,6 +354,9 @@ func (o EncodeOptions) fingerprint() string {
 func (o EncodeOptions) startFingerprint(info *MediaInfo) string {
 	if info == nil {
 		if o.StartSampleSeconds > 0 {
+			if o.StartSampleMinMinutes > 0 {
+				return fmt.Sprintf(" start=%g from=%gm", o.StartSampleSeconds, o.StartSampleMinMinutes)
+			}
 			return fmt.Sprintf(" start=%g", o.StartSampleSeconds)
 		}
 		return ""

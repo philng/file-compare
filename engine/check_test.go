@@ -696,7 +696,8 @@ func TestStartSampleCountsForItsShare(t *testing.T) {
 	makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000)
 	opts, cmds := fakeOptions(t, fakeDefaults())
 	opts.StartSampleSeconds = DefaultStartSampleSeconds
-	opts.StartMargin = 0 // see TestStartMarginRaisesTheBar
+	opts.StartSampleMinMinutes = 0 // a 100 s clip; see TestShortClipsSkipTheStartSample
+	opts.StartMargin = 0           // see TestStartMarginRaisesTheBar
 	// 100 s: 2 samples of 10 s, plus 10 s at the start scoring 6 lower.
 	// That 10% of the file sets the worst 5% (needs 90: score 96, CRF 28)
 	// and pulls the mean down 0.6.
@@ -737,6 +738,7 @@ func TestStartMarginRaisesTheBar(t *testing.T) {
 		t.Fatalf("default start margin %g", opts.StartMargin)
 	}
 	opts.StartSampleSeconds = DefaultStartSampleSeconds
+	opts.StartSampleMinMinutes = 0 // a 100 s clip
 	// 100 s: samples score 110 - 0.5 × CRF, the start sample 1 lower,
 	// counting for a tenth of the mean. The bar is 96: CRF 27 (96.4), not
 	// CRF 29 (95.4), which passes without the margin.
@@ -871,5 +873,54 @@ func TestFourKAimsHigherWithoutTemporalFilter(t *testing.T) {
 	opts.Target4KPlus = 0
 	if j := runFake(t, o, filepath.Join(base, "n5"), opts).Jobs[0]; j.CRF != 30 || j.TargetVMAF != 0 {
 		t.Errorf("no raise: CRF %d, target %g", j.CRF, j.TargetVMAF)
+	}
+}
+
+// Clips under StartSampleMinMinutes (5 by default) are searched without
+// the start sample; longer files still get it.
+func TestShortClipsSkipTheStartSample(t *testing.T) {
+	if DefaultEncodeOptions().StartSampleMinMinutes != 5 {
+		t.Fatalf("default %g", DefaultEncodeOptions().StartSampleMinMinutes)
+	}
+	o := DefaultEncodeOptions()
+	for _, tc := range []struct {
+		secs float64
+		want bool
+	}{{100, false}, {299, false}, {300, true}, {1800, true}} {
+		if _, ok := o.startSampleSpan(&MediaInfo{Duration: tc.secs}); ok != tc.want {
+			t.Errorf("%g s: start sample %v", tc.secs, ok)
+		}
+	}
+	o.StartSampleMinMinutes = 0
+	if _, ok := o.startSampleSpan(&MediaInfo{Duration: 100}); !ok {
+		t.Error("0 should sample every file's start")
+	}
+	if !strings.Contains(DefaultEncodeOptions().Mode(), "(files from 5 minutes)") {
+		t.Errorf("mode %q", DefaultEncodeOptions().Mode())
+	}
+
+	// End to end: a 100 s clip takes no start sample.
+	for _, tc := range []struct {
+		dur  string
+		want bool
+	}{{"100", false}, {"400", true}} {
+		base := t.TempDir()
+		src, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+		makeVideoFile(t, filepath.Join(src, "a.mkv"), 110, 100000)
+		opts, cmds := fakeOptions(t, fakeDefaults())
+		opts.StartSampleSeconds, opts.StartSampleMinMinutes = DefaultStartSampleSeconds, DefaultStartSampleMinMinutes
+		t.Setenv(fakeff.EnvDuration, tc.dur)
+		if j := runFake(t, src, n, opts).Jobs[0]; j.Status != EncodeDone {
+			t.Fatalf("%s s: %s %s", tc.dur, j.Status, j.Note)
+		}
+		took := false
+		for _, c := range cmds() {
+			if strings.HasSuffix(c[len(c)-1], "start.mkv") {
+				took = true
+			}
+		}
+		if took != tc.want {
+			t.Errorf("%s s: start sample taken %v", tc.dur, took)
+		}
 	}
 }
