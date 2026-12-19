@@ -876,13 +876,20 @@ func TestFourKAimsHigherWithoutTemporalFilter(t *testing.T) {
 	}
 }
 
-// Clips under StartSampleMinMinutes (5 by default) are searched without
-// the start sample; longer files still get it.
+// Every sampled file gets the start sample by default; with
+// StartSampleMinMinutes set, clips under it are searched without one.
 func TestShortClipsSkipTheStartSample(t *testing.T) {
-	if DefaultEncodeOptions().StartSampleMinMinutes != 5 {
+	if DefaultEncodeOptions().StartSampleMinMinutes != 0 {
 		t.Fatalf("default %g", DefaultEncodeOptions().StartSampleMinMinutes)
 	}
+	if _, ok := DefaultEncodeOptions().startSampleSpan(&MediaInfo{Duration: 100}); !ok {
+		t.Error("by default a 100 s clip should get a start sample")
+	}
+	if strings.Contains(DefaultEncodeOptions().Mode(), "files from") {
+		t.Errorf("mode %q", DefaultEncodeOptions().Mode())
+	}
 	o := DefaultEncodeOptions()
+	o.StartSampleMinMinutes = 5
 	for _, tc := range []struct {
 		secs float64
 		want bool
@@ -891,15 +898,11 @@ func TestShortClipsSkipTheStartSample(t *testing.T) {
 			t.Errorf("%g s: start sample %v", tc.secs, ok)
 		}
 	}
-	o.StartSampleMinMinutes = 0
-	if _, ok := o.startSampleSpan(&MediaInfo{Duration: 100}); !ok {
-		t.Error("0 should sample every file's start")
-	}
-	if !strings.Contains(DefaultEncodeOptions().Mode(), "(files from 5 minutes)") {
-		t.Errorf("mode %q", DefaultEncodeOptions().Mode())
+	if !strings.Contains(o.Mode(), "(files from 5 minutes)") {
+		t.Errorf("mode %q", o.Mode())
 	}
 
-	// End to end: a 100 s clip takes no start sample.
+	// End to end, set to 5: a 100 s clip takes no start sample.
 	for _, tc := range []struct {
 		dur  string
 		want bool
@@ -908,7 +911,7 @@ func TestShortClipsSkipTheStartSample(t *testing.T) {
 		src, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 		makeVideoFile(t, filepath.Join(src, "a.mkv"), 110, 100000)
 		opts, cmds := fakeOptions(t, fakeDefaults())
-		opts.StartSampleSeconds, opts.StartSampleMinMinutes = DefaultStartSampleSeconds, DefaultStartSampleMinMinutes
+		opts.StartSampleSeconds, opts.StartSampleMinMinutes = DefaultStartSampleSeconds, 5
 		t.Setenv(fakeff.EnvDuration, tc.dur)
 		if j := runFake(t, src, n, opts).Jobs[0]; j.Status != EncodeDone {
 			t.Fatalf("%s s: %s %s", tc.dur, j.Status, j.Note)

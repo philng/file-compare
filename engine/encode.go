@@ -186,10 +186,12 @@ type EncodeOptions struct {
 	// left out of the prediction.
 	StartSampleSeconds float64
 	// StartSampleMinMinutes leaves the start sample out for files shorter
-	// than this (0: every sampled file gets one). It is a third of each
-	// try's encoding with the usual 2 × 10 s samples, and in 0.4.23's
-	// telemetry the search was 47% of the time of clips under 2 minutes,
-	// while a redo of a short clip costs only minutes. 5 by default.
+	// than this (0, the default: every sampled file gets one). It is a
+	// third of each try's encoding with the usual 2 × 10 s samples. 0.4.25
+	// left it out under 5 minutes: in 0.4.26's telemetry that cut the
+	// search of short clips from 3.3 to 2.4 minutes, but redos rose from 1
+	// in 42 clips to 6 in 36, costing twice the time saved, and 5 of the 6
+	// had their weakest 10 s in the first 30 s.
 	StartSampleMinMinutes float64
 	// MaxSampleShare caps a file's samples at this share of its running
 	// time (0: no cap), so a short file isn't searched on a large part
@@ -330,7 +332,7 @@ const DefaultMaxSampleShare = 0.12
 const DefaultStartSampleSeconds = 10.0
 
 // DefaultStartSampleMinMinutes is the default StartSampleMinMinutes.
-const DefaultStartSampleMinMinutes = 5.0
+const DefaultStartSampleMinMinutes = 0.0
 
 // startSampleSpan is where the start sample sits in a file, [start, end)
 // in seconds; ok is false when there is none (off, or a file sampled
