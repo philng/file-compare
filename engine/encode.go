@@ -185,6 +185,12 @@ type EncodeOptions struct {
 	// it pulls the mean little but shows in the worst 5%, and its size is
 	// left out of the prediction.
 	StartSampleSeconds float64
+	// StartSampleMinMinutes leaves the start sample out for files shorter
+	// than this (0: every sampled file gets one). It is a third of each
+	// try's encoding with the usual 2 × 10 s samples, and in 0.4.23's
+	// telemetry the search was 47% of the time of clips under 2 minutes,
+	// while a redo of a short clip costs only minutes. 5 by default.
+	StartSampleMinMinutes float64
 	// MaxSampleShare caps a file's samples at this share of its running
 	// time (0: no cap), so a short file isn't searched on a large part
 	// of itself: each sample is shortened, down to MinSampleSeconds, and
@@ -241,7 +247,7 @@ func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 		CloseEnoughVMAF: 0.5, CloseEnoughLow: 1.5, SearchAim: 0.3, SpreadMargin: DefaultSpreadMargin, StartMargin: DefaultStartMargin, MaxEncodeRatio: 4, EncodeRatioPerGB: 2,
 		LeanBitsPerPixel: 0.05,
 		FilmGrain:        8, TemporalFilter: true, Target4KPlus: 2, KeyframeSeconds: 10,
-		Samples: 2, SampleSeconds: DefaultSampleSeconds, SampleEveryMinutes: DefaultSampleEveryMinutes, NearMissVMAF: 0.25, NearMissLow: 1, NearMissMinutes: 30, StartSampleSeconds: DefaultStartSampleSeconds, MaxSampleShare: DefaultMaxSampleShare, ThresholdPercent: DefaultThresholdPercent, Batch: true,
+		Samples: 2, SampleSeconds: DefaultSampleSeconds, SampleEveryMinutes: DefaultSampleEveryMinutes, NearMissVMAF: 0.25, NearMissLow: 1, NearMissMinutes: 30, StartSampleSeconds: DefaultStartSampleSeconds, StartSampleMinMinutes: DefaultStartSampleMinMinutes, MaxSampleShare: DefaultMaxSampleShare, ThresholdPercent: DefaultThresholdPercent, Batch: true,
 		CheckEvery: DefaultCheckEvery,
 	}
 	switch p {
@@ -284,6 +290,8 @@ func (o EncodeOptions) validate() error {
 		return errors.New("the close-enough margin must be zero or positive")
 	case o.StartSampleSeconds < 0:
 		return errors.New("the start sample's length must be zero (off) or positive")
+	case o.StartSampleMinMinutes < 0:
+		return errors.New("the start sample's minimum running time must be zero or positive")
 	case o.SpreadMargin < 0:
 		return errors.New("the spread margin must be zero or positive")
 	case o.NearMissVMAF < 0 || o.NearMissLow < 0 || o.NearMissMinutes < 0:
@@ -321,11 +329,15 @@ const DefaultMaxSampleShare = 0.12
 // DefaultStartSampleSeconds is the default StartSampleSeconds.
 const DefaultStartSampleSeconds = 10.0
 
+// DefaultStartSampleMinMinutes is the default StartSampleMinMinutes.
+const DefaultStartSampleMinMinutes = 5.0
+
 // startSampleSpan is where the start sample sits in a file, [start, end)
 // in seconds; ok is false when there is none (off, or a file sampled
 // whole).
 func (o EncodeOptions) startSampleSpan(info *MediaInfo) (span [2]float64, ok bool) {
-	if o.StartSampleSeconds <= 0 || info == nil || info.Duration <= 0 || wholeFileSample(o, info) {
+	if o.StartSampleSeconds <= 0 || info == nil || info.Duration <= 0 || wholeFileSample(o, info) ||
+		info.Duration < o.StartSampleMinMinutes*60 {
 		return span, false
 	}
 	return [2]float64{0, math.Min(o.StartSampleSeconds, info.Duration)}, true
@@ -423,6 +435,9 @@ func (o EncodeOptions) Mode() string {
 		}
 		if o.StartMargin > 0 && o.StartSampleSeconds > 0 {
 			m += fmt.Sprintf(" and %g× how far the start sample trails them", o.StartMargin)
+			if o.StartSampleMinMinutes > 0 {
+				m += fmt.Sprintf(" (files from %g minutes)", o.StartSampleMinMinutes)
+			}
 		}
 		if o.SearchAim > 0 {
 			m += fmt.Sprintf(", search aiming for VMAF %g", o.TargetVMAF+o.SearchAim)
