@@ -203,7 +203,22 @@ type VMAFSpread struct {
 	Median float64 `json:"median"`
 	// Worst are the worst stretches of the file, worst first.
 	Worst []WorstSpot `json:"worst,omitempty"`
+	// The profile: the whole file in windows of ProfileSeconds, in order
+	// (window i starts at i × ProfileSeconds). ProfileVMAF is each
+	// window's mean, ProfileLow its worst 5% and ProfileFrames how many
+	// of its frames were scored (0: none, its scores are 0). With
+	// SampleSpans, where the search's samples sat ([start, end) in
+	// seconds), it lets a replay try other sample counts and spots
+	// against the whole file without encoding anything.
+	ProfileSeconds float64      `json:"profile_seconds,omitempty"`
+	ProfileVMAF    []float64    `json:"profile_vmaf,omitempty"`
+	ProfileLow     []float64    `json:"profile_low,omitempty"`
+	ProfileFrames  []int        `json:"profile_frames,omitempty"`
+	SampleSpans    [][2]float64 `json:"sample_spans,omitempty"`
 }
+
+// ProfileSeconds is the window length of VMAFSpread's profile.
+const ProfileSeconds = 10.0
 
 // WorstSpot is a stretch of WorstSpotSeconds where the finished file
 // scores worst.
@@ -235,6 +250,10 @@ func vmafSpread(scores []float64, frames []int, fps float64, spans [][2]float64)
 		Median: round2(percentile(scores, 50))}
 	if fps <= 0 || len(frames) != len(scores) {
 		return sp
+	}
+	sp.profile(scores, frames, fps)
+	for _, s := range spans {
+		sp.SampleSpans = append(sp.SampleSpans, [2]float64{round2(s[0]), round2(s[1])})
 	}
 	type win struct {
 		start    float64
@@ -288,6 +307,34 @@ func vmafSpread(scores []float64, frames []int, fps float64, spans [][2]float64)
 		sp.Worst = append(sp.Worst, WorstSpot{Start: w.start, VMAF: round2(w.sum / float64(w.n)), Min: round2(w.min), InSample: in})
 	}
 	return sp
+}
+
+// profile fills in the ProfileSeconds windows from the frame scores.
+func (sp *VMAFSpread) profile(scores []float64, frames []int, fps float64) {
+	var byWin [][]float64
+	for i, f := range frames {
+		k := int(float64(f) / fps / ProfileSeconds)
+		if k < 0 {
+			continue
+		}
+		for len(byWin) <= k {
+			byWin = append(byWin, nil)
+		}
+		byWin[k] = append(byWin[k], scores[i])
+	}
+	if len(byWin) == 0 {
+		return
+	}
+	sp.ProfileSeconds = ProfileSeconds
+	sp.ProfileVMAF = make([]float64, len(byWin))
+	sp.ProfileLow = make([]float64, len(byWin))
+	sp.ProfileFrames = make([]int, len(byWin))
+	for k, v := range byWin {
+		if len(v) == 0 {
+			continue
+		}
+		sp.ProfileVMAF[k], sp.ProfileLow[k], sp.ProfileFrames[k] = round2(mean(v)), round2(percentile(v, 5)), len(v)
+	}
 }
 
 func slicesMin(v []float64) float64 {
