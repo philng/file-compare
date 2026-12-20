@@ -237,8 +237,10 @@ func TestEncodeSkipsFilesThatWouldLose(t *testing.T) {
 	ff, _ := fakeFF(t)
 	t.Setenv(fakeff.EnvVMAFBase, "101") // VMAF 93 at CRF 16: 88% of the original, a 13.6% margin
 
+	// Close enough off: coming down from the 1080p start (37), it would
+	// stop at 15 (VMAF 93.5), and this is about the size at 16.
 	var stdout, stderr bytes.Buffer
-	if code := run(append(append([]string{"encode", o, n}, tiny...), ff...), &stdout, &stderr); code != 0 {
+	if code := run(append(append([]string{"encode", "-close-enough-vmaf", "0", o, n}, tiny...), ff...), &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr.String())
 	}
 	s := stdout.String()

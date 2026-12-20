@@ -32,6 +32,9 @@ func worthRun(t *testing.T, extraScale string, edit func(*EncodeOptions)) (*Enco
 	opts, cmds := fakeOptions(t, fakeDefaults())
 	t.Setenv(fakeff.EnvVMAFBase, "103")
 	t.Setenv(fakeff.EnvExtraScale, extraScale)
+	// Coming down from the 1080p start (37), close enough would stop at
+	// 15 (VMAF 95.5); these tests are about the size at 16.
+	opts.CloseEnoughVMAF = 0
 	if edit != nil {
 		edit(&opts)
 	}
@@ -65,6 +68,7 @@ func TestCloseCallRecheckedAndConfirmed(t *testing.T) {
 
 	// The re-check is cached: running again doesn't sample again.
 	opts, cmds2 := fakeOptions(t, fakeDefaults())
+	opts.CloseEnoughVMAF = 0 // the same settings as the first run
 	plan, _ := BuildEncodePlan(filepath.Join(filepath.Dir(n), "o"), n, "", opts)
 	if err := RunEncode(context.Background(), plan, EncodeRunOptions{}); err != nil {
 		t.Fatal(err)
