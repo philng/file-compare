@@ -66,11 +66,24 @@ func TestSearchOnCurvedScores(t *testing.T) {
 			if len(tries) > 4 {
 				t.Errorf("real scores: %d tries %v", len(tries), tries)
 			}
-			// Starting where a 1080p search now starts.
-			if crf, tries := simSearch(t, o, SearchStartCRF(&MediaInfo{Width: 1920}), cv.mean, cv.low); crf != want || len(tries) > 3 {
-				t.Errorf("real scores from 22: CRF %d, tries %v", crf, tries)
+			// From the 1080p start (37), this old file, which settles at
+			// 19, is far away and still takes no more tries.
+			start := SearchStartCRF(&MediaInfo{Width: 1920, Height: 1080})
+			if crf, tries := simSearch(t, o, start, cv.mean, cv.low); crf != want || len(tries) > 4 {
+				t.Errorf("real scores from %d: CRF %d, tries %v", start, crf, tries)
+			}
+			// The same curve moved to settle near 38, where 1080p files
+			// settled in the telemetry up to 0.4.27, takes at most 3 from
+			// the 1080p start, where it took more from the old start of 22.
+			const shift = 19
+			mean := func(c float64) float64 { return cv.mean(c - shift) }
+			low := func(c float64) float64 { return cv.low(c - shift) }
+			fromNew, newTries := simSearch(t, o, start, mean, low)
+			fromOld, oldTries := simSearch(t, o, 22, mean, low)
+			if fromNew != want+shift || fromOld != want+shift || len(newTries) > 3 || len(newTries) >= len(oldTries) {
+				t.Errorf("shifted real scores: from %d CRF %d %v, from 22 CRF %d %v, want CRF %d", start, fromNew, newTries, fromOld, oldTries, want+shift)
 			} else {
-				t.Logf("real scores from 22: %v", tries)
+				t.Logf("shifted real scores: from %d %v, from 22 %v", start, newTries, oldTries)
 			}
 		}
 		total += len(tries)

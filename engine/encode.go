@@ -2630,21 +2630,30 @@ func upscaleBox(w, h int) (string, bool) {
 }
 
 // SearchStartCRF is the CRF the quality search tries first for a video
-// of this size: about where SVT-AV1 reaches VMAF 94–95 on typical
-// material. Sources under 1080p are scored upscaled to 1080p, which
-// needs a lower CRF; 4K is scored with the 4K model, which allows a
-// higher one. Width is used so that letterboxed films (1920×800) count as
-// 1080p.
+// of this size: about where files of its resolution class (see
+// ResolutionClass) settled in the telemetry up to 0.4.27, rounded down a
+// little. Medians of the final CRF there: SD 24.5 (6 files), 720p 32
+// (31), 1080p 38 (250, middle half 34–41), 4K 45–51 (2). 1440p had no
+// files, so it sits just above 1080p. The class goes by the long and
+// short sides, so a portrait 1080×1920 clip counts as 1080p, and a
+// letterboxed 1920×800 film too. Until 0.4.28 the start went by width
+// alone (20 up to 1280 wide, 22 to 2560, else 27): 1080p files that
+// started at 20 or 22 ended at a median of 36–41, none within 3.
 func SearchStartCRF(info *MediaInfo) int {
-	switch {
-	case info == nil || info.Width <= 0:
-		return 22
-	case info.Width <= 1280:
-		return 20
-	case info.Width <= 2560:
-		return 22
-	default:
-		return 27
+	if info == nil {
+		return 37
+	}
+	switch ResolutionClass(info.Width, info.Height) {
+	case "SD":
+		return 24
+	case "720p":
+		return 32
+	case "1440p":
+		return 38
+	case "4K":
+		return 45
+	default: // 1080p, unknown
+		return 37
 	}
 }
 

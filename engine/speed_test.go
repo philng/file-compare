@@ -254,7 +254,9 @@ func TestRemaining(t *testing.T) {
 
 func TestSearchStartCRFByResolution(t *testing.T) {
 	for _, c := range []struct{ w, h, want int }{
-		{720, 480, 20}, {1280, 720, 20}, {1920, 1080, 22}, {1920, 800, 22}, {2560, 1440, 22}, {3840, 2160, 27}, {3840, 1600, 27}, {0, 0, 22},
+		{720, 480, 24}, {480, 854, 24}, {1280, 720, 32}, {720, 1280, 32},
+		{1920, 1080, 37}, {1920, 800, 37}, {1080, 1920, 37}, {1080, 1350, 37},
+		{2560, 1440, 38}, {3840, 2160, 45}, {3840, 1600, 45}, {2160, 3840, 45}, {0, 0, 37},
 	} {
 		if got := SearchStartCRF(&MediaInfo{Width: c.w, Height: c.h}); got != c.want {
 			t.Errorf("%dx%d: %d, want %d", c.w, c.h, got, c.want)
@@ -263,7 +265,7 @@ func TestSearchStartCRFByResolution(t *testing.T) {
 	// The search starts there for each size.
 	base := t.TempDir()
 	opts, cmds := fakeOptions(t, searchDefaults())
-	for _, w := range []struct{ w, h string }{{"1280", "720"}, {"3840", "2160"}} {
+	for _, w := range []struct{ w, h string }{{"1280", "720"}, {"1080", "1920"}, {"3840", "2160"}} {
 		t.Setenv(fakeff.EnvWidth, w.w)
 		t.Setenv(fakeff.EnvHeight, w.h)
 		f := filepath.Join(base, w.w, "a.mkv")
@@ -279,7 +281,8 @@ func TestSearchStartCRFByResolution(t *testing.T) {
 		}
 		want, _ := strconv.Atoi(first)
 		w2, _ := strconv.Atoi(w.w)
-		if want != SearchStartCRF(&MediaInfo{Width: w2}) {
+		h2, _ := strconv.Atoi(w.h)
+		if want != SearchStartCRF(&MediaInfo{Width: w2, Height: h2}) {
 			t.Errorf("%s wide: first CRF %s", w.w, first)
 		}
 	}
