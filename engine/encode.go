@@ -2695,6 +2695,7 @@ func (s *searcher) guess(lo, hi, same int, lastPassed bool) (int, string) {
 	// to find on it.
 	var a, b int
 	aim := 0.0
+	side := "all failed so far: aiming lower, for a pass"
 	switch {
 	case pass >= 0 && fail >= 0:
 		sa, sb := s.slack(s.tried[pass]), s.slack(s.tried[fail])
@@ -2716,6 +2717,7 @@ func (s *searcher) guess(lo, hi, same int, lastPassed bool) (int, string) {
 			fmt.Sprintf("interpolated between CRF %d ✓ and %d ✗", pass, fail)
 	case fail < 0: // all passed: look higher, aiming for a fail
 		aim = s.o.SearchAim - bracketAim
+		side = "all passed so far: aiming higher, for a fail"
 		if len(crfs) >= 2 {
 			a, b = crfs[len(crfs)-2], crfs[len(crfs)-1]
 		} else {
@@ -2728,10 +2730,6 @@ func (s *searcher) guess(lo, hi, same int, lastPassed bool) (int, string) {
 		} else {
 			a, b = crfs[0], -1
 		}
-	}
-	side := "all passed so far: aiming higher, for a fail"
-	if aim > 0 {
-		side = "all failed so far: aiming lower, for a pass"
 	}
 	sa := s.slack(s.tried[a])
 	if b < 0 {
