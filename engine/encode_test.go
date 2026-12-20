@@ -806,3 +806,33 @@ func TestLongFileGetsMoreSamples(t *testing.T) {
 		t.Errorf("samples at %v, want %v", at, want)
 	}
 }
+
+// Every AV1 encode, sample or whole file, passes each decoded frame
+// through with its timestamp, so a variable-frame-rate source keeps all
+// its frames and the encode lines up with the original.
+func TestEncodesKeepEveryFrame(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000)
+	opts, cmds := fakeOptions(t, fakeDefaults())
+	opts.AlwaysEncode = true
+	if j := runFake(t, o, n, opts).Jobs[0]; j.Status != EncodeDone {
+		t.Fatalf("%s %s", j.Status, j.Note)
+	}
+	encodes := 0
+	for _, c := range cmds() {
+		if argValue(c, "-c:v") != "libsvtav1" {
+			continue
+		}
+		encodes++
+		if argValue(c, "-fps_mode") != "passthrough" {
+			t.Errorf("encode without -fps_mode passthrough: %v", c)
+		}
+		if i, j := slices.Index(c, "-fps_mode"), slices.Index(c, "-i"); i < j {
+			t.Errorf("-fps_mode before the input, where it does nothing: %v", c)
+		}
+	}
+	if encodes < 2 {
+		t.Errorf("%d encodes", encodes)
+	}
+}

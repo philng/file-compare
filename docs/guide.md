@@ -165,7 +165,7 @@ Estimates are cheap to repeat with other settings: the CRFs measured before are 
 
 `--clips` (`v` in the app) also saves the darkest and the busiest 10 seconds of each tested file into `New/filecompare-clips/`, as the original and as the AV1 encode (a file under 15 seconds is saved whole), e.g. `film-dark-original.mkv` and `film-dark-av1.mkv`. When one scene is both the darkest and the busiest, it's the hardest case anyway, so it's saved once as `film-dark+busy-…`. Those are the scenes where VMAF is least reliable: banding in dark gradients, and grain and fine texture in busy scenes. A minute on your TV tells you more than the score. Comparing and encoding ignore that folder.
 
-Any option overrides the preset, e.g. `--preset small --speed 5`. The settings saved in the app are the starting point: the preset chosen there and every change from it. `--preset` with another preset starts from that preset's own values instead. Audio, subtitles, chapters and HDR colour information are kept, and keyframes are placed every 10 seconds.
+Any option overrides the preset, e.g. `--preset small --speed 5`. The settings saved in the app are the starting point: the preset chosen there and every change from it. `--preset` with another preset starts from that preset's own values instead. Audio, subtitles, chapters and HDR colour information are kept, and keyframes are placed every 10 seconds. Every frame is kept with its own timestamp, so variable-frame-rate sources (phone and screen recordings) keep all their frames; until 0.4.28 ffmpeg could drop some of them, and the file failed with "frame counts differ".
 
 | Option | Meaning |
 | --- | --- |

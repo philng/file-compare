@@ -1899,7 +1899,13 @@ func videoArgs(o EncodeOptions, info *MediaInfo, crf, grain int) []string {
 	if info.ContentLight != "" {
 		params += ":content-light=" + info.ContentLight
 	}
-	args := []string{"-c:v", "libsvtav1", "-preset", strconv.Itoa(o.Preset), "-crf", strconv.Itoa(crf),
+	// Every decoded frame goes to the encoder with its own timestamp:
+	// ffmpeg's default (vfr into MKV) may drop frames of a variable-frame-
+	// rate source, such as a phone or screen recording, and the encode
+	// then can't be lined up with the original to score it (in 0.4.27's
+	// telemetry 19 of 82 phone clips failed so, at 1 to 43 frames short
+	// of a 10 s sample).
+	args := []string{"-fps_mode", "passthrough", "-c:v", "libsvtav1", "-preset", strconv.Itoa(o.Preset), "-crf", strconv.Itoa(crf),
 		"-pix_fmt", "yuv420p10le", "-g", strconv.Itoa(gop), "-svtav1-params", params}
 	// Keep the colour description, which HDR depends on.
 	if info.ColorPrimaries != "" {
