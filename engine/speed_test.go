@@ -378,3 +378,24 @@ func TestTestedFileLine(t *testing.T) {
 		t.Error("a file not probed got a line")
 	}
 }
+
+// With every try passing, the reason says so, whatever the search's aim
+// (it once read "all failed so far" when SearchAim exceeded bracketAim).
+func TestGuessReasonWhenAllPass(t *testing.T) {
+	o := DefaultEncodeOptions()
+	if o.SearchAim <= bracketAim {
+		t.Fatalf("test needs SearchAim %g above bracketAim %g", o.SearchAim, bracketAim)
+	}
+	s := &searcher{o: o, tried: map[int]sampleResult{20: {vmaf: 96.5, low: 93}}}
+	if crf, why := s.guess(21, o.MaxCRF, 0, true); crf <= 20 || !strings.HasPrefix(why, "all passed so far: aiming higher") {
+		t.Errorf("one pass: CRF %d, %q", crf, why)
+	}
+	s.tried[22] = sampleResult{vmaf: 96.1, low: 92.5}
+	if _, why := s.guess(23, o.MaxCRF, 0, true); !strings.HasPrefix(why, "all passed so far: aiming higher") {
+		t.Errorf("two passes: %q", why)
+	}
+	s.tried = map[int]sampleResult{40: {vmaf: 90, low: 86}}
+	if crf, why := s.guess(o.MinCRF, 39, 0, false); crf >= 40 || !strings.HasPrefix(why, "all failed so far: aiming lower") {
+		t.Errorf("one fail: CRF %d, %q", crf, why)
+	}
+}
