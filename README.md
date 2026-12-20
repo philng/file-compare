@@ -32,7 +32,7 @@ It downloads a static ffmpeg (roughly 100 MB), checks it and keeps it in filecom
 
 You need three folders: **Original** (your current videos), **New** (the AV1 versions) and **Output** (where the keepers go).
 
-1. **Open the app** and pick the three folders. `tab` completes a folder name, `→`/`←` open a folder or go up, `enter` chooses.
+1. **Open the app** and pick the three folders, or press `ctrl+t` to pick only Original and have `<Original>-encoded` and `<Original>-merged` made beside it. `tab` completes a folder name, `→`/`←` open a folder or go up, `enter` chooses.
 
    ```sh
    filecompare

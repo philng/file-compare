@@ -14,9 +14,12 @@ import (
 
 // Settings are the values remembered between runs.
 type Settings struct {
-	Original         string  `json:"original,omitempty"`
-	New              string  `json:"new,omitempty"`
-	Output           string  `json:"output,omitempty"`
+	Original string `json:"original,omitempty"`
+	New      string `json:"new,omitempty"`
+	Output   string `json:"output,omitempty"`
+	// AutoFolders means only Original is chosen, and New and Output are
+	// made beside it as <Original>-encoded and <Original>-merged.
+	AutoFolders      bool    `json:"auto_folders,omitempty"`
 	ThresholdPercent float64 `json:"threshold_percent,omitempty"`
 	IncludeMissing   bool    `json:"include_missing,omitempty"`
 	// Encode screen choices.

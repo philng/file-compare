@@ -15,8 +15,11 @@ Run `filecompare` with no arguments.
    | `→` / `←` | open it / go up one folder |
    | `enter` | choose this folder |
    | `esc` | back a step |
+   | `ctrl+t` | on the Original step: choose only Original, or all three |
 
    It remembers the folders you used last time.
+
+   **Only the Original folder.** Press `ctrl+t` on the first step to choose just the Original folder. The New and Output folders are then made beside it, named after it: choosing `/media/Movies` creates `/media/Movies-encoded` (New, for the AV1 copies) and `/media/Movies-merged` (Output, the kept files), and `enter` goes straight to the preview. The picker shows both paths before you choose. `ctrl+t` again goes back to choosing all three, and the app remembers which way you chose. Folders given on the command line always mean all three.
 
 2. **Check the preview.** Every file is listed with which copy will be kept, its original size, its AV1 size, and how much smaller the AV1 is (Compression). The line below the table totals what the whole run saves.
 

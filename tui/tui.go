@@ -9,6 +9,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -63,6 +65,25 @@ var stepTitles = [...]string{
 	stepOutput:   "Step 3 of 3 · Choose the Output folder (kept files are moved here)",
 }
 
+// autoFolderTitle replaces the step titles when the New and Output folders
+// are made from the Original folder's name.
+const autoFolderTitle = "Choose the Original folder · Encoded and Merged folders are made beside it"
+
+// Suffixes of the folders made beside the Original folder when only it is
+// chosen: New (encoded AV1 copies) and Output (the merged library).
+const (
+	EncodedSuffix = "-encoded"
+	MergedSuffix  = "-merged"
+)
+
+// AutoFolders returns the New (encoded) and Output (merged) folders that
+// sit beside original: /media/Movies gives /media/Movies-encoded and
+// /media/Movies-merged.
+func AutoFolders(original string) (encoded, merged string) {
+	o := filepath.Clean(original)
+	return o + EncodedSuffix, o + MergedSuffix
+}
+
 // Config sets up the UI. Empty folders fall back to the remembered ones.
 type Config struct {
 	Original, New, Output string
@@ -115,7 +136,12 @@ type Model struct {
 
 	dirs   [3]string
 	picker picker
-	opts   engine.Options
+	// autoFolders means only the Original folder is chosen; New and Output
+	// are made beside it (AutoFolders). ctrl+t on the first picker toggles it.
+	autoFolders bool
+	// folderErr is why the Encoded or Merged folder could not be made.
+	folderErr string
+	opts      engine.Options
 
 	plan    *engine.Plan
 	planErr error
@@ -163,6 +189,9 @@ func New(cfg Config) Model {
 	if saved.IncludeMissing {
 		m.opts.IncludeMissing = true
 	}
+	// Folders given explicitly (the CLI's ORIGINAL NEW OUTPUT) mean three
+	// folders, whatever was remembered.
+	m.autoFolders = saved.AutoFolders && cfg.New == "" && cfg.Output == ""
 	m.width, m.height = 100, 30
 	m.bar = progress.New(progress.WithDefaultBlend(), progress.WithWidth(50))
 	m.fileBar = progress.New(progress.WithDefaultBlend(), progress.WithWidth(50))
@@ -181,9 +210,32 @@ func (m *Model) gotoPicker(s step) {
 	m.picker = newPicker(m.dirs[s], s != stepOutput)
 }
 
+// lastPicker is the folder picker before the preview: Output, or Original
+// when the other two are made from it.
+func (m Model) lastPicker() step {
+	if m.autoFolders {
+		return stepOriginal
+	}
+	return stepOutput
+}
+
+// makeAutoFolders sets New and Output from the Original folder and creates
+// both. Neither may already exist as a file.
+func (m *Model) makeAutoFolders() error {
+	m.folderErr = ""
+	enc, merged := AutoFolders(m.dirs[0])
+	for _, d := range []string{enc, merged} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return fmt.Errorf("could not create %s: %w", d, err)
+		}
+	}
+	m.dirs[1], m.dirs[2] = enc, merged
+	return nil
+}
+
 func (m *Model) save() {
 	s := settings.Settings{
-		Original: m.dirs[0], New: m.dirs[1], Output: m.dirs[2],
+		Original: m.dirs[0], New: m.dirs[1], Output: m.dirs[2], AutoFolders: m.autoFolders,
 		ThresholdPercent: m.opts.ThresholdPercent, IncludeMissing: m.opts.IncludeMissing,
 	}
 	s.SetEncode(m.enc.preset, m.enc.opts)
@@ -319,6 +371,11 @@ func (m Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	switch m.step {
 	case stepOriginal, stepNew, stepOutput:
+		if key == "ctrl+t" && m.step == stepOriginal {
+			m.autoFolders, m.folderErr = !m.autoFolders, ""
+			m.save()
+			return m, nil
+		}
 		if key == "esc" {
 			if m.step > stepOriginal {
 				m.dirs[m.step] = m.picker.value()
@@ -333,6 +390,15 @@ func (m Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 		m.dirs[m.step] = m.picker.value()
+		if m.autoFolders {
+			if err := m.makeAutoFolders(); err != nil {
+				m.folderErr = err.Error()
+				return m, nil
+			}
+			m.save()
+			m.step, m.plan, m.planErr, m.confirm = stepPreview, nil, nil, false
+			return m, m.buildPlan()
+		}
 		m.save()
 		if m.step < stepOutput {
 			m.gotoPicker(m.step + 1)
@@ -354,7 +420,7 @@ func (m Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.quitting = true
 			return m, tea.Quit
 		case "esc":
-			m.gotoPicker(stepOutput)
+			m.gotoPicker(m.lastPicker())
 			return m, nil
 		}
 		if m.plan == nil {
@@ -644,11 +710,24 @@ func (m Model) render() string {
 	b.WriteString(titleStyle.Render(m.appName()) + dimStyle.Render("  keep the smaller of each original / AV1 pair") + "\n\n")
 	switch m.step {
 	case stepOriginal, stepNew, stepOutput:
-		b.WriteString(titleStyle.Render(stepTitles[m.step]) + "\n")
+		if m.autoFolders {
+			b.WriteString(titleStyle.Render(autoFolderTitle) + "\n")
+			enc, merged := AutoFolders(m.picker.value())
+			if m.picker.value() == "" {
+				enc, merged = "–", "–"
+			}
+			b.WriteString(dimStyle.Render("  Encoded (New):     ") + enc + "\n")
+			b.WriteString(dimStyle.Render("  Merged (Output):   ") + merged + "\n")
+		} else {
+			b.WriteString(titleStyle.Render(stepTitles[m.step]) + "\n")
+		}
 		for s := stepOriginal; s < m.step; s++ {
 			b.WriteString(dimStyle.Render("  ✓ "+[]string{"Original", "New", "Output"}[s]+": ") + m.dirs[s] + "\n")
 		}
 		b.WriteString("\n" + m.picker.view() + "\n")
+		if m.folderErr != "" {
+			b.WriteString(errStyle.Render("  "+m.folderErr) + "\n\n")
+		}
 		back := "esc"
 		if m.step == stepOriginal {
 			back = ""
@@ -656,6 +735,13 @@ func (m Model) render() string {
 		pairs := []string{"enter", "choose", "tab", "complete", "↑↓", "select", "→", "open", "←", "up a folder"}
 		if back != "" {
 			pairs = append(pairs, "esc", "back")
+		}
+		if m.step == stepOriginal {
+			if m.autoFolders {
+				pairs = append(pairs, "ctrl+t", "choose all 3 folders")
+			} else {
+				pairs = append(pairs, "ctrl+t", "make Encoded and Merged from Original")
+			}
 		}
 		pairs = append(pairs, "ctrl+c", "quit")
 		b.WriteString(help(pairs...))
