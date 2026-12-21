@@ -877,6 +877,12 @@ section.ver h2.vh{border:0;font-size:1.4rem;margin-top:2rem}
 .run.paused{border-color:#9e6a03;background:#3b2e00;color:#f0d68a}.run form{margin:0}
 .run button{font-size:.95rem;background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:.35rem .8rem;cursor:pointer}
 .run button:hover{border-color:#8b949e}.run .note{color:#9198a1;font-size:.85rem}
+.queue{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:.75rem 1rem;margin-bottom:1.5rem}
+.queue h2{margin-top:0}.queue .note{color:#9198a1;font-size:.85rem}.queue form{margin:0}.queue tr.running td{color:#79c0ff}.queue tr.failed td{color:#ff7b72}
+.queue form.add{margin-top:.75rem;display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}
+.queue input{background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:.3rem .5rem}
+.queue button{font-size:.95rem;background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:.35rem .8rem;cursor:pointer}
+.queue button:hover{border-color:#8b949e}
 `
 
 // RenderDashboard is the dashboard page for one set of figures.

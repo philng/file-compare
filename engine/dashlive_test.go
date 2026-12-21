@@ -22,7 +22,7 @@ func get(t *testing.T, url string) (int, string) {
 // The app's dashboard server: this computer only, the folder can change,
 // and a busy port falls back to a free one.
 func TestDashboardServer(t *testing.T) {
-	d, err := StartDashboardServer()
+	d, err := StartDashboardServer(DashboardServeOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +43,7 @@ func TestDashboardServer(t *testing.T) {
 		t.Error("folder b not served")
 	}
 	// A second one can't have the same port: it gets another.
-	d2, err := StartDashboardServer()
+	d2, err := StartDashboardServer(DashboardServeOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

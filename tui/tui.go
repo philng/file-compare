@@ -57,6 +57,7 @@ const (
 	stepEncoding
 	stepEncodeDone
 	stepSettings
+	stepQueue
 )
 
 var stepTitles = [...]string{
@@ -110,6 +111,8 @@ type Config struct {
 	ServeDashboard func(newRoot string) (url string, err error)
 	// OpenURL opens a web address in the browser; nil does nothing.
 	OpenURL func(url string) error
+	// Queue is the encoding queue; nil hides it.
+	Queue *engine.Queue
 }
 
 type (
@@ -161,7 +164,8 @@ type Model struct {
 	report   viewport.Model
 	quitting bool
 
-	enc encodeState
+	enc   encodeState
+	queue queueState
 
 	// The settings page: the row chosen, and the screen to go back to.
 	settingsRow  int
@@ -325,6 +329,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
 	}
+	if next, cmd, ok := m.updateQueue(msg); ok {
+		return next, cmd
+	}
 	if next, cmd, ok := m.updateEncode(msg); ok {
 		return next, cmd
 	}
@@ -363,8 +370,11 @@ func (m Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.step == stepSettings {
 		return m.handleSettingsKey(key)
 	}
+	if m.step == stepQueue {
+		return m.handleQueueKey(key)
+	}
 	if m.step >= stepEncodeSetup {
-		if m.step == stepEncodeDone && key != "enter" && key != "esc" && key != "q" && key != "d" {
+		if m.step == stepEncodeDone && key != "enter" && key != "esc" && key != "q" && key != "d" && (key != "u" || m.cfg.Queue == nil) {
 			return m.forward(k)
 		}
 		return m.handleEncodeKey(key)
@@ -441,6 +451,7 @@ func (m Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case "e":
 			m.step, m.enc.plan, m.enc.planErr, m.enc.confirm = stepEncodeSetup, nil, nil, false
 			m.enc.ff = ffmpegState{}
+			m.queue.err, m.queue.note = nil, ""
 			m.serveDashboard()
 			return m, tea.Batch(m.buildEncodePlan(), m.checkTools())
 		}
@@ -843,6 +854,8 @@ func (m Model) render() string {
 		m.renderEncode(&b)
 	case stepSettings:
 		m.renderSettings(&b)
+	case stepQueue:
+		m.renderQueue(&b)
 	}
 	return b.String()
 }

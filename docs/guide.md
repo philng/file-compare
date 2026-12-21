@@ -36,7 +36,7 @@ Run `filecompare` with no arguments.
 
 4. **Read the results.** You see a summary, where the report was saved, and anything that needs a look. `enter` returns to the preview.
 
-5. **Encode from the app.** On the preview, `e` opens the encode screen. It lists what will be encoded and skipped, and the settings in use. `s` opens the settings, `t` estimates the whole folder's size and encoding time, and `v` adds clips to watch to that estimate (both below). `enter` starts. While it runs you see the search as a table, one row per CRF tried, and what it is doing right now (encoding or scoring a sample) with its own bar, then a bar for the encode; the overall bar covers both and shows the time left. `esc` (or `ctrl+c`) asks whether to stop, and `y` stops safely; any other key keeps it running, so a stray key can't end a long run. The report and run log say what stopped it. `p` pauses once the file in progress is done and `P` pauses at once (Linux and macOS); `p` again carries on (see [Pausing](#pausing)). It skips files predicted to lose the comparison at the threshold in the settings. When it's done, the encode report is written into New and `enter` takes you to the comparison.
+5. **Encode from the app.** On the preview, `e` opens the encode screen. It lists what will be encoded and skipped, and the settings in use. `s` opens the settings, `t` estimates the whole folder's size and encoding time, and `v` adds clips to watch to that estimate (both below). `a` adds the folders to the [encoding queue](#the-encoding-queue) with the settings shown instead, and `u` shows the queue. `enter` starts. While it runs you see the search as a table, one row per CRF tried, and what it is doing right now (encoding or scoring a sample) with its own bar, then a bar for the encode; the overall bar covers both and shows the time left. `esc` (or `ctrl+c`) asks whether to stop, and `y` stops safely; any other key keeps it running, so a stray key can't end a long run. The report and run log say what stopped it. `p` pauses once the file in progress is done and `P` pauses at once (Linux and macOS); `p` again carries on (see [Pausing](#pausing)). It skips files predicted to lose the comparison at the threshold in the settings. When it's done, the encode report is written into New and `enter` takes you to the comparison.
 
 6. **Settings.** `s` on the preview or the encode screen opens one page with every setting, so the other screens keep only actions. `↑`/`↓` picks a setting and `←`/`→` (or `+`/`-`, or `enter` for on/off) changes it, with a line under the list saying what it does. `d` resets the encode settings to the preset's, and `esc` goes back.
 
@@ -252,6 +252,35 @@ Pause from any of these:
 When the run actually pauses, it shows a desktop notification (a Windows toast, Notification Center on macOS, `notify-send` on Linux; nothing on a headless server), and the app, the command line and the dashboard say it's paused, after which file and since when. Reload the dashboard to see it change. The time spent paused is left out of every time recorded (the report, the dashboard, the telemetry's `paused_seconds`) and out of the time left.
 
 A pause only applies to the encode running at the time. One asked for during the last file just ends with the run, and a pause left from a run that crashed is ignored by the next. Stopping while paused works as usual. How it works: the request is a small file, `.filecompare-pause` in New, which the run checks while it works; the run writes `.filecompare-paused` while paused. The dashboard's buttons only appear when it's served to this computer alone (the default address); with `--addr 0.0.0.0:…` add `--allow-control` to show them, since there's no password.
+
+### The encoding queue
+
+The queue encodes whole folders one after another, so a night's work doesn't stop after the first folder. Each folder keeps the settings it was added with (a preset, a target, a fixed CRF), and only one encode runs at a time, since one already uses the whole CPU. Comparing the results stays with you.
+
+Add folders from any of these, also while the queue is running; it picks them up in turn:
+
+| Where | Add a folder | See the queue |
+|---|---|---|
+| The app's encode screen | `a` adds its folders with the settings shown | `u` |
+| A second terminal | `filecompare queue add [encode options] ORIGINAL NEW [OUTPUT]` | `filecompare queue` |
+| The dashboard (`d` on the app's encode screens, or `filecompare dashboard --serve NEW`) | the **Add to the queue** form, with the settings saved in the app | the **Encoding queue** panel |
+
+`queue add` takes every option `filecompare encode` does, with the app's saved settings as the starting point (`--defaults` ignores them), so `filecompare queue add --preset strict ~/Videos/Films ~/Videos/Films-av1` queues one folder on strict while the next keeps small. It won't queue a dry run or an estimate, or a folder pair that is already waiting.
+
+Run it with `filecompare queue run`, or `enter` on the app's queue screen (`u`). Each folder is encoded exactly as `filecompare encode` would, with its report, logs, telemetry and dashboard in its own New, then the next folder starts. Stopping the encode (`Ctrl+C`, or `esc` then `y` in the app) puts the folder back to waiting at its place and ends the run; the next run carries on with it where it left off. Pausing works as for any encode ([Pausing](#pausing)) and holds the queue too. A folder that can't be encoded at all (its Original has gone, say) is marked failed and the queue moves on; a missing ffmpeg stops the queue with every folder still waiting. Only one run works through the queue at a time; a second `queue run`, or `enter` in another app, says it's already running.
+
+The queue is saved in filecompare's settings folder (`queue/queue.json` beside `settings.json`), so it survives quitting, a reboot or a dropped SSH connection: a folder that was being encoded when the run died goes back to waiting ("interrupted") and is carried on next time. On a headless server, run `filecompare queue run` inside `tmux` or `screen` so it keeps going after you log out.
+
+| Command | Does |
+|---|---|
+| `filecompare queue` | list every folder: waiting, being encoded, done (with how many files were encoded and skipped) or failed (and why) |
+| `filecompare queue add …` | add a folder at the end |
+| `filecompare queue run [-q]` | encode the waiting folders in order until none is left |
+| `filecompare queue remove ID…` | take folders out (not the one being encoded: stop it first) |
+| `filecompare queue retry ID` | put a done or failed folder back to waiting |
+| `filecompare queue clear` | remove every done and failed folder |
+
+On the app's queue screen, `↑`/`↓` picks a folder, `x` removes it, `r` retries it, `c` clears the finished ones and `enter` runs the queue here; the encoding screen then says which queue folder it's on and how many more are waiting, and the done screen how many folders the run finished.
 
 ### Getting ffmpeg
 

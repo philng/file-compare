@@ -16,6 +16,8 @@ type DashboardServer struct {
 	srv *http.Server
 	url string
 
+	opts DashboardServeOptions
+
 	mu       sync.Mutex
 	root     string
 	handlers map[string]http.Handler
@@ -26,15 +28,16 @@ const DashboardPort = 8484
 
 // StartDashboardServer starts serving on 127.0.0.1, on DashboardPort if
 // it's free, else on any free port. Pause controls are on, as only this
-// computer can reach it.
-func StartDashboardServer() (*DashboardServer, error) {
+// computer can reach it; opts adds the queue (Queue, QueueOptions).
+func StartDashboardServer(opts DashboardServeOptions) (*DashboardServer, error) {
+	opts.Control, opts.ControlOffNote = true, ""
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", DashboardPort))
 	if err != nil {
 		if ln, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
 			return nil, err
 		}
 	}
-	d := &DashboardServer{url: "http://" + ln.Addr().String() + "/", handlers: map[string]http.Handler{}}
+	d := &DashboardServer{url: "http://" + ln.Addr().String() + "/", opts: opts, handlers: map[string]http.Handler{}}
 	d.srv = &http.Server{Handler: d, ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = d.srv.Serve(ln) }()
 	return d, nil
@@ -49,7 +52,7 @@ func (d *DashboardServer) SetRoot(newRoot string) {
 	defer d.mu.Unlock()
 	d.root = newRoot
 	if d.handlers[newRoot] == nil {
-		d.handlers[newRoot] = DashboardHandler(newRoot, DashboardServeOptions{Control: true})
+		d.handlers[newRoot] = DashboardHandler(newRoot, d.opts)
 	}
 }
 

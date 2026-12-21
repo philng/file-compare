@@ -52,6 +52,7 @@ func (e *extList) Set(v string) error { *e = append(*e, strings.Split(v, ",")...
 const usage = `Usage: filecompare                            (opens the terminal UI)
        filecompare [options] ORIGINAL NEW OUTPUT
        filecompare encode [options] ORIGINAL NEW [OUTPUT]   (see filecompare encode -h)
+       filecompare queue [add|run|remove|retry|clear]      (encode whole folders one after another)
        filecompare setup-ffmpeg [options]                  (install the ffmpeg encode needs)
        filecompare dashboard NEW                           (rebuild NEW's telemetry dashboard)
        filecompare pause [--now] NEW / resume NEW          (pause the encode running into NEW, or carry on)
@@ -80,6 +81,9 @@ func line(d *engine.Decision) string {
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "encode" {
 		return runEncode(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "queue" {
+		return runQueue(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "setup-ffmpeg" {
 		return runSetupFFmpeg(args[1:], stdout, stderr)
@@ -130,6 +134,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			// open, on this computer only.
 			ServeDashboard: appDashboard(),
 			OpenURL:        browser.Open,
+			Queue:          settings.DefaultQueue(),
 		}
 		tools := fftools.Resolve("", "")
 		cfg.Encode.FFmpeg, cfg.Encode.FFprobe = tools.FFmpeg, tools.FFprobe
