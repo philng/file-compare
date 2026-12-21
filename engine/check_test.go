@@ -790,23 +790,26 @@ func TestStartLag(t *testing.T) {
 	}
 }
 
-// A file whose full encode took NearMissMinutes or more and that falls
-// short by at most NearMissVMAF (and NearMissLow) is kept, not redone.
+// A file that falls short by at most NearMissVMAF (and NearMissLow) is
+// kept, not redone: by default whatever its encode took, or with
+// NearMissMinutes, only when its full encode took that long.
 func TestNearMissIsKept(t *testing.T) {
 	base := t.TempDir()
 	o := filepath.Join(base, "o")
 	makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000)
 	opts, _ := fakeOptions(t, fakeDefaults())
-	if opts.NearMissVMAF != 0.25 || opts.NearMissLow != 1 || opts.NearMissMinutes != 30 {
+	if opts.NearMissVMAF != 0.25 || opts.NearMissLow != 1 || opts.NearMissMinutes != 0 {
 		t.Fatalf("defaults %g %g %g", opts.NearMissVMAF, opts.NearMissLow, opts.NearMissMinutes)
 	}
 	// CRF 30 scores 95 on the samples; the whole file 0.2 lower.
 	t.Setenv(fakeff.EnvFullVMAFDrop, "0.2")
-	// The fake's encodes take no time: under 30 minutes, so redone.
+	// With a 30-minute minimum, the fake's encodes take no time, so
+	// they're redone.
+	opts.NearMissMinutes = 30
 	if j := runFake(t, o, filepath.Join(base, "n1"), opts).Jobs[0]; j.Redos != 1 || j.NearMiss {
 		t.Errorf("a quick encode: redos %d, near miss %v: %s", j.Redos, j.NearMiss, j.Note)
 	}
-	opts.NearMissMinutes = 0 // every encode counts as long
+	opts.NearMissMinutes = 0 // the default: every encode
 	j := runFake(t, o, filepath.Join(base, "n2"), opts).Jobs[0]
 	if j.Status != EncodeDone || j.Redos != 0 || j.CheckShort || !j.NearMiss || j.CRF != 30 {
 		t.Fatalf("%s, redos %d, short %v, near miss %v, CRF %d: %s", j.Status, j.Redos, j.CheckShort, j.NearMiss, j.CRF, j.Note)
