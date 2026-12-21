@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path"
@@ -687,6 +688,7 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 		return 0, err
 	}
 	if startAt == 0 { // the first search, not a redo
+		j.points = maps.Clone(s.tried)
 		j.StartCRF, j.StartFrom, j.StartBytes, j.StartVMAF, j.StartPassed = start, from, 0, 0, false
 		if sr, ok := s.tried[start]; ok && sr.sizes.Src > 0 {
 			j.StartBytes = sr.sizes.predictBytes(j.Source.Size, j.Info.Duration)

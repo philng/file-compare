@@ -69,7 +69,8 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	sampleEvery := fs.Float64("sample-every", def.SampleEveryMinutes, "give long files one sample per this many `minutes` of running time, at least -samples and at most 6 (0 turns it off)")
 	nearMissVMAF := fs.Float64("near-miss-vmaf", def.NearMissVMAF, "keep a file that falls short in the quality check by at most this many `points` on the mean (and -near-miss-low on the worst 5%) instead of redoing it, when its encode took -near-miss-minutes or more (0 turns it off)")
 	nearMissLow := fs.Float64("near-miss-low", def.NearMissLow, "with -near-miss-vmaf, how many `points` the worst 5% may fall short")
-	nearMissMinutes := fs.Float64("near-miss-minutes", def.NearMissMinutes, "with -near-miss-vmaf, the shortest full encode, in `minutes`, whose near misses are kept")
+	nearMissMinutes := fs.Float64("near-miss-minutes", def.NearMissMinutes, "with -near-miss-vmaf, the shortest full encode, in `minutes`, whose near misses are kept (0: every file)")
+	redoStep := fs.Bool("redo-step", def.RedoStep, "a first redo steps down to the CRF the samples' scores point to instead of searching again (false: always search again)")
 	target4K := fs.Float64("4k-target-plus", def.Target4KPlus, "raise the target by this many `points` for 4K sources (wider than 2560), whose VMAF model forgives more (0 keeps the same target)")
 	tf4K := fs.Bool("4k-temporal-filter", def.TemporalFilter4K, "keep temporal filtering on for 4K sources too (by default it's off for them; a folder's temporal-filter= still wins)")
 	sampleSecs := fs.Float64("sample-seconds", def.SampleSeconds, "length of each sample in `seconds`")
@@ -191,6 +192,9 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	}
 	if set["near-miss-minutes"] {
 		opts.NearMissMinutes = *nearMissMinutes
+	}
+	if set["redo-step"] {
+		opts.RedoStep = *redoStep
 	}
 	if set["4k-target-plus"] {
 		opts.Target4KPlus = *target4K

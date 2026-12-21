@@ -114,11 +114,20 @@ type EncodeOptions struct {
 	// NearMissVMAF and NearMissLow accept a file that falls short in the
 	// quality check by at most this much on the mean and on the worst 5%
 	// instead of redoing it, when its full encode took NearMissMinutes or
-	// more: a redo then costs at least that again for a difference nobody
-	// sees. In 0.4.18's telemetry one 45-minute file missed by 0.11 and
-	// its redo took 88 minutes. 0.25, 1 and 30 by default; 0 for either
+	// more: a redo costs at least that encode again for a difference
+	// nobody sees. In 0.4.18's telemetry one 45-minute file missed by 0.11
+	// and its redo took 88 minutes. Until 0.4.28 only encodes of 30
+	// minutes or more qualified; in 0.4.27's telemetry 6 of 32 short phone
+	// clips (2–7 minutes) were redone, 62 of 318 minutes, and 4 of them
+	// had missed by at most 0.16. 0.25, 1 and 0 by default; 0 for either
 	// margin turns it off.
 	NearMissVMAF, NearMissLow, NearMissMinutes float64
+	// RedoStep has a first redo step down to the CRF the samples' scores
+	// point to (see redoStep) instead of searching again; a second redo
+	// searches. In 0.4.27's telemetry the redo searches took 25 of the 62
+	// minutes the redos cost, and the step picks the CRF they found for
+	// all 6 files. On by default.
+	RedoStep bool
 	// MaxEncodeRatio is the encode-time budget, as a multiple of the
 	// video's running time, judged from the first sample encode: a file
 	// that would take longer is searched and encoded 2 speed steps
@@ -249,7 +258,7 @@ func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 		CloseEnoughVMAF: 0.5, CloseEnoughLow: 1.5, SearchAim: 0.3, SpreadMargin: DefaultSpreadMargin, StartMargin: DefaultStartMargin, MaxEncodeRatio: 4, EncodeRatioPerGB: 2,
 		LeanBitsPerPixel: 0.05,
 		FilmGrain:        8, TemporalFilter: true, Target4KPlus: 2, KeyframeSeconds: 10,
-		Samples: 2, SampleSeconds: DefaultSampleSeconds, SampleEveryMinutes: DefaultSampleEveryMinutes, NearMissVMAF: 0.25, NearMissLow: 1, NearMissMinutes: 30, StartSampleSeconds: DefaultStartSampleSeconds, StartSampleMinMinutes: DefaultStartSampleMinMinutes, MaxSampleShare: DefaultMaxSampleShare, ThresholdPercent: DefaultThresholdPercent, Batch: true,
+		Samples: 2, SampleSeconds: DefaultSampleSeconds, SampleEveryMinutes: DefaultSampleEveryMinutes, NearMissVMAF: 0.25, NearMissLow: 1, NearMissMinutes: 0, RedoStep: true, StartSampleSeconds: DefaultStartSampleSeconds, StartSampleMinMinutes: DefaultStartSampleMinMinutes, MaxSampleShare: DefaultMaxSampleShare, ThresholdPercent: DefaultThresholdPercent, Batch: true,
 		CheckEvery: DefaultCheckEvery,
 	}
 	switch p {
@@ -573,6 +582,9 @@ type EncodeJob struct {
 	StartPassed bool
 
 	sizes sampleSizes
+	// points are the CRFs the first search measured, at the speed it
+	// settled on, for a redo to step from (see redoStep).
+	points map[int]sampleResult
 	// firstGap and firstLowGap are how much the samples overrated the
 	// first encode in the quality check, on the mean and the worst 5%.
 	firstGap, firstLowGap float64
@@ -1398,7 +1410,19 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 			break
 		}
 		redoStart, sampleEnc0 := time.Now(), j.SampleEncodeTime
-		crf, err := redoSearch(ctx, o, plan, batch, j, emit)
+		how := "searched again needing more from the samples"
+		crf, step, stepped := 0, "", false
+		if o.RedoStep && j.Redos == 0 {
+			crf, step, stepped = redoStep(o, j)
+		}
+		if stepped {
+			how = step
+			emit(EncodeEvent{Kind: EncodeSearchNote, Stage: fmt.Sprintf("CRF %d fell short on the whole file (VMAF %.2f, worst 5%% %.2f; the samples said %.2f and %.2f): %s, no new search",
+				j.CRF, j.CheckVMAF, j.CheckLowVMAF, j.points[j.CRF].vmaf, j.points[j.CRF].low, step)})
+			j.applyStep(crf)
+		} else {
+			crf, err = redoSearch(ctx, o, plan, batch, j, emit)
+		}
 		took := since(ctx, redoStart)
 		j.SearchTime += took
 		j.RedoSearchTime += took
@@ -1412,8 +1436,8 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 		}
 		_ = os.Remove(tmp)
 		j.Redos++
-		redo := fmt.Sprintf("Redo %d: CRF %d scored VMAF %.2f, worst 5%% %.2f on the whole file; searched again needing more from the samples: CRF %d",
-			j.Redos, j.CRF, j.CheckVMAF, j.CheckLowVMAF, crf)
+		redo := fmt.Sprintf("Redo %d: CRF %d scored VMAF %.2f, worst 5%% %.2f on the whole file; %s: CRF %d",
+			j.Redos, j.CRF, j.CheckVMAF, j.CheckLowVMAF, how, crf)
 		note = joinNotes(note, redo)
 		j.Note, j.CRF, j.CheckShort = note, crf, false
 		emit(EncodeEvent{Kind: EncodeSearchNote, Stage: redo})
@@ -1613,6 +1637,107 @@ func hardSpots(o EncodeOptions, info *MediaInfo, sp *VMAFSpread) []float64 {
 func clockTime(sec float64) string {
 	t := int(math.Round(sec))
 	return fmt.Sprintf("%d:%02d", t/60, t%60)
+}
+
+// maxRedoStep is the most CRFs a redo steps down without searching: a
+// bigger miss says the samples are far off, so it searches with the
+// hardest stretches sampled too.
+const maxRedoStep = 4
+
+// minRedoSlope is the least VMAF per CRF the samples must gain below the
+// CRF that fell short for a redo to step by it: flatter, and the step
+// would be a guess.
+const minRedoSlope = 0.05
+
+// redoStep picks the CRF for a redo without searching again, from what
+// the first search measured (j.points): the samples' scores at the CRF
+// that fell short and at the nearest other CRF they were measured at
+// (below it if any) give how much VMAF a CRF lower gains, on the mean and
+// the worst 5%. It steps down far enough to make up what the whole file
+// missed by, plus redoGapMargin, on each, by at least 1. It reports false
+// when it can't: no other point, too flat, or a step over maxRedoStep. In
+// 0.4.27's telemetry the 6 redos missed by 0.02–0.53, and this step picks
+// the CRF their searches found for all 6 (1 lower for the four that missed
+// by up to 0.16, 2 lower for the two that missed by about 0.5).
+func redoStep(o EncodeOptions, j *EncodeJob) (int, string, bool) {
+	at, ok := j.points[j.CRF]
+	if !ok || at.sizes.Src <= 0 || at.sizes.Enc <= 0 {
+		return 0, "", false
+	}
+	other := 0
+	for c, r := range j.points {
+		if c == j.CRF || r.sizes.Src != at.sizes.Src || r.sizes.Enc <= 0 {
+			continue
+		}
+		below, otherBelow := c < j.CRF, other > 0 && other < j.CRF
+		switch {
+		case other == 0,
+			below && !otherBelow,
+			below && c > other,
+			!below && !otherBelow && c < other:
+			other = c
+		}
+	}
+	if other == 0 {
+		return 0, "", false
+	}
+	d := float64(j.CRF - other)
+	slope := (j.points[other].vmaf - at.vmaf) / d
+	lowSlope := (j.points[other].low - at.low) / d
+	steps := 1
+	need := func(missed, slope float64) bool {
+		if missed <= 0 {
+			return true
+		}
+		if slope < minRedoSlope {
+			return false
+		}
+		steps = max(steps, int(math.Ceil((missed+redoGapMargin)/slope-1e-9)))
+		return true
+	}
+	if !need(o.TargetVMAF-j.CheckVMAF, slope) || !need(o.TargetVMAF-o.LowVMAFMargin-j.CheckLowVMAF, lowSlope) {
+		return 0, "", false
+	}
+	crf := j.CRF - steps
+	if steps > maxRedoStep || crf < o.MinCRF {
+		return 0, "", false
+	}
+	return crf, fmt.Sprintf("stepped %d lower, by the samples' scores at CRF %d and %d (%.2f VMAF per CRF, %.2f on the worst 5%%)",
+		steps, other, j.CRF, slope, lowSlope), true
+}
+
+// applyStep sets what the samples predict at crf, a redo's step down from
+// j.CRF (see redoStep): measured if the first search tried crf, else
+// followed along the line through j.CRF and the other point, the size on
+// a log scale. j.CRF itself is left for the caller.
+func (j *EncodeJob) applyStep(crf int) {
+	if r, ok := j.points[crf]; ok {
+		j.VMAF, j.LowVMAF, j.sizes = r.vmaf, r.low, r.sizes
+	} else {
+		at := j.points[j.CRF]
+		other := 0
+		for c, r := range j.points {
+			if c != j.CRF && r.sizes.Src == at.sizes.Src && r.sizes.Enc > 0 && (other == 0 || abs(c-crf) < abs(other-crf)) {
+				other = c
+			}
+		}
+		o := j.points[other]
+		f := float64(j.CRF-crf) / float64(j.CRF-other)
+		j.VMAF = at.vmaf + (o.vmaf-at.vmaf)*f
+		j.LowVMAF = at.low + (o.low-at.low)*f
+		enc := float64(at.sizes.Enc) * math.Pow(float64(o.sizes.Enc)/float64(at.sizes.Enc), f)
+		j.sizes = sampleSizes{Src: at.sizes.Src, Enc: int64(math.Round(enc)), Seconds: at.sizes.Seconds}
+	}
+	j.PredictedPercent = j.sizes.percent()
+	j.reuse = "" // the full encode runs again
+	j.CRFFrom = FromRedo
+}
+
+func abs(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
 }
 
 // redoSearch searches j again after its encode at j.CRF fell short in the
