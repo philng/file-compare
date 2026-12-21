@@ -126,3 +126,15 @@ func TestTemporalFilterSaved(t *testing.T) {
 		t.Error("off not restored")
 	}
 }
+
+// The queue lives beside the settings file.
+func TestDefaultQueue(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("FILECOMPARE_CONFIG_DIR", dir)
+	if got := QueueDir(); got != filepath.Join(dir, "queue") {
+		t.Errorf("QueueDir %s", got)
+	}
+	if q := DefaultQueue(); q == nil || q.Dir() != filepath.Join(dir, "queue") {
+		t.Errorf("DefaultQueue %+v", q)
+	}
+}

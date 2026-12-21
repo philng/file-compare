@@ -174,6 +174,26 @@ func DefaultStore() *Store {
 	return &Store{Path: filepath.Join(dir, "settings.json")}
 }
 
+// QueueDir is the encoding queue's folder (see engine.Queue): "queue"
+// beside the settings file, or "" when there's no settings folder.
+func QueueDir() string {
+	p := DefaultStore().Path
+	if p == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(p), "queue")
+}
+
+// DefaultQueue is the encoding queue in QueueDir, or nil when there's no
+// settings folder to keep it in.
+func DefaultQueue() *engine.Queue {
+	d := QueueDir()
+	if d == "" {
+		return nil
+	}
+	return engine.OpenQueue(d)
+}
+
 // Load returns the saved settings, or zero Settings if there are none.
 func (s *Store) Load() (Settings, error) {
 	var v Settings

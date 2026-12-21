@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/philng/file-compare/engine"
+	"github.com/philng/file-compare/internal/settings"
 )
 
 const dashboardUsage = `Usage: filecompare dashboard [--serve [--addr HOST:PORT] [--allow-control]] NEW
@@ -32,7 +33,9 @@ the file in progress (or at once, on Linux and macOS) and to resume.
 Stop it with Ctrl+C. The default address only takes connections from this
 computer; use --addr 0.0.0.0:%d to open it from others (on a headless
 server, say). Opened to others, the pause buttons are off unless you add
---allow-control, as there is no password.
+--allow-control, as there is no password. The page also lists the encoding
+queue (see filecompare queue -h), with a form to add a folder and buttons
+to remove one, under the same rule.
 
 `
 
@@ -77,7 +80,9 @@ func runDashboard(args []string, stdout, stderr io.Writer) int {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
-		if err := serveDashboard(ctx, ln, dir, controlOptions(ln.Addr(), *allowControl), stdout); err != nil {
+		opts := controlOptions(ln.Addr(), *allowControl)
+		opts.Queue, opts.QueueOptions = settings.DefaultQueue(), savedEncodeOptions
+		if err := serveDashboard(ctx, ln, dir, opts, stdout); err != nil {
 			fmt.Fprintln(stderr, "error:", err)
 			return 1
 		}
@@ -143,7 +148,7 @@ func appDashboard() func(newRoot string) (string, error) {
 	var srv *engine.DashboardServer
 	return func(newRoot string) (string, error) {
 		if srv == nil {
-			s, err := engine.StartDashboardServer()
+			s, err := engine.StartDashboardServer(engine.DashboardServeOptions{Queue: settings.DefaultQueue(), QueueOptions: savedEncodeOptions})
 			if err != nil {
 				return "", err
 			}
@@ -152,4 +157,15 @@ func appDashboard() func(newRoot string) (string, error) {
 		srv.SetRoot(newRoot)
 		return srv.URL(), nil
 	}
+}
+
+// savedEncodeOptions are the encode settings saved in the app, which a
+// folder added to the queue from the dashboard gets.
+func savedEncodeOptions() engine.EncodeOptions {
+	s, _ := settings.DefaultStore().Load()
+	o := s.EncodeOptions("")
+	if s.ThresholdPercent > 0 {
+		o.ThresholdPercent = s.ThresholdPercent
+	}
+	return o
 }

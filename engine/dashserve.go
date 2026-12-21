@@ -19,6 +19,13 @@ type DashboardServeOptions struct {
 	Control bool
 	// ControlOffNote says why Control is off, on the page.
 	ControlOffNote string
+	// Queue, if set, is shown under the run panel: every folder in it, and
+	// with Control a form to add a folder (POST /queue/add) and buttons to
+	// remove one (POST /queue/remove).
+	Queue *Queue
+	// QueueOptions are the settings a folder added from the page gets (the
+	// app's saved settings); nil gives the defaults.
+	QueueOptions func() EncodeOptions
 }
 
 // DashboardHandler serves newRoot's dashboard, reading its telemetry
@@ -49,7 +56,7 @@ func DashboardHandler(newRoot string, opts DashboardServeOptions) http.Handler {
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		_, _ = w.Write([]byte(dashboardPage(recs, newRoot, time.Now(), runPanel(newRoot, opts, token))))
+		_, _ = w.Write([]byte(dashboardPage(recs, newRoot, time.Now(), runPanel(newRoot, opts, token)+queuePanel(opts, token))))
 	})
 	control := func(f func() error) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -59,7 +66,7 @@ func DashboardHandler(newRoot string, opts DashboardServeOptions) http.Handler {
 				return
 			}
 			if !opts.Control {
-				http.Error(w, "pause controls are off: "+opts.ControlOffNote, http.StatusForbidden)
+				http.Error(w, "controls are off: "+opts.ControlOffNote, http.StatusForbidden)
 				return
 			}
 			if r.PostFormValue("token") != token {
@@ -82,7 +89,78 @@ func DashboardHandler(newRoot string, opts DashboardServeOptions) http.Handler {
 		})(w, r)
 	})
 	mux.HandleFunc("/resume", control(func() error { return ResumePause(newRoot) }))
+	if opts.Queue != nil {
+		mux.HandleFunc("/queue/add", func(w http.ResponseWriter, r *http.Request) {
+			control(func() error {
+				o := DefaultEncodeOptions()
+				if opts.QueueOptions != nil {
+					o = opts.QueueOptions()
+				}
+				_, err := opts.Queue.Add(QueueAdd{
+					Original: strings.TrimSpace(r.PostFormValue("original")), New: strings.TrimSpace(r.PostFormValue("new")),
+					Output: strings.TrimSpace(r.PostFormValue("output")), Options: o, By: "dashboard",
+				})
+				return err
+			})(w, r)
+		})
+		mux.HandleFunc("/queue/remove", func(w http.ResponseWriter, r *http.Request) {
+			control(func() error { return opts.Queue.Remove(r.PostFormValue("id")) })(w, r)
+		})
+	}
 	return mux
+}
+
+// queuePanel is the served page's list of the encoding queue, with the
+// form to add a folder and buttons to remove one when controls are on.
+func queuePanel(opts DashboardServeOptions, token string) string {
+	q := opts.Queue
+	if q == nil {
+		return ""
+	}
+	esc := html.EscapeString
+	var b strings.Builder
+	b.WriteString("<div class='queue'><h2>Encoding queue</h2>\n")
+	es, err := q.Entries()
+	if err != nil {
+		fmt.Fprintf(&b, "<p class='note'>Couldn't read the queue: %s</p></div>\n", esc(err.Error()))
+		return b.String()
+	}
+	if h, ok := q.Runner(); ok {
+		fmt.Fprintf(&b, "<p>Running (process %d on %s, since %s): one folder at a time, in order. Reload to see it move on.</p>\n", h.PID, esc(h.Host), h.Started.Local().Format("Jan 2 15:04"))
+	} else if q.Waiting() > 0 {
+		b.WriteString("<p>Not running. Start it with <code>filecompare queue run</code> or from the app's queue screen.</p>\n")
+	}
+	if len(es) == 0 {
+		b.WriteString("<p class='note'>The queue is empty.</p>\n")
+	} else {
+		b.WriteString("<table><tr><th>#</th><th>Status</th><th>Folders</th><th>Settings</th><th></th></tr>\n")
+		for _, e := range es {
+			folders := esc(e.Original) + "<br>→ " + esc(e.New)
+			if e.Output != "" {
+				folders += "<br>Output: " + esc(e.Output)
+			}
+			remove := ""
+			if opts.Control && e.Status != QueueRunning {
+				remove = "<form method='post' action='/queue/remove'><input type='hidden' name='token' value='" + token + "'>" +
+					"<input type='hidden' name='id' value='" + esc(e.ID) + "'><button type='submit'>Remove</button></form>"
+			}
+			fmt.Fprintf(&b, "<tr class='%s'><td>%s</td><td>%s</td><td>%s</td><td class='note'>%s</td><td>%s</td></tr>\n",
+				esc(string(e.Status)), esc(e.ID), esc(e.StatusText()), folders, esc(e.Mode), remove)
+		}
+		b.WriteString("</table>\n")
+	}
+	if opts.Control {
+		b.WriteString("<form class='add' method='post' action='/queue/add'><input type='hidden' name='token' value='" + token + "'>" +
+			"<label>Original <input name='original' required size='40'></label> " +
+			"<label>New <input name='new' required size='40'></label> " +
+			"<label>Output (optional) <input name='output' size='30'></label> " +
+			"<button type='submit'>Add to the queue</button></form>\n" +
+			"<p class='note'>Folders added here get the settings saved in the app. For other settings, use <code>filecompare queue add</code>.</p>\n")
+	} else if opts.ControlOffNote != "" {
+		fmt.Fprintf(&b, "<p class='note'>Adding and removing folders is off: %s</p>\n", esc(opts.ControlOffNote))
+	}
+	b.WriteString("</div>\n")
+	return b.String()
 }
 
 // encodeRunning says whether an encode holds newRoot's lock.

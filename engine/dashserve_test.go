@@ -134,3 +134,74 @@ func TestDashboardPauseControls(t *testing.T) {
 		t.Errorf("press with controls off: %d", w.Code)
 	}
 }
+
+// With a queue, the served page lists it; with controls on it adds a
+// folder (with QueueOptions' settings) and removes one, given the page's
+// token; with controls off it only lists.
+func TestDashboardQueue(t *testing.T) {
+	dir := t.TempDir()
+	base := queueFolders(t, "one", "two")
+	q := OpenQueue(filepath.Join(t.TempDir(), "queue"))
+	if _, err := q.Add(QueueAdd{Original: filepath.Join(base, "one"), New: filepath.Join(base, "one-av1"), Options: queueCRF(30)}); err != nil {
+		t.Fatal(err)
+	}
+	h := DashboardHandler(dir, DashboardServeOptions{Control: true, Queue: q, QueueOptions: func() EncodeOptions { return queueCRF(41) }})
+	page := func(h http.Handler) string {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
+		return w.Body.String()
+	}
+	post := func(path string, form url.Values) (int, string) {
+		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code, w.Body.String()
+	}
+	p := page(h)
+	for _, want := range []string{"Encoding queue", filepath.Join(base, "one"), "fixed CRF 30", "Not running", "Add to the queue", "Remove"} {
+		if !strings.Contains(p, want) {
+			t.Errorf("missing %q in %s", want, p)
+		}
+	}
+	token := regexp.MustCompile(`name='token' value='([0-9a-f]+)'`).FindStringSubmatch(p)[1]
+	add := url.Values{"original": {filepath.Join(base, "two")}, "new": {filepath.Join(base, "two-av1")}}
+	if code, _ := post("/queue/add", add); code != http.StatusForbidden {
+		t.Errorf("added without the token: %d", code)
+	}
+	add.Set("token", token)
+	if code, body := post("/queue/add", add); code != http.StatusSeeOther {
+		t.Fatalf("add: %d %s", code, body)
+	}
+	if code, body := post("/queue/add", add); code != http.StatusBadRequest || !strings.Contains(body, "already in the queue") {
+		t.Errorf("added twice: %d %s", code, body)
+	}
+	es, _ := q.Entries()
+	if len(es) != 2 || es[1].Options.CRF != 41 || es[1].AddedBy != "dashboard" {
+		t.Fatalf("%+v", es)
+	}
+	if code, _ := post("/queue/remove", url.Values{"token": {token}, "id": {"1"}}); code != http.StatusSeeOther {
+		t.Errorf("remove: %d", code)
+	}
+	if es, _ := q.Entries(); len(es) != 1 || es[0].ID != "2" {
+		t.Errorf("after remove: %+v", es)
+	}
+	// The running folder has no remove button; the page says it's running.
+	unlock, _ := q.LockRunner()
+	defer unlock()
+	if _, err := q.Claim(); err != nil {
+		t.Fatal(err)
+	}
+	if p := page(h); strings.Contains(p, "Remove") || !strings.Contains(p, "Running (process") {
+		t.Errorf("running: %s", p)
+	}
+	// Controls off: listed, no form.
+	off := DashboardHandler(dir, DashboardServeOptions{ControlOffNote: "open to others", Queue: q})
+	if p := page(off); !strings.Contains(p, filepath.Join(base, "two")) || strings.Contains(p, "Add to the queue") || !strings.Contains(p, "Adding and removing folders is off: open to others") {
+		t.Errorf("controls off: %s", p)
+	}
+	// No queue: no panel.
+	if p := page(DashboardHandler(dir, DashboardServeOptions{Control: true})); strings.Contains(p, "Encoding queue") {
+		t.Error("queue panel without a queue")
+	}
+}

@@ -48,11 +48,41 @@ Needs ffmpeg with libsvtav1 (and libvmaf for the search) and ffprobe.
 Options:
 `
 
+// encodeRequest is what `filecompare encode` (or `queue add`) was asked:
+// the folders, the settings and how to run.
+type encodeRequest struct {
+	original, newDir, output, reportDir string
+	opts                                engine.EncodeOptions
+	tools                               fftools.Tools
+	dryRun, estimate, clips, quiet      bool
+	// savedNote: the app's saved settings changed something.
+	savedNote bool
+}
+
 func runEncode(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("filecompare encode", flag.ContinueOnError)
+	req, code := parseEncodeArgs("filecompare encode", encodeUsage, args, stderr)
+	if req == nil {
+		return code
+	}
+	plan, err := engine.BuildEncodePlan(req.original, req.newDir, req.output, req.opts)
+	if err != nil {
+		fmt.Fprintln(stderr, "error:", err)
+		return 2
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	code, _ = encodePlan(ctx, req, plan, stdout, stderr)
+	return code
+}
+
+// parseEncodeArgs reads encode's options and folders, with the app's
+// saved settings as the starting point. On a mistake it returns nil and
+// the exit code, having said why.
+func parseEncodeArgs(name, usage string, args []string, stderr io.Writer) (*encodeRequest, int) {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		fmt.Fprintf(stderr, encodeUsage, engine.PresetSmall.Describe(), engine.PresetStrict.Describe())
+		fmt.Fprintf(stderr, usage, engine.PresetSmall.Describe(), engine.PresetStrict.Describe())
 		fs.PrintDefaults()
 	}
 	def := engine.DefaultEncodeOptions()
@@ -112,11 +142,11 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 		}
 	})
 	if err := fs.Parse(reorderWith(args, takesValue)); err != nil {
-		return 2
+		return nil, 2
 	}
 	if fs.NArg() < 2 || fs.NArg() > 3 {
 		fs.Usage()
-		return 2
+		return nil, 2
 	}
 	if *clips {
 		*estimate = true
@@ -129,7 +159,7 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	opts, err := engine.EncodeOptionsFor(engine.EncodePreset(*preset))
 	if err != nil {
 		fmt.Fprintln(stderr, "error:", err)
-		return 2
+		return nil, 2
 	}
 	// The app's saved settings are the starting point. Changes saved for
 	// another preset don't carry over to one picked with -preset.
@@ -146,7 +176,7 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	}
 	if set["crf"] && set["target-vmaf"] && *targetVMAF > 0 {
 		fmt.Fprintln(stderr, "error: -crf sets a fixed quality, so it can't be combined with -target-vmaf")
-		return 2
+		return nil, 2
 	}
 	if set["crf"] {
 		opts.CRF, opts.TargetVMAF = *crf, 0
@@ -161,7 +191,7 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 		g, err := engine.ParseFilmGrain(*grain)
 		if err != nil {
 			fmt.Fprintln(stderr, "error:", err)
-			return 2
+			return nil, 2
 		}
 		opts.FilmGrain = g
 	}
@@ -257,21 +287,24 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	opts.FFmpeg, opts.FFprobe = tools.FFmpeg, tools.FFprobe
 	opts.Extensions, opts.AllFiles = exts, *allFiles
 
-	output := ""
+	req := &encodeRequest{
+		original: fs.Arg(0), newDir: fs.Arg(1), reportDir: *reportDir, opts: opts, tools: tools,
+		dryRun: *dryRun, estimate: *estimate, clips: *clips, quiet: *quiet, savedNote: savedNote,
+	}
 	if fs.NArg() == 3 {
-		output = fs.Arg(2)
+		req.output = fs.Arg(2)
 	}
-	plan, err := engine.BuildEncodePlan(fs.Arg(0), fs.Arg(1), output, opts)
-	if err != nil {
-		fmt.Fprintln(stderr, "error:", err)
-		return 2
-	}
+	return req, 0
+}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
-
-	if !*quiet {
-		if *dryRun {
+// encodePlan runs an encode (or the dry run or estimate req asks for) of
+// plan, prints its progress and summary and writes its reports. It returns
+// the exit code and RunEncode's error.
+func encodePlan(ctx context.Context, req *encodeRequest, plan *engine.EncodePlan, stdout, stderr io.Writer) (int, error) {
+	opts, tools, savedNote := req.opts, req.tools, req.savedNote
+	dryRun, estimate, clips, quiet := req.dryRun, req.estimate, req.clips, req.quiet
+	if !quiet {
+		if dryRun {
 			fmt.Fprintln(stdout, "DRY RUN: nothing will be encoded.")
 		}
 		fmt.Fprintf(stdout, "Encoding with %s.\n", opts.Mode())
@@ -281,21 +314,21 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 		for _, j := range plan.Jobs {
 			if j.Status == engine.EncodeSkipped {
 				fmt.Fprintf(stdout, "%-12s %s  %s\n", "Skipped", j.Name(), j.Note)
-			} else if *dryRun {
+			} else if dryRun {
 				fmt.Fprintf(stdout, "%-12s %s -> %s\n", "Would encode", j.Name(), j.Dest)
 			}
 		}
 	}
-	live := interactive() && !*quiet
+	live := interactive() && !quiet
 	queued := len(plan.Queued())
 	started := time.Now()
-	reportTo := *reportDir
+	reportTo := req.reportDir
 	if reportTo == "" {
 		reportTo = plan.NewRoot
 	}
 	var runLog *safety.RunLog
 	var logErr error
-	if !*dryRun && queued > 0 {
+	if !dryRun && queued > 0 {
 		runLog, logErr = engine.OpenEncodeLog(plan, reportTo, started, currentVersion())
 		if logErr != nil {
 			fmt.Fprintln(stderr, "warning: could not start the run log:", logErr)
@@ -318,7 +351,7 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 		case engine.EncodeResumed:
 			paused += e.Time
 		}
-		if *quiet {
+		if quiet {
 			return
 		}
 		prefix := fmt.Sprintf("[%d/%d]", e.Index, e.Total)
@@ -394,20 +427,20 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "warning: could not start the search log:", err)
 		}
 	}
-	if !*dryRun && queued > 0 {
+	if !dryRun && queued > 0 {
 		openSearchLog("Encode")
-		if !*quiet {
+		if !quiet {
 			fmt.Fprintf(stdout, "Live dashboard: filecompare dashboard --serve %s\n", engine.ShellArg(plan.NewRoot))
 			fmt.Fprintf(stdout, "Pause:          filecompare pause %s  (after the file in progress; filecompare resume to carry on)\n", engine.ShellArg(plan.NewRoot))
 		}
 	}
-	runErr := engine.RunEncode(ctx, plan, engine.EncodeRunOptions{DryRun: *dryRun, Log: runLog, OnEvent: onEvent, SearchLog: searchLog, Version: currentVersion()})
-	if *estimate && runErr == nil {
-		if !*quiet {
+	runErr := engine.RunEncode(ctx, plan, engine.EncodeRunOptions{DryRun: dryRun, Log: runLog, OnEvent: onEvent, SearchLog: searchLog, Version: currentVersion()})
+	if estimate && runErr == nil {
+		if !quiet {
 			fmt.Fprintln(stdout, "\nTesting one typical file of each batch group…")
 		}
 		openSearchLog("Estimate")
-		est, err := engine.EstimateEncode(ctx, plan, engine.EstimateOptions{Clips: *clips, OnEvent: onEvent, SearchLog: searchLog, Version: currentVersion()})
+		est, err := engine.EstimateEncode(ctx, plan, engine.EstimateOptions{Clips: clips, OnEvent: onEvent, SearchLog: searchLog, Version: currentVersion()})
 		if err != nil {
 			runErr = err
 		} else {
@@ -418,7 +451,7 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 
 	s := engine.SummarizeEncode(plan)
 	fmt.Fprintln(stdout)
-	if *dryRun {
+	if dryRun {
 		fmt.Fprintf(stdout, "Would encode:   %d\n", s.Queued)
 	} else {
 		fmt.Fprintf(stdout, "Encoded:        %d", s.Encoded)
@@ -444,7 +477,7 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "Cancelled:      %d  (run the same command again to continue)\n", s.Cancelled)
 	}
 	var reportErr error
-	if !*dryRun && queued > 0 {
+	if !dryRun && queued > 0 {
 		var htmlPath, csvPath string
 		if htmlPath, csvPath, reportErr = engine.WriteEncodeReports(plan, reportTo, started); reportErr == nil {
 			fmt.Fprintf(stdout, "Report:         %s\n                %s\n", htmlPath, csvPath)
@@ -455,7 +488,7 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stdout, "Log:            %s\n", p)
 		}
 	}
-	if !*dryRun && (queued > 0 || *estimate) {
+	if !dryRun && (queued > 0 || estimate) {
 		if p, err := engine.WriteDashboard(plan.NewRoot, time.Now()); err != nil {
 			fmt.Fprintln(stderr, "warning: could not write the dashboard:", err)
 		} else {
@@ -471,20 +504,20 @@ func runEncode(args []string, stdout, stderr io.Writer) int {
 	}
 	switch {
 	case runErr != nil && ctx.Err() != nil:
-		return 130
+		return 130, runErr
 	case runErr != nil:
 		fmt.Fprintln(stderr, "error:", runErr)
 		if errors.Is(runErr, engine.ErrTools) {
 			fmt.Fprintf(stderr, "Used %s. %s\n", tools.Describe(), fftools.FixHint())
 		}
-		return 1
+		return 1, runErr
 	case reportErr != nil:
 		fmt.Fprintln(stderr, "error: writing the report:", reportErr)
-		return 1
+		return 1, runErr
 	case s.Failed > 0:
-		return 1
+		return 1, runErr
 	}
-	return 0
+	return 0, runErr
 }
 
 func jobResult(j *engine.EncodeJob) string {

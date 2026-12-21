@@ -277,10 +277,13 @@ func (g *pauseGate) watch(p processHandle, where string, stop <-chan struct{}) {
 				g.begin(where, "")
 			}
 		case m != PauseNow && frozen:
-			if resumeProcess(p) == nil {
-				frozen = false
-				g.end()
-			}
+			// Say it has resumed before ffmpeg carries on, so no progress
+			// from after the pause can come before the resume. (Resuming
+			// first let the progress reader win that race now and then.)
+			// A process that can't be resumed has ended; the run sees that.
+			frozen = false
+			g.end()
+			_ = resumeProcess(p)
 		}
 		select {
 		case <-stop:

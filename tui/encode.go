@@ -263,6 +263,9 @@ func (m Model) updateEncode(msg tea.Msg) (Model, tea.Cmd, bool) {
 		m.enc.dashboard = msg.dashboard
 		m.report.SetContent(m.encodeReportText())
 		m.resize()
+		if m.queueRunning() {
+			return m, m.queueEncodeDone(msg.err), true
+		}
 		return m, nil, true
 	}
 	return m, nil, false
@@ -302,6 +305,16 @@ func (m Model) handleEncodeKey(key string) (tea.Model, tea.Cmd) {
 		case "d":
 			m.openDashboard()
 			return m, nil
+		case "a":
+			if m.cfg.Queue != nil && m.enc.plan != nil {
+				m.addToQueue()
+			}
+			return m, nil
+		case "u":
+			if m.cfg.Queue != nil {
+				m.openQueue()
+			}
+			return m, nil
 		case "enter", "r":
 			if m.enc.plan != nil && len(m.enc.plan.Queued()) > 0 {
 				m.enc.confirm = true
@@ -327,11 +340,15 @@ func (m Model) handleEncodeKey(key string) (tea.Model, tea.Cmd) {
 		case "d":
 			m.openDashboard()
 			return m, nil
+		case "u":
+			m.openQueue()
+			return m, nil
 		case "q":
 			m.quitting = true
 			return m, tea.Quit
 		case "enter", "esc":
 			m.step, m.plan, m.confirm = stepPreview, nil, false
+			m.queue.finished, m.queue.ended, m.queue.ran = 0, "", false
 			return m, m.buildPlan()
 		}
 	}
@@ -393,7 +410,7 @@ func (m Model) renderEncode(b *strings.Builder) {
 		fmt.Fprintf(b, "To encode: %s (%s) · already done or skipped: %d\n\n", okStyle.Render(itoa(len(queued))), engine.HumanSize(size), s.Skipped)
 		// The question or key help goes below the list; size the list so
 		// it fits on screen with everything above it, wrapped.
-		footer := m.dashboardLine() + "\n" + m.encodeSetupFooter(len(queued))
+		footer := m.dashboardLine() + "\n" + m.queueSetupLines() + m.encodeSetupFooter(len(queued))
 		rows := max(3, m.height-linesTall(b.String(), m.width)-linesTall(footer, m.width)-1)
 		// Columns: what happens and the size, after an estimate (t) each
 		// file's estimated encoding time, then the file (and why it's
@@ -425,7 +442,11 @@ func (m Model) renderEncode(b *strings.Builder) {
 		if m.enc.estimating {
 			b.WriteString(titleStyle.Render("Estimating the whole folder") + dimStyle.Render("  testing one typical file of each batch group; nothing is encoded into New") + "\n\n")
 		} else {
-			b.WriteString(titleStyle.Render("Encoding to AV1") + dimStyle.Render("  "+m.enc.opts.Mode()) + "\n\n")
+			b.WriteString(titleStyle.Render("Encoding to AV1") + dimStyle.Render("  "+m.enc.opts.Mode()) + "\n")
+			if m.queueRunning() {
+				b.WriteString(m.queueLine() + "\n" + m.foldersLine() + "\n")
+			}
+			b.WriteString("\n")
 		}
 		j := m.enc.current
 		if j == nil {
@@ -511,6 +532,9 @@ func (m Model) renderEncode(b *strings.Builder) {
 			}
 		}
 		b.WriteString(heading + "\n\n")
+		if m.queue.ran && !m.queueRunning() {
+			b.WriteString(infoStyle.Render(m.queueRunLine()) + "\n\n")
+		}
 		s := engine.SummarizeEncode(m.enc.plan)
 		fmt.Fprintf(b, "Encoded %d · skipped %d · failed %s · cancelled %d", s.Encoded, s.Skipped, errCount(s.Failed), s.Cancelled)
 		if s.SourceBytes > 0 {
@@ -542,7 +566,11 @@ func (m Model) renderEncode(b *strings.Builder) {
 		if m.enc.dashURL != "" {
 			f.WriteString(m.dashboardLine() + "\n")
 		}
-		f.WriteString(help("↑↓", "scroll", "enter", "compare now", "q", "quit"))
+		if m.cfg.Queue != nil {
+			f.WriteString(help("↑↓", "scroll", "enter", "compare now", "u", "queue", "q", "quit"))
+		} else {
+			f.WriteString(help("↑↓", "scroll", "enter", "compare now", "q", "quit"))
+		}
 		b.WriteString("\n\n" + m.reportView(b.String()+"\n\n", f.String()) + "\n")
 		b.WriteString(f.String())
 	}
@@ -595,6 +623,12 @@ func (m Model) encodeSetupFooter(queued int) string {
 		if m.enc.opts.TargetVMAF > 0 {
 			pairs = append(pairs, "t", "estimate", "v", "clips")
 		}
+	}
+	if m.cfg.Queue != nil {
+		if queued > 0 {
+			pairs = append(pairs, "a", "add to queue")
+		}
+		pairs = append(pairs, "u", "queue")
 	}
 	pairs = append(pairs, "s", "settings", "esc", "back", "q", "quit")
 	return help(pairs...)
