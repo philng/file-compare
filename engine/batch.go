@@ -347,7 +347,7 @@ func (g *groupChoice) start() int {
 func (o EncodeOptions) fingerprint() string {
 	return fmt.Sprintf("v10 vmaf=%g low=%g crf=%d-%d speed=%d grain=%d kf=%g samples=%dx%g close=%g ratio=%g pergb=%g",
 		o.TargetVMAF, o.LowVMAFMargin, o.MinCRF, o.MaxCRF, o.Preset, o.FilmGrain, o.KeyframeSeconds, o.Samples, o.SampleSeconds,
-		o.CloseEnoughVMAF, o.MaxEncodeRatio, o.EncodeRatioPerGB) + fmt.Sprintf(" fixed=%v share=%g aim=%g lowclose=%g", o.FixedSpeed, o.MaxSampleShare, o.SearchAim, o.CloseEnoughLow) + o.spreadFingerprint() + o.startMarginFingerprint() + o.sampleEveryFingerprint() + o.startFingerprint(nil) + o.tfFingerprint(o.FilmGrain)
+		o.CloseEnoughVMAF, o.MaxEncodeRatio, o.EncodeRatioPerGB) + fmt.Sprintf(" fixed=%v share=%g aim=%g lowclose=%g", o.FixedSpeed, o.MaxSampleShare, o.SearchAim, o.CloseEnoughLow) + o.spreadFingerprint() + o.startMarginFingerprint() + o.sampleEveryFingerprint() + o.landFingerprint() + o.startFingerprint(nil) + o.tfFingerprint(o.FilmGrain)
 }
 
 // startFingerprint is " start=N" when the file gets a start sample, else
@@ -384,6 +384,15 @@ func (o EncodeOptions) sampleEveryFingerprint() string {
 		return ""
 	}
 	return fmt.Sprintf(" every=%g", o.SampleEveryMinutes)
+}
+
+// landFingerprint is " land=N" when the search may pick a CRF it hasn't
+// measured, else nothing, so results found without it still count.
+func (o EncodeOptions) landFingerprint() string {
+	if o.LandWithin == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" land=%d", o.LandWithin)
 }
 
 // startMarginFingerprint is " startmargin=N" with a start margin and a
@@ -653,7 +662,10 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 			b.measured(speed, r, j.Info)
 			j.SampleEncodeTime += r.encodeTime
 		},
-		loses:     func(r sampleResult) bool { return clearLoss(o, j.Source.Size, r.sizes, j.Info) },
+		loses: func(r sampleResult) bool { return clearLoss(o, j.Source.Size, r.sizes, j.Info) },
+		closeCall: func(r sampleResult) bool {
+			return !o.AlwaysEncode && margin(j.Source.Size, r.sizes.predictBytes(j.Source.Size, j.Info.Duration)) <= o.ThresholdPercent+closeCallPoints
+		},
 		baseSpeed: baseSpeed, baseRatio: baseRatio, stages: &j.Stages,
 		speedFactor: func(from, to int) (float64, bool) {
 			a, okA := b.predictRatio(from, j.Info)
@@ -721,6 +733,9 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 			done.Stage = fmt.Sprintf("highest CRF reaching VMAF %.2f (the target plus %s), worst 5%% ≥ %g",
 				s.meanBar(r), strings.Join(plus, " and "), o.TargetVMAF-o.LowVMAFMargin)
 		}
+		if r.predicted {
+			done.Stage = "predicted from the CRFs tried, not test-encoded: " + done.Stage
+		}
 		if crf == o.MaxCRF {
 			done.Stage = fmt.Sprintf("the CRF cap (%d); VMAF %g reached", o.MaxCRF, o.TargetVMAF)
 		}
@@ -731,6 +746,7 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 		j.reuse = r.encodes[0]
 	}
 	j.VMAF, j.LowVMAF, j.PredictedPercent, j.CRFFrom = r.vmaf, r.low, r.percent, from
+	j.Landed = r.predicted
 	j.TimeRatio = encodeRatio(r)
 	j.sizes = r.sizes
 	if err := b.store(j, fp, group, crf); err != nil {
