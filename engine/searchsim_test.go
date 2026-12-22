@@ -98,10 +98,10 @@ func TestSearchOnCurvedScores(t *testing.T) {
 
 // searchDefaults are the defaults the synthetic-curve tests were laid out
 // for: target 93, guesses aimed at the target itself, no close enough on
-// the worst 5%.
+// the worst 5%, every pick measured (landing has its own tests).
 func searchDefaults() EncodeOptions {
 	o := DefaultEncodeOptions()
-	o.TargetVMAF, o.SearchAim, o.CloseEnoughLow = 93, 0, 0
+	o.TargetVMAF, o.SearchAim, o.CloseEnoughLow, o.LandWithin = 93, 0, 0, 0
 	return o
 }
 
@@ -177,6 +177,7 @@ func TestCloseEnoughOnWorstFramesRealSearch(t *testing.T) {
 	mean := piecewise(map[int]float64{38: 97.67, 44: 95.92, 46: 95.10, 47: 94.75, 49: 93.67})
 	low := piecewise(map[int]float64{38: 92.92, 44: 90.62, 46: 89.39, 47: 88.57, 49: 86.11})
 	o := DefaultEncodeOptions()
+	o.LandWithin = 0
 	crf, tries := simSearch(t, o, 38, mean, low)
 	if crf != 46 || len(tries) > 4 {
 		t.Errorf("CRF %d after tries %v, want 46 in 4 at most", crf, tries)

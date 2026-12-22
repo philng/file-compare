@@ -94,6 +94,15 @@ type EncodeOptions struct {
 	// room for the samples rating the file slightly higher than the whole
 	// of it scores. Any try reaching the target still passes.
 	SearchAim float64
+	// LandWithin ends the search without encoding the samples at the CRF
+	// it picks, when the scores so far place that CRF within this many of
+	// one already measured (see land): the last try mostly confirmed what
+	// they said. Replayed on 0.4.27's telemetry (255 files) it saves about
+	// a quarter of the tries; the quality check still scores the whole
+	// file. A redo's search measures its pick, and so does a pick whose
+	// predicted size is near losing the comparison. 2 by default; 0 turns
+	// it off.
+	LandWithin int
 	// SpreadMargin raises the bar for the samples' mean by this many times
 	// the spread of their own means (best minus worst sample, scaled to two
 	// samples' worth for files with more; see meanSpread) at that CRF:
@@ -255,7 +264,7 @@ func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 	o := EncodeOptions{
 		FFmpeg: "ffmpeg", FFprobe: "ffprobe",
 		Preset: 4, TargetVMAF: 93, LowVMAFMargin: 5, CRF: 30, MinCRF: 10, MaxCRF: 55,
-		CloseEnoughVMAF: 0.5, CloseEnoughLow: 1.5, SearchAim: 0.3, SpreadMargin: DefaultSpreadMargin, StartMargin: DefaultStartMargin, MaxEncodeRatio: 4, EncodeRatioPerGB: 2,
+		CloseEnoughVMAF: 0.5, CloseEnoughLow: 1.5, SearchAim: 0.3, LandWithin: DefaultLandWithin, SpreadMargin: DefaultSpreadMargin, StartMargin: DefaultStartMargin, MaxEncodeRatio: 4, EncodeRatioPerGB: 2,
 		LeanBitsPerPixel: 0.05,
 		FilmGrain:        8, TemporalFilter: true, Target4KPlus: 2, KeyframeSeconds: 10,
 		Samples: 2, SampleSeconds: DefaultSampleSeconds, SampleEveryMinutes: DefaultSampleEveryMinutes, NearMissVMAF: 0.25, NearMissLow: 1, NearMissMinutes: 0, RedoStep: true, StartSampleSeconds: DefaultStartSampleSeconds, StartSampleMinMinutes: DefaultStartSampleMinMinutes, MaxSampleShare: DefaultMaxSampleShare, ThresholdPercent: DefaultThresholdPercent, Batch: true,
@@ -313,6 +322,8 @@ func (o EncodeOptions) validate() error {
 		return errors.New("the minutes per sample must be zero (off) or positive")
 	case o.StartMargin < 0:
 		return errors.New("the start margin must be zero or positive")
+	case o.LandWithin < 0:
+		return errors.New("the CRFs to land within must be zero (off) or positive")
 	case o.SearchAim < 0:
 		return errors.New("the search aim must be zero or positive")
 	case o.MinSizeBytes < 0 || o.LeanBitsPerPixel < 0:
@@ -582,8 +593,13 @@ type EncodeJob struct {
 	StartPassed bool
 
 	sizes sampleSizes
-	// points are the CRFs the first search measured, at the speed it
-	// settled on, for a redo to step from (see redoStep).
+	// Landed says the search picked CRF without encoding the samples
+	// there: VMAF, LowVMAF and the predictions follow from neighbouring
+	// CRFs (see LandWithin).
+	Landed bool
+	// points are the CRFs the first search measured (and the one it landed
+	// on, see Landed), at the speed it settled on, for a redo to step from
+	// (see redoStep).
 	points map[int]sampleResult
 	// firstGap and firstLowGap are how much the samples overrated the
 	// first encode in the quality check, on the mean and the worst 5%.
@@ -1762,7 +1778,7 @@ func redoSearch(ctx context.Context, o EncodeOptions, plan *EncodePlan, batch *b
 	r.MaxCRF = j.CRF - 1
 	r.MinCRF = min(o.MinCRF, r.MaxCRF)
 	r.FixedSpeed, r.Batch, r.AlwaysEncode = true, false, true
-	r.CloseEnoughVMAF, r.CloseEnoughLow = 0, 0
+	r.CloseEnoughVMAF, r.CloseEnoughLow, r.LandWithin = 0, 0, 0
 	r.SpreadMargin, r.StartMargin = 0, 0 // the bar comes from the whole file's scores
 	redo := &redoPlan{failed: j.CRF, hard: hardSpots(o, j.Info, j.Spread)}
 	failedAt := fmt.Sprintf("CRF %d fell short on the whole file (VMAF %.2f, worst 5%% %.2f; the samples said %.2f and %.2f)",
@@ -2207,6 +2223,9 @@ type sampleResult struct {
 	// perSample is each sample's own scores and sizes, in sample order
 	// (nil for a saved measurement).
 	perSample []SampleScore
+	// predicted says the samples weren't encoded at this CRF: the figures
+	// follow from its neighbours (see land).
+	predicted bool
 }
 
 // StageTimes is the time a file spent in each step, for the telemetry.
@@ -2266,6 +2285,10 @@ type searcher struct {
 	// lose the comparison; a failing CRF that loses ends the search (any
 	// passing CRF is lower, so bigger), with lost set.
 	loses func(r sampleResult) bool
+	// closeCall, if set, reports whether samples this size put the file
+	// near or past losing the comparison: that pick is measured, not
+	// predicted (see land).
+	closeCall func(r sampleResult) bool
 	// baseSpeed and baseRatio: the speed asked for and its predicted
 	// encode ratio, when the search starts faster because the speed
 	// costs measured so far put that speed well over the budget.
@@ -2377,6 +2400,26 @@ func (s *searcher) search(ctx context.Context, lo, hi, start int) (int, sampleRe
 			same = 0
 		}
 		lastPass = pass
+		if c, lr, how, ok := s.land(lo, hi); ok {
+			if _, tried := s.tried[c]; tried {
+				best = c
+				s.note(fmt.Sprintf("CRF %d is the pick: %s put CRF %d too near the target or below it", c, how, c+1))
+				break
+			}
+			measured := false
+			if s.known != nil {
+				_, measured = s.known(s.o.Preset, c)
+			}
+			if !measured && (s.closeCall == nil || !s.closeCall(lr)) {
+				best = c
+				s.tried[c] = lr
+				s.note(fmt.Sprintf("CRF %d is the pick, not test-encoded: %s predict VMAF %.2f, worst 5%% %.2f there; the quality check scores the whole file", c, how, lr.vmaf, lr.low))
+				break
+			}
+			mid, s.why = c, "where "+how+" put the pick"
+			s.expect = s.trials + 1
+			continue
+		}
 		// Tries landing on the same side of the answer again and again
 		// mean the line is a poor fit: guess pulls harder towards the
 		// other side each time (see guess), and in the end bisects.

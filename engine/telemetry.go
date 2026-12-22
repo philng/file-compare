@@ -103,6 +103,9 @@ type FileTelemetry struct {
 	CRFFrom   string `json:"crf_from,omitempty"`
 	Speed     int    `json:"speed"`
 	FilmGrain int    `json:"film_grain"`
+	// Landed: the search picked CRF without encoding the samples there, so
+	// the scores and predictions below follow from neighbouring CRFs.
+	Landed bool `json:"landed,omitempty"`
 	// Sampled scores and predictions, from the search.
 	VMAF           float64 `json:"vmaf,omitempty"`
 	LowVMAF        float64 `json:"low_vmaf,omitempty"`
@@ -301,7 +304,7 @@ func fileTelemetry(j *EncodeJob) *FileTelemetry {
 		PredictedBytes: j.PredictedBytes, CheckVMAF: j.CheckVMAF, CheckLowVMAF: j.CheckLowVMAF, CheckEvery: j.CheckedEvery,
 		CheckShort: j.CheckShort, StartCRF: j.StartCRF, StartFrom: j.StartFrom, StartBytes: j.StartBytes, StartVMAF: j.StartVMAF,
 		StartPassed: j.StartPassed, TriesNew: j.NewTries, TriesReused: j.ReusedTries, ExtraSamples: j.ExtraSamples, Redos: j.Redos,
-		Remuxed: j.Remuxed, SearchSec: j.SearchTime.Seconds(), SampleEncodeSec: j.SampleEncodeTime.Seconds(),
+		Remuxed: j.Remuxed, Landed: j.Landed, SearchSec: j.SearchTime.Seconds(), SampleEncodeSec: j.SampleEncodeTime.Seconds(),
 		ProbeSec: j.Stages.Probe.Seconds(), ExtractSec: j.Stages.Extract.Seconds(), SampleVMAFSec: j.Stages.SampleVMAF.Seconds(),
 		RecheckSec: j.Stages.Recheck.Seconds(), VerifySec: j.Stages.Verify.Seconds(),
 		Traits: j.Traits, CheckSpread: j.Spread,
