@@ -115,6 +115,9 @@ func parseEncodeArgs(name, usage string, args []string, stderr io.Writer) (*enco
 	startSampleMin := fs.Float64("start-sample-min", def.StartSampleMinMinutes, "leave the start sample out of files shorter than this many `minutes` (0, the default: every file gets one)")
 	spreadMargin := fs.Float64("spread-margin", def.SpreadMargin, "make the samples' mean beat the target by this `multiple` of how far apart the samples' own means are, since samples that disagree pin the file down less well (0 turns it off)")
 	startMargin := fs.Float64("start-margin", def.StartMargin, "make the samples' mean beat the target by this `multiple` of how far the start sample's mean trails the other samples', since a weak start often means the samples missed the file's hardest parts (0 turns it off)")
+	wholeClose := fs.Float64("close-enough-whole", def.WholeCloseEnough, "-close-enough-vmaf for clips so short that each try encodes the whole clip (0: the same)")
+	shortClip := fs.Float64("short-clip", def.ShortClipSeconds, "search clips under this many `seconds` on one sample from the middle, and under two samples' length whole (0: like any other file)")
+	shortMargin := fs.Float64("short-clip-margin", def.ShortClipMargin, "how many `points` above the target that one sample must score")
 	landWithin := fs.Int("land-within", def.LandWithin, "pick a CRF without test-encoding the samples there when the scores so far place it within this many `CRFs` of one already tried (0: always test the pick)")
 	closeEnoughLow := fs.Float64("close-enough-low", def.CloseEnoughLow, "also stop the search at a passing CRF whose worst 5% is within this many `points` of its floor, however high its mean (0 turns it off)")
 	closeEnough := fs.Float64("close-enough-vmaf", def.CloseEnoughVMAF, "stop the search at a CRF that passes the target by at most this many `points` (a slightly smaller file isn't worth more tries)")
@@ -272,6 +275,15 @@ func parseEncodeArgs(name, usage string, args []string, stderr io.Writer) (*enco
 	}
 	if set["close-enough-vmaf"] {
 		opts.CloseEnoughVMAF = *closeEnough
+	}
+	if set["close-enough-whole"] {
+		opts.WholeCloseEnough = *wholeClose
+	}
+	if set["short-clip"] {
+		opts.ShortClipSeconds = *shortClip
+	}
+	if set["short-clip-margin"] {
+		opts.ShortClipMargin = *shortMargin
 	}
 	if set["land-within"] {
 		opts.LandWithin = *landWithin

@@ -91,7 +91,10 @@ func TestSampleSpans(t *testing.T) {
 	if len(spans) < n || spans[0][0] != 600.0/(float64(n)+1)-secs/2 || spans[0][1]-spans[0][0] != secs {
 		t.Errorf("%v", spans)
 	}
-	if s := sampleSpans(o, &MediaInfo{Duration: 30}); len(s) != 1 || s[0] != [2]float64{0, 30} {
+	if s := sampleSpans(o, &MediaInfo{Duration: 60}); len(s) != 1 || s[0] != [2]float64{25, 35} {
+		t.Errorf("a short clip has one sample, in the middle: %v", s)
+	}
+	if s := sampleSpans(o, &MediaInfo{Duration: 15}); len(s) != 1 || s[0] != [2]float64{0, 15} {
 		t.Errorf("a short file is its own sample: %v", s)
 	}
 	o.StartSampleSeconds = 0
