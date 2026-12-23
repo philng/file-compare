@@ -347,7 +347,7 @@ func (g *groupChoice) start() int {
 func (o EncodeOptions) fingerprint() string {
 	return fmt.Sprintf("v10 vmaf=%g low=%g crf=%d-%d speed=%d grain=%d kf=%g samples=%dx%g close=%g ratio=%g pergb=%g",
 		o.TargetVMAF, o.LowVMAFMargin, o.MinCRF, o.MaxCRF, o.Preset, o.FilmGrain, o.KeyframeSeconds, o.Samples, o.SampleSeconds,
-		o.CloseEnoughVMAF, o.MaxEncodeRatio, o.EncodeRatioPerGB) + fmt.Sprintf(" fixed=%v share=%g aim=%g lowclose=%g", o.FixedSpeed, o.MaxSampleShare, o.SearchAim, o.CloseEnoughLow) + o.spreadFingerprint() + o.startMarginFingerprint() + o.sampleEveryFingerprint() + o.landFingerprint() + o.startFingerprint(nil) + o.tfFingerprint(o.FilmGrain)
+		o.CloseEnoughVMAF, o.MaxEncodeRatio, o.EncodeRatioPerGB) + fmt.Sprintf(" fixed=%v share=%g aim=%g lowclose=%g", o.FixedSpeed, o.MaxSampleShare, o.SearchAim, o.CloseEnoughLow) + o.spreadFingerprint() + o.startMarginFingerprint() + o.sampleEveryFingerprint() + o.landFingerprint() + o.shortFingerprint() + o.startFingerprint(nil) + o.tfFingerprint(o.FilmGrain)
 }
 
 // startFingerprint is " start=N" when the file gets a start sample, else
@@ -393,6 +393,19 @@ func (o EncodeOptions) landFingerprint() string {
 		return ""
 	}
 	return fmt.Sprintf(" land=%d", o.LandWithin)
+}
+
+// shortFingerprint is the short clips' settings, each left out when off, so
+// results found without them still count.
+func (o EncodeOptions) shortFingerprint() string {
+	fp := ""
+	if o.ShortClipSeconds > 0 {
+		fp += fmt.Sprintf(" short=%g/%g", o.ShortClipSeconds, o.ShortClipMargin)
+	}
+	if o.WholeCloseEnough > 0 {
+		fp += fmt.Sprintf(" wholeclose=%g", o.WholeCloseEnough)
+	}
+	return fp
 }
 
 // startMarginFingerprint is " startmargin=N" with a start margin and a
@@ -664,7 +677,7 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 		},
 		loses: func(r sampleResult) bool { return clearLoss(o, j.Source.Size, r.sizes, j.Info) },
 		closeCall: func(r sampleResult) bool {
-			return !o.AlwaysEncode && margin(j.Source.Size, r.sizes.predictBytes(j.Source.Size, j.Info.Duration)) <= o.ThresholdPercent+closeCallPoints
+			return !o.AlwaysEncode && margin(j.Source.Size, r.sizes.predictBytes(j.Source.Size, j.Info.Duration)) <= o.ThresholdPercent+o.callPoints(j.Info)
 		},
 		baseSpeed: baseSpeed, baseRatio: baseRatio, stages: &j.Stages,
 		speedFactor: func(from, to int) (float64, bool) {
@@ -723,6 +736,9 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 	default:
 		done.Stage = fmt.Sprintf("highest CRF reaching VMAF %g, worst 5%% ≥ %g", o.TargetVMAF, o.TargetVMAF-o.LowVMAFMargin)
 		var plus []string
+		if m := o.shortMargin(j.Info); m > 0 {
+			plus = append(plus, fmt.Sprintf("%g for a clip judged on one sample", m))
+		}
 		if o.SpreadMargin > 0 && r.spread > 0 {
 			plus = append(plus, fmt.Sprintf("%g × the samples' spread of %.2f", o.SpreadMargin, r.spread))
 		}
@@ -776,7 +792,7 @@ func clearLoss(o EncodeOptions, size int64, sizes sampleSizes, info *MediaInfo) 
 		return false
 	}
 	p := sizes.predictBytes(size, info.Duration)
-	return p > 0 && margin(size, p) < o.ThresholdPercent-closeCallPoints
+	return p > 0 && margin(size, p) < o.ThresholdPercent-o.callPoints(info)
 }
 
 // findBatchMarker looks for a BatchMarker in the file's folder and its

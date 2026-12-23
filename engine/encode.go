@@ -83,6 +83,14 @@ type EncodeOptions struct {
 	// target by at most this (on the tighter of the mean and the worst 5%),
 	// target by less than this, instead of testing its neighbours.
 	CloseEnoughVMAF float64
+	// WholeCloseEnough replaces CloseEnoughVMAF, when that is on, for a
+	// clip sampled whole (see wholeFileSample): each try there encodes the
+	// whole clip, and the try that passes becomes the file, so another is
+	// worth less than the bit of size it would save. Not used for a pass
+	// whose size is near losing the comparison. Replayed on 0.4.28's
+	// telemetry (23 clips of 10-20 s) it saves about a third of their time
+	// for about 9% more size. 2 by default; 0 leaves CloseEnoughVMAF.
+	WholeCloseEnough float64
 	// CloseEnoughLow also ends the search at a passing CRF whose worst 5%
 	// is within this of its floor (89.5 or below for a floor of 88, by
 	// default), however far its mean is above the target: pushing the
@@ -181,6 +189,17 @@ type EncodeOptions struct {
 	// for the search and for grain detection.
 	Samples       int
 	SampleSeconds float64
+	// ShortClipSeconds searches clips shorter than this on one sample from
+	// the middle, with no start sample, and those too short even for that
+	// (under 20 s with the 10 s default) whole. The usual three samples
+	// are 30 s: in 0.4.28's telemetry (162 clips, median 45 s) searching
+	// took 61% of the time, since a try encoded most of a clip or all of
+	// it. The middle 10 s missed the whole clip's VMAF by ±0.3 at 20-40 s
+	// and ±0.5 at 40-90 s, so ShortClipMargin raises the bar for that
+	// one sample. Replayed there, the clips under 90 s take about 30% less
+	// time in all for about the same size, with about 5 redos in 141. 90
+	// and 0.3 by default; 0 seconds turns it off.
+	ShortClipSeconds, ShortClipMargin float64
 	// SampleEveryMinutes gives long files more samples: one per this many
 	// minutes of running time, at least Samples and at most
 	// maxScaledSamples. Two 10 s samples are about 1% of a 40-minute file;
@@ -264,7 +283,7 @@ func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 	o := EncodeOptions{
 		FFmpeg: "ffmpeg", FFprobe: "ffprobe",
 		Preset: 4, TargetVMAF: 93, LowVMAFMargin: 5, CRF: 30, MinCRF: 10, MaxCRF: 55,
-		CloseEnoughVMAF: 0.5, CloseEnoughLow: 1.5, SearchAim: 0.3, LandWithin: DefaultLandWithin, SpreadMargin: DefaultSpreadMargin, StartMargin: DefaultStartMargin, MaxEncodeRatio: 4, EncodeRatioPerGB: 2,
+		CloseEnoughVMAF: 0.5, CloseEnoughLow: 1.5, SearchAim: 0.3, LandWithin: DefaultLandWithin, WholeCloseEnough: 2, ShortClipSeconds: DefaultShortClipSeconds, ShortClipMargin: 0.3, SpreadMargin: DefaultSpreadMargin, StartMargin: DefaultStartMargin, MaxEncodeRatio: 4, EncodeRatioPerGB: 2,
 		LeanBitsPerPixel: 0.05,
 		FilmGrain:        8, TemporalFilter: true, Target4KPlus: 2, KeyframeSeconds: 10,
 		Samples: 2, SampleSeconds: DefaultSampleSeconds, SampleEveryMinutes: DefaultSampleEveryMinutes, NearMissVMAF: 0.25, NearMissLow: 1, NearMissMinutes: 0, RedoStep: true, StartSampleSeconds: DefaultStartSampleSeconds, StartSampleMinMinutes: DefaultStartSampleMinMinutes, MaxSampleShare: DefaultMaxSampleShare, ThresholdPercent: DefaultThresholdPercent, Batch: true,
@@ -308,6 +327,10 @@ func (o EncodeOptions) validate() error {
 		return errors.New("the worst-5% close-enough margin must be zero or positive")
 	case o.CloseEnoughVMAF < 0:
 		return errors.New("the close-enough margin must be zero or positive")
+	case o.WholeCloseEnough < 0:
+		return errors.New("the close-enough margin for clips tested whole must be zero or positive")
+	case o.ShortClipSeconds < 0 || o.ShortClipMargin < 0:
+		return errors.New("the short-clip length and margin must be zero or positive")
 	case o.StartSampleSeconds < 0:
 		return errors.New("the start sample's length must be zero (off) or positive")
 	case o.StartSampleMinMinutes < 0:
@@ -358,7 +381,7 @@ const DefaultStartSampleMinMinutes = 0.0
 // in seconds; ok is false when there is none (off, or a file sampled
 // whole).
 func (o EncodeOptions) startSampleSpan(info *MediaInfo) (span [2]float64, ok bool) {
-	if o.StartSampleSeconds <= 0 || info == nil || info.Duration <= 0 || wholeFileSample(o, info) ||
+	if o.StartSampleSeconds <= 0 || info == nil || info.Duration <= 0 || wholeFileSample(o, info) || o.shortClip(info) ||
 		info.Duration < o.StartSampleMinMinutes*60 {
 		return span, false
 	}
@@ -377,6 +400,21 @@ const DefaultSampleEveryMinutes = 8.0
 
 // maxScaledSamples caps the samples SampleEveryMinutes adds.
 const maxScaledSamples = 6
+
+// DefaultShortClipSeconds is the default ShortClipSeconds.
+const DefaultShortClipSeconds = 90.0
+
+// shortClip reports whether a file is searched on one sample, or whole if
+// it is too short for that (see ShortClipSeconds).
+func (o EncodeOptions) shortClip(info *MediaInfo) bool {
+	return info != nil && info.Duration > 0 && info.Duration < o.ShortClipSeconds
+}
+
+// oneSample reports whether a file is searched on a single sample that is
+// only part of it.
+func (o EncodeOptions) oneSample(info *MediaInfo) bool {
+	return o.shortClip(info) && !wholeFileSample(o, info)
+}
 
 // samplesFor is how many samples a file of this running time gets before
 // the MaxSampleShare cap: Samples, or more for a long file (see
@@ -405,8 +443,11 @@ func (o EncodeOptions) samplePlan(info *MediaInfo) (n int, secs float64) {
 
 // cappedPlan is samplesFor × SampleSeconds capped at MaxSampleShare of
 // the file: shorter samples first, down to MinSampleSeconds, then fewer of
-// them, down to 2.
+// them, down to 2. A short clip gets one (see ShortClipSeconds).
 func (o EncodeOptions) cappedPlan(info *MediaInfo) (n int, secs float64) {
+	if o.shortClip(info) {
+		return 1, o.SampleSeconds
+	}
 	n, secs = o.samplesFor(info), o.SampleSeconds
 	if o.MaxSampleShare <= 0 {
 		return n, secs
@@ -1779,7 +1820,7 @@ func redoSearch(ctx context.Context, o EncodeOptions, plan *EncodePlan, batch *b
 	r.MinCRF = min(o.MinCRF, r.MaxCRF)
 	r.FixedSpeed, r.Batch, r.AlwaysEncode = true, false, true
 	r.CloseEnoughVMAF, r.CloseEnoughLow, r.LandWithin = 0, 0, 0
-	r.SpreadMargin, r.StartMargin = 0, 0 // the bar comes from the whole file's scores
+	r.SpreadMargin, r.StartMargin, r.ShortClipMargin = 0, 0, 0 // the bar comes from the whole file's scores
 	redo := &redoPlan{failed: j.CRF, hard: hardSpots(o, j.Info, j.Spread)}
 	failedAt := fmt.Sprintf("CRF %d fell short on the whole file (VMAF %.2f, worst 5%% %.2f; the samples said %.2f and %.2f)",
 		j.CRF, j.CheckVMAF, j.CheckLowVMAF, j.VMAF, j.LowVMAF)
@@ -1924,6 +1965,20 @@ func checkEncodeSpace(j *EncodeJob) error {
 // within about 10% of the real size.
 const closeCallPoints = 5
 
+// oneSampleCallPoints is closeCallPoints for a file searched on a single
+// sample: two samples of a file differ in size by about 20% (one standard
+// deviation, in the telemetry up to 0.4.28), so one says less.
+const oneSampleCallPoints = 15
+
+// callPoints is how near the threshold a file's prediction is a close
+// call.
+func (o EncodeOptions) callPoints(info *MediaInfo) float64 {
+	if o.oneSample(info) {
+		return oneSampleCallPoints
+	}
+	return closeCallPoints
+}
+
 // margin is how much larger the original is than the AV1 file, in percent,
 // the number the comparison checks against its threshold.
 func margin(original, encoded int64) float64 {
@@ -1946,7 +2001,7 @@ func worthEncoding(ctx context.Context, o EncodeOptions, j *EncodeJob, emit func
 	if m > o.ThresholdPercent {
 		return true, nil
 	}
-	if m < o.ThresholdPercent-closeCallPoints || wholeFileSample(o, j.Info) || j.ExtraSamples > 0 {
+	if m < o.ThresholdPercent-o.callPoints(j.Info) || wholeFileSample(o, j.Info) || j.ExtraSamples > 0 {
 		return false, nil
 	}
 	defer func(start time.Time) { j.Stages.Recheck += since(ctx, start) }(time.Now())
@@ -2287,7 +2342,8 @@ type searcher struct {
 	loses func(r sampleResult) bool
 	// closeCall, if set, reports whether samples this size put the file
 	// near or past losing the comparison: that pick is measured, not
-	// predicted (see land).
+	// predicted (see land), and must be closer to the target (see
+	// closeEnough).
 	closeCall func(r sampleResult) bool
 	// baseSpeed and baseRatio: the speed asked for and its predicted
 	// encode ratio, when the search starts faster because the speed
@@ -2376,9 +2432,9 @@ func (s *searcher) search(ctx context.Context, lo, hi, start int) (int, sampleRe
 		if s.trials == 1 && s.tooSlow(r) && encodeRatio(r) > s.o.EncodeRatioLimit(s.fileBytes)*earlySwitchMargin {
 			return mid, r, errTooSlow
 		}
-		if pass && s.o.CloseEnoughVMAF > 0 && s.slack(r) <= s.o.CloseEnoughVMAF {
+		if pass && s.o.CloseEnoughVMAF > 0 && s.slack(r) <= s.closeEnough(r) {
 			best = mid
-			s.note(fmt.Sprintf("CRF %d passes by %.2f, within %g: close enough, the search stops", mid, s.slack(r), s.o.CloseEnoughVMAF))
+			s.note(fmt.Sprintf("CRF %d passes by %.2f, within %g: close enough, the search stops", mid, s.slack(r), s.closeEnough(r)))
 			break
 		}
 		if floor := s.o.TargetVMAF - s.o.LowVMAFMargin; pass && s.o.CloseEnoughLow > 0 && r.low-floor <= s.o.CloseEnoughLow {
@@ -2548,6 +2604,14 @@ func (s *searcher) tooSlow(r sampleResult) bool {
 // minAutoSpeed is the slowest speed a file with time to spare steps down
 // to.
 const minAutoSpeed = 4
+
+// shortMargin is ShortClipMargin for a file searched on one sample, else 0.
+func (o EncodeOptions) shortMargin(info *MediaInfo) float64 {
+	if o.oneSample(info) {
+		return o.ShortClipMargin
+	}
+	return 0
+}
 
 // slowerFactor is how much longer 2 speed steps slower is assumed to take
 // until speed costs have been measured (SVT-AV1 4 vs 6: about 2×; erring
@@ -2775,6 +2839,17 @@ func rangeTrials(lo, hi int) int {
 		return 0
 	}
 	return bits.Len(uint(hi - lo + 1))
+}
+
+// closeEnough is by how much a passing result may beat the target for the
+// search to stop there: CloseEnoughVMAF, or WholeCloseEnough for a clip
+// sampled whole, unless its size is near losing the comparison (a higher
+// CRF might then win it).
+func (s *searcher) closeEnough(r sampleResult) float64 {
+	if s.keep && s.o.WholeCloseEnough > s.o.CloseEnoughVMAF && (s.closeCall == nil || !s.closeCall(r)) {
+		return s.o.WholeCloseEnough
+	}
+	return s.o.CloseEnoughVMAF
 }
 
 // slack is how far a result is above the target (negative: below), on
@@ -3119,9 +3194,10 @@ func (s *searcher) passes(r sampleResult) bool {
 
 // meanBar is what the samples' mean must reach: the target plus
 // SpreadMargin times how far apart the samples' own means are, plus
-// StartMargin times how far the start sample trails them.
+// StartMargin times how far the start sample trails them, plus
+// ShortClipMargin when one sample stands for the file.
 func (s *searcher) meanBar(r sampleResult) float64 {
-	return s.o.TargetVMAF + s.o.SpreadMargin*r.spread + s.o.StartMargin*r.startLag
+	return s.o.TargetVMAF + s.o.shortMargin(s.info) + s.o.SpreadMargin*r.spread + s.o.StartMargin*r.startLag
 }
 
 // startLag is how far the start sample's mean falls below the regular

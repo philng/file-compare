@@ -145,6 +145,7 @@ func TestEncodeReusesWholeFileSearch(t *testing.T) {
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	makeFile(t, filepath.Join(o, "clip.mkv"), 30000)
 	opts, cmds := fakeOptions(t, fakeDefaults())
+	opts.WholeCloseEnough = 0 // the search goes on to CRF 30
 	t.Setenv(fakeff.EnvDuration, "30")
 	t.Setenv(fakeff.EnvSubCodec, "mov_text")
 	plan, err := BuildEncodePlan(o, n, "", opts)

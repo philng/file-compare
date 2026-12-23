@@ -592,6 +592,7 @@ func TestCheckVMAF(t *testing.T) {
 // first, down to MinSampleSeconds, then fewer, never under 2.
 func TestSamplePlan(t *testing.T) {
 	o := DefaultEncodeOptions()
+	o.ShortClipSeconds = 0 // short clips have their own tests
 	if o.SampleSeconds != 10 || o.Samples != 2 {
 		t.Fatalf("default samples %d × %g s", o.Samples, o.SampleSeconds)
 	}
@@ -669,14 +670,15 @@ func TestSamplePlan(t *testing.T) {
 	}
 }
 
-// A one-minute clip is searched on two 10-second samples: each CRF tried
-// costs a third of a whole encode, not all of it.
+// With ShortClipSeconds off, a one-minute clip is searched on two 10-second
+// samples: each CRF tried costs a third of a whole encode, not all of it.
 func TestShortClipSearchedOnSamples(t *testing.T) {
 	base := t.TempDir()
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	makeVideoFile(t, filepath.Join(o, "clip.mkv"), 110, 100000)
 	t.Setenv(fakeff.EnvDuration, "65")
 	opts, cmds := fakeOptions(t, fakeDefaults())
+	opts.ShortClipSeconds = 0
 	opts.AlwaysEncode = true
 	plan, err := BuildEncodePlan(o, n, "", opts)
 	if err != nil {
