@@ -3,11 +3,13 @@ package engine
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // queueCRF is a folder's settings: a fixed CRF, nothing skipped for
@@ -101,6 +103,36 @@ func TestQueueAddConcurrent(t *testing.T) {
 	}
 	if len(es) != 12 || len(ids) != 12 {
 		t.Errorf("%d entries, %d ids", len(es), len(ids))
+	}
+}
+
+// On Windows a lock file that is just being deleted answers "access
+// denied": that is waited out, but a lasting refusal is reported, and
+// elsewhere it is an error at once.
+func TestQueueLockDenied(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "queue.json.lock")
+	denied := &fs.PathError{Op: "open", Path: p, Err: fs.ErrPermission}
+	tries := 0
+	passing := func() error {
+		if tries++; tries < 3 {
+			return denied
+		}
+		return nil
+	}
+	release, err := waitQueueLock(p, 5*time.Second, true, passing)
+	if err != nil || tries != 3 {
+		t.Fatalf("passing refusal: %v after %d tries", err, tries)
+	}
+	release()
+
+	tries = 0
+	lasting := func() error { tries++; return denied }
+	if _, err := waitQueueLock(p, 50*time.Millisecond, true, lasting); !errors.Is(err, fs.ErrPermission) || tries < 2 {
+		t.Errorf("lasting refusal: %v after %d tries", err, tries)
+	}
+	tries = 0
+	if _, err := waitQueueLock(p, 5*time.Second, false, lasting); !errors.Is(err, fs.ErrPermission) || tries != 1 {
+		t.Errorf("refusal off Windows: %v after %d tries", err, tries)
 	}
 }
 

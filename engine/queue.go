@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -476,22 +477,39 @@ func (q *Queue) update(change func(*queueFile) error) error {
 // seconds for another process's change; a lock older than staleAfter was
 // left by a process that died mid-change and is taken over.
 func lockQueueFile(p string) (func(), error) {
-	const staleAfter = 30 * time.Second
-	deadline := time.Now().Add(5 * time.Second)
-	for {
+	return waitQueueLock(p, 5*time.Second, runtime.GOOS == "windows", func() error {
 		f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err != nil {
+			return err
+		}
+		return f.Close()
+	})
+}
+
+// waitQueueLock is lockQueueFile with the wait and the creation of the
+// lock file given. On Windows (deniedIsBusy) a lock file that is just being
+// deleted by its last holder refuses a new one with "access denied" rather
+// than "exists", so that is waited out too; a folder that really can't be
+// written gives that error once the wait is over.
+func waitQueueLock(p string, wait time.Duration, deniedIsBusy bool, create func() error) (func(), error) {
+	const staleAfter = 30 * time.Second
+	deadline := time.Now().Add(wait)
+	for {
+		err := create()
 		if err == nil {
-			_ = f.Close()
 			return func() { _ = os.Remove(p) }, nil
 		}
-		if !errors.Is(err, fs.ErrExist) {
+		denied := deniedIsBusy && errors.Is(err, fs.ErrPermission)
+		if !denied && !errors.Is(err, fs.ErrExist) {
 			return nil, err
 		}
-		if st, err := os.Stat(p); err == nil && time.Since(st.ModTime()) > staleAfter {
-			_ = os.Remove(p)
+		if st, serr := os.Stat(p); serr == nil && time.Since(st.ModTime()) > staleAfter && os.Remove(p) == nil {
 			continue
 		}
 		if time.Now().After(deadline) {
+			if denied {
+				return nil, err
+			}
 			return nil, fmt.Errorf("the queue is busy (%s); try again", p)
 		}
 		time.Sleep(20 * time.Millisecond)
