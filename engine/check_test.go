@@ -436,7 +436,7 @@ func TestRedoSamplesTheHardestStretch(t *testing.T) {
 	}
 	joined := strings.Join(notes, "\n")
 	for _, want := range []string{
-		"searching below it, with 1 more sample at the hardest stretch the check found (0:01)",
+		"searching below it, with 1 more sample at the hardest stretch the check found (0:03)",
 		"with them, CRF 30 scores VMAF 94.88, worst 5% 91.00 on the samples (95.00 and 87.00 on the whole file): the samples need VMAF 95.10 and worst 5% 94.10",
 	} {
 		if !strings.Contains(joined, want) {

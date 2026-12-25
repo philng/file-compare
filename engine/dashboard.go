@@ -68,6 +68,9 @@ type DashboardData struct {
 	// Sources are the encoded files whose picture was measured, latest of
 	// each, highest CRF first.
 	Sources []FileTelemetry
+	// V1 are the files the quality check also scored with VMAF v1, latest
+	// check of each, TargetVMAF filled in.
+	V1 []FileTelemetry
 	// Machines are the computers and tool versions the runs used.
 	Machines []MachineSummary
 }
@@ -331,7 +334,8 @@ func AnalyzeTelemetry(recs []TelemetryRecord) DashboardData {
 	d.SampleCounts = map[int]int{}
 	fewer := map[int]*FewerSamples{}
 	spreads, sources := map[string]FileSpread{}, map[string]FileTelemetry{}
-	var spreadOrder, sourceOrder []string
+	v1 := map[string]FileTelemetry{}
+	var spreadOrder, sourceOrder, v1Order []string
 	machines := map[string]*MachineSummary{}
 	var machineOrder []string
 	machineFor := func(r TelemetryRecord) *MachineSummary {
@@ -441,6 +445,16 @@ func AnalyzeTelemetry(recs []TelemetryRecord) DashboardData {
 				spreads[f.Rel] = FileSpread{Rel: f.Rel, CRF: f.CRF, TargetVMAF: target, CheckVMAF: f.CheckVMAF,
 					Spread: *f.CheckSpread, Short: f.CheckShort}
 			}
+			if f.CheckV1Model != "" {
+				if _, seen := v1[f.Rel]; !seen {
+					v1Order = append(v1Order, f.Rel)
+				}
+				c := *f
+				if c.TargetVMAF <= 0 {
+					c.TargetVMAF = targets[r.RunID]
+				}
+				v1[f.Rel] = c
+			}
 			if f.Traits != nil {
 				if _, seen := sources[f.Rel]; !seen {
 					sourceOrder = append(sourceOrder, f.Rel)
@@ -549,6 +563,9 @@ func AnalyzeTelemetry(recs []TelemetryRecord) DashboardData {
 		d.Sources = append(d.Sources, sources[rel])
 	}
 	sort.SliceStable(d.Sources, func(a, b int) bool { return d.Sources[a].CRF > d.Sources[b].CRF })
+	for _, rel := range v1Order {
+		d.V1 = append(d.V1, v1[rel])
+	}
 	for _, k := range machineOrder {
 		d.Machines = append(d.Machines, *machines[k])
 	}
@@ -908,6 +925,7 @@ func renderDashboardBody(b *strings.Builder, d DashboardData) {
 	renderSamples(b, d)
 	renderAccuracy(b, d)
 	renderSpread(b, d)
+	renderV1(b, d)
 	renderSources(b, d)
 	renderSkipped(b, d)
 	renderMachines(b, d)
@@ -1529,6 +1547,80 @@ func renderSpread(b *strings.Builder, d DashboardData) {
 		}
 		fmt.Fprintf(b, "<tr><td>%s%s</td><td class='n'>%d</td><td class='n'>%.2f</td><td class='n'>%.2f</td><td class='n'>%.2f</td><td class='n'>%.2f</td><td>%s</td><td>%s</td></tr>",
 			esc(f.Rel), short, f.CRF, f.CheckVMAF, f.Spread.P5, f.Spread.P1, f.Spread.Min, esc(worst), esc(strings.Join(others, " · ")))
+	}
+	b.WriteString("</table></div>\n")
+}
+
+// v1NearTarget is how far from its target a file's whole-file VMAF may be
+// for its v1 score to say what the target is worth on v1's scale.
+const v1NearTarget = 1.0
+
+// V1Match is what files that met a target scored on a VMAF v1 model.
+type V1Match struct {
+	Model  string
+	Target float64
+	// Files were scored with both; Near of them came out within
+	// v1NearTarget of the target, and Scores (sorted) and LowScores are
+	// those files' v1 means and worst 5%.
+	Files, Near       int
+	Scores, LowScores []float64
+}
+
+// V1Matches groups files by v1 model and target, most files first.
+func V1Matches(files []FileTelemetry) []V1Match {
+	type key struct {
+		model  string
+		target float64
+	}
+	at := map[key]int{}
+	var out []V1Match
+	for _, f := range files {
+		if f.CheckV1Model == "" || f.TargetVMAF <= 0 {
+			continue
+		}
+		k := key{f.CheckV1Model, f.TargetVMAF}
+		i, ok := at[k]
+		if !ok {
+			i = len(out)
+			at[k] = i
+			out = append(out, V1Match{Model: k.model, Target: k.target})
+		}
+		m := &out[i]
+		m.Files++
+		if math.Abs(f.CheckVMAF-f.TargetVMAF) <= v1NearTarget {
+			m.Near++
+			m.Scores = append(m.Scores, f.CheckV1VMAF)
+			m.LowScores = append(m.LowScores, f.CheckV1LowVMAF)
+		}
+	}
+	for i := range out {
+		sort.Float64s(out[i].Scores)
+		sort.Float64s(out[i].LowScores)
+	}
+	sort.SliceStable(out, func(a, b int) bool { return out[a].Files > out[b].Files })
+	return out
+}
+
+func renderV1(b *strings.Builder, d DashboardData) {
+	esc := html.EscapeString
+	b.WriteString("<h2>What is the target worth on VMAF v1?</h2>\n")
+	fmt.Fprintf(b, "<p>The quality check also scores each file with VMAF v1, Netflix's newer version. It's recorded for comparison only: the search and the check still use the target's own VMAF. The scales differ and there is no fixed conversion, so this shows what files that came out within %g of their target scored on v1. The median is the v1 target that would match today's quality; the wider the range, the more a v1 target would change which files get more or fewer bits.</p>\n", v1NearTarget)
+	ms := V1Matches(d.V1)
+	if len(ms) == 0 {
+		b.WriteString("<p class='empty'>No data yet: this needs encodes with the quality check, from this version on, and an ffmpeg with the VMAF v1 models (setup-ffmpeg installs one). HDR files aren't scored with v1.</p>\n")
+		return
+	}
+	b.WriteString("<div class='viz'><table><tr><th>v1 model</th><th class='n'>Target</th><th class='n'>Files scored</th><th class='n'>Near the target</th><th class='n'>v1 median</th><th class='n'>Middle half</th><th class='n'>Range</th><th class='n'>v1 worst 5%, median</th></tr>")
+	for _, m := range ms {
+		median, half, span, low := "–", "–", "–", "–"
+		if m.Near > 0 {
+			median = fmt.Sprintf("%.1f", quantile(m.Scores, 0.5))
+			half = fmt.Sprintf("%.1f to %.1f", quantile(m.Scores, 0.25), quantile(m.Scores, 0.75))
+			span = fmt.Sprintf("%.1f to %.1f", quantile(m.Scores, 0), quantile(m.Scores, 1))
+			low = fmt.Sprintf("%.1f", quantile(m.LowScores, 0.5))
+		}
+		fmt.Fprintf(b, "<tr><td>%s</td><td class='n'>%g</td><td class='n'>%d</td><td class='n'>%d</td><td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td></tr>",
+			esc(m.Model), m.Target, m.Files, m.Near, median, half, span, low)
 	}
 	b.WriteString("</table></div>\n")
 }

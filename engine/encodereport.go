@@ -15,6 +15,7 @@ import (
 var EncodeCSVColumns = []string{
 	"file", "status", "crf", "crf_source", "batch_group", "vmaf", "vmaf_worst_5_percent", "check_vmaf", "check_vmaf_worst_5_percent", "check_every", "check_short", "film_grain", "speed",
 	"original_bytes", "av1_bytes", "predicted_av1_bytes", "saved_percent", "extra_samples", "encode_seconds", "output_path", "note",
+	"check_vmaf_v1", "check_vmaf_v1_worst_5_percent",
 }
 
 func savedPercent(j *EncodeJob) (float64, bool) {
@@ -26,7 +27,7 @@ func savedPercent(j *EncodeJob) (float64, bool) {
 
 // encodeCells are a job's values, shared by the CSV and the HTML.
 type encodeCells struct {
-	crf, vmaf, low, checkVMAF, checkLow, checkEvery, checkShort, grain, speed, out, predicted, saved, secs, note string
+	crf, vmaf, low, checkVMAF, checkLow, checkEvery, checkShort, grain, speed, out, predicted, saved, secs, note, checkV1, checkV1Low string
 }
 
 func cellsOf(j *EncodeJob) encodeCells {
@@ -51,6 +52,10 @@ func cellsOf(j *EncodeJob) encodeCells {
 		c.checkLow = strconv.FormatFloat(j.CheckLowVMAF, 'f', 2, 64)
 		c.checkEvery = strconv.Itoa(j.CheckedEvery)
 		c.checkShort = strconv.FormatBool(j.CheckShort)
+	}
+	if j.CheckV1Model != "" {
+		c.checkV1 = strconv.FormatFloat(j.CheckV1VMAF, 'f', 2, 64)
+		c.checkV1Low = strconv.FormatFloat(j.CheckV1LowVMAF, 'f', 2, 64)
 	}
 	if j.Status == EncodeDone {
 		c.out = strconv.FormatInt(j.OutputSize, 10)
@@ -95,10 +100,10 @@ func WriteEncodeCSV(p *EncodePlan, path string) error {
 			extra = strconv.Itoa(j.ExtraSamples)
 		}
 		_ = w.Write([]string{j.Name(), encodeStatus(j), c.crf, j.CRFFrom, j.Group, c.vmaf, c.low, c.checkVMAF, c.checkLow, c.checkEvery, c.checkShort, c.grain, c.speed,
-			strconv.FormatInt(j.Source.Size, 10), c.out, c.predicted, c.saved, extra, c.secs, out, c.note})
+			strconv.FormatInt(j.Source.Size, 10), c.out, c.predicted, c.saved, extra, c.secs, out, c.note, c.checkV1, c.checkV1Low})
 	}
 	for _, wr := range p.Warnings {
-		_ = w.Write([]string{wr.Rel, "warning", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", wr.Folder + ": " + wr.Message})
+		_ = w.Write([]string{wr.Rel, "warning", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", wr.Folder + ": " + wr.Message, "", ""})
 	}
 	w.Flush()
 	if err := w.Error(); err != nil {
