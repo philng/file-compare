@@ -582,6 +582,31 @@ func TestPoolScores(t *testing.T) {
 	}
 }
 
+// A file whose samples reach the target, but not the bar a weak start
+// raises above it, is searched for the target itself, not skipped.
+func TestUnreachableRaisedBarFallsBack(t *testing.T) {
+	base := t.TempDir()
+	o := filepath.Join(base, "o")
+	src := filepath.Join(o, "a.mkv")
+	makeVideoFile(t, src, 110, 100000)
+	opts, _ := fakeOptions(t, fakeDefaults())
+	// The other samples score 110 - 0.5 × CRF, the start sample 4 lower,
+	// counting for a tenth: at CRF 26 the mean is 96.6 and the bar 99.
+	opts.StartSampleSeconds, opts.MinCRF = DefaultStartSampleSeconds, 26
+	t.Setenv(fakeff.EnvDuration, "100")
+	t.Setenv(fakeff.EnvStartVMAFDrop, "4")
+	j := runFake(t, o, filepath.Join(base, "n"), opts).Jobs[0]
+	if j.Status != EncodeDone || j.CRF != 29 || j.VMAF < 95 || !strings.Contains(j.Note, "searched for the target itself") {
+		t.Errorf("%s, CRF %d, VMAF %.2f: %s", j.Status, j.CRF, j.VMAF, j.Note)
+	}
+	// Short of the target itself: still skipped, and says so.
+	makeVideoFile(t, src, 100, 100000)
+	opts.AlwaysEncode = true // not stopped early as a loss
+	if j := runFake(t, o, filepath.Join(base, "n2"), opts).Jobs[0]; j.Status != EncodeSkipped || !strings.Contains(j.Note, "not reached") {
+		t.Errorf("short of the target: %s, VMAF %.2f: %s", j.Status, j.VMAF, j.Note)
+	}
+}
+
 // Samples that disagree must beat the target by SpreadMargin times how
 // far apart their means are, so the search settles lower.
 func TestSpreadMarginRaisesTheBar(t *testing.T) {
@@ -859,6 +884,19 @@ func TestFourKAimsHigherWithoutTemporalFilter(t *testing.T) {
 	if j.Status != EncodeDone || j.CRF < 25 || j.CRF > 26 || j.VMAF < 97 || !fullTF() || j.TargetVMAF != 97 || j.TemporalFilter {
 		t.Fatalf("4K: %s, CRF %d, filter off %v, target %g: %s", j.Status, j.CRF, fullTF(), j.TargetVMAF, j.Note)
 	}
+	// Portrait 4K is treated the same, and scored with the 4K model.
+	t.Setenv(fakeff.EnvWidth, "2160")
+	t.Setenv(fakeff.EnvHeight, "3840")
+	j = runFake(t, o, filepath.Join(base, "portrait"), opts).Jobs[0]
+	if j.Status != EncodeDone || j.VMAF < 97 || !fullTF() || j.TargetVMAF != 97 || j.TemporalFilter {
+		t.Fatalf("portrait 4K: %s, CRF %d, filter off %v, target %g: %s", j.Status, j.CRF, fullTF(), j.TargetVMAF, j.Note)
+	}
+	runs := vmafCmds(cmds())
+	if last := strings.Join(runs[len(runs)-1], " "); !strings.Contains(last, "vmaf_4k_v0.6.1") {
+		t.Errorf("portrait 4K scored with %s", last)
+	}
+	t.Setenv(fakeff.EnvWidth, "3840")
+	t.Setenv(fakeff.EnvHeight, "2160")
 	// Kept on by the option, or by the folder.
 	opts.TemporalFilter4K = true
 	if j := runFake(t, o, filepath.Join(base, "n3"), opts).Jobs[0]; fullTF() || !j.TemporalFilter {

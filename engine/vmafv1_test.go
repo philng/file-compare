@@ -23,6 +23,8 @@ func TestVMAFV1Model(t *testing.T) {
 		{"SD, upscaled to 1080p", &MediaInfo{Width: 720, Height: 480, FrameRate: 29.97}, "vmaf_v1.0.16_3d0h"},
 		{"1080p60", &MediaInfo{Width: 1920, Height: 1080, FrameRate: 59.94}, "vmaf_v1.0.16_hfr_3d0h"},
 		{"4K", &MediaInfo{Width: 3840, Height: 2160, FrameRate: 24}, "vmaf_v1.0.16_1d5h_2160"},
+		{"portrait 4K", &MediaInfo{Width: 2160, Height: 3840, FrameRate: 24}, "vmaf_v1.0.16_1d5h_2160"},
+		{"portrait 1440p", &MediaInfo{Width: 1440, Height: 2560, FrameRate: 24}, "vmaf_v1.0.16_3d0h"},
 		{"4K at 50 fps", &MediaInfo{Width: 3840, Height: 2160, FrameRate: 50}, "vmaf_v1.0.16_hfr_1d5h_2160"},
 		{"HDR", &MediaInfo{Width: 3840, Height: 2160, FrameRate: 24, ColorTransfer: "smpte2084"}, ""},
 	} {
