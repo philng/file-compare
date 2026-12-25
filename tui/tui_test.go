@@ -495,14 +495,21 @@ func TestListsPutInfoBeforeNames(t *testing.T) {
 			t.Errorf("%d columns: header %q, row %q", w, header, row)
 		}
 	}
-	m, _ = press(t, m, "e")
+	// The fake ffmpeg, as the list only shows with a suitable one.
+	m, _ = press(t, f.encodeModel(t), "enter", "enter", "enter", "e")
+	rows := 0
 	for _, l := range strings.Split(screen(m), "\n") {
-		if strings.Contains(l, "c.mkv") && !strings.HasPrefix(strings.TrimSpace(l), "encode") {
-			t.Errorf("encode list: %q", l)
+		for name, want := range map[string]string{"c.mkv": "> [x] encode", "a.mp4": "skip"} {
+			if strings.Contains(l, name) {
+				rows++
+				if !strings.HasPrefix(strings.TrimSpace(l), want) {
+					t.Errorf("encode list: %q", l)
+				}
+			}
 		}
-		if strings.Contains(l, "a.mp4") && !strings.HasPrefix(strings.TrimSpace(l), "skip") {
-			t.Errorf("encode list: %q", l)
-		}
+	}
+	if rows != 2 {
+		t.Errorf("%d rows in the encode list:\n%s", rows, screen(m))
 	}
 }
 
