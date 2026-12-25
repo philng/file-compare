@@ -31,6 +31,10 @@ match in NEW, or in OUTPUT if given (moved there by an earlier comparison),
 are skipped, so an interrupted run can simply be started again. Ctrl+C stops
 cleanly and removes the half-written file.
 
+-only encodes just the files, folders or patterns it names; give it once for
+each. Without a slash a name matches anywhere in ORIGINAL, with one it is a
+path from the top (/a.mkv is only the a.mkv at the top).
+
 Quality is chosen per file by target-quality search: short samples are
 encoded and scored with VMAF until the highest CRF that still reaches
 -target-vmaf is found. Similar files (episodes of a season) reuse the CRF
@@ -130,6 +134,8 @@ func parseEncodeArgs(name, usage string, args []string, stderr io.Writer) (*enco
 	ffprobe := fs.String("ffprobe", "", "ffprobe `program` to run (default: from the same place as ffmpeg)")
 	var exts extList
 	fs.Var(&exts, "ext", "only encode this `extension` (repeatable or comma-separated); default: common video types")
+	var only onlyList
+	fs.Var(&only, "only", "only encode this `file`, folder or pattern in ORIGINAL, e.g. a.mkv, Show/S01 or '*1080p*' (repeatable; quote patterns)")
 	allFiles := fs.Bool("all-files", false, "consider every file regardless of extension")
 	reportDir := fs.String("report-dir", "", "where to write the HTML/CSV encode report (default: NEW)")
 	dryRun := fs.Bool("dry-run", false, "list what would be encoded without running ffmpeg")
@@ -305,7 +311,7 @@ func parseEncodeArgs(name, usage string, args []string, stderr io.Writer) (*enco
 	}
 	tools := fftools.Resolve(*ffmpeg, *ffprobe)
 	opts.FFmpeg, opts.FFprobe = tools.FFmpeg, tools.FFprobe
-	opts.Extensions, opts.AllFiles = exts, *allFiles
+	opts.Extensions, opts.AllFiles, opts.Only = exts, *allFiles, only
 
 	req := &encodeRequest{
 		original: fs.Arg(0), newDir: fs.Arg(1), reportDir: *reportDir, opts: opts, tools: tools,
@@ -330,6 +336,12 @@ func encodePlan(ctx context.Context, req *encodeRequest, plan *engine.EncodePlan
 		fmt.Fprintf(stdout, "Encoding with %s.\n", opts.Mode())
 		if savedNote {
 			fmt.Fprintln(stdout, savedSettingsNote)
+		}
+		if t := opts.OnlyText(); t != "" {
+			fmt.Fprintf(stdout, "Encoding %s.\n", t)
+		}
+		for _, w := range plan.Warnings {
+			fmt.Fprintf(stdout, "%-12s %s  %s\n", "Warning", w.Rel, w.Message)
 		}
 		for _, j := range plan.Jobs {
 			if j.Status == engine.EncodeSkipped {

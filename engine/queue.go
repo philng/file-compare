@@ -165,7 +165,8 @@ type QueueAdd struct {
 
 // Add puts a folder at the end of the queue, with its folders made
 // absolute (the runner may start elsewhere). A folder pair already waiting
-// or running is refused, as are folders an encode couldn't use.
+// or running with the same files picked (or all of them) is refused, as are
+// folders an encode couldn't use.
 func (q *Queue) Add(a QueueAdd) (QueueEntry, error) {
 	if err := a.Options.validate(); err != nil {
 		return QueueEntry{}, err
@@ -199,7 +200,7 @@ func (q *Queue) Add(a QueueAdd) (QueueEntry, error) {
 	e.Mode = e.Options.Mode()
 	err = q.update(func(f *queueFile) error {
 		for _, x := range f.Entries {
-			if (x.Status == QueueWaiting || x.Status == QueueRunning) && x.Original == e.Original && x.New == e.New {
+			if (x.Status == QueueWaiting || x.Status == QueueRunning) && x.Original == e.Original && x.New == e.New && coversOnly(x.Options.Only, e.Options.Only) {
 				return fmt.Errorf("%s is already in the queue (#%s, %s)", e.Original, x.ID, x.Status)
 			}
 		}
@@ -272,7 +273,7 @@ func (q *Queue) Retry(id string) error {
 			return fmt.Errorf("#%s is %s already", id, e.Status)
 		}
 		for _, x := range f.Entries {
-			if x.ID != id && (x.Status == QueueWaiting || x.Status == QueueRunning) && x.Original == e.Original && x.New == e.New {
+			if x.ID != id && (x.Status == QueueWaiting || x.Status == QueueRunning) && x.Original == e.Original && x.New == e.New && coversOnly(x.Options.Only, e.Options.Only) {
 				return fmt.Errorf("%s is already in the queue again (#%s)", e.Original, x.ID)
 			}
 		}

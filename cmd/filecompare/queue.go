@@ -149,6 +149,9 @@ func queueEntryText(e engine.QueueEntry) string {
 		fmt.Fprintf(&b, "     Output: %s\n", e.Output)
 	}
 	fmt.Fprintf(&b, "     %s\n", e.Mode)
+	if t := e.Options.OnlyText(); t != "" {
+		fmt.Fprintf(&b, "     %s\n", t)
+	}
 	return b.String()
 }
 
@@ -167,6 +170,9 @@ func queueAdd(q *engine.Queue, args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	fmt.Fprintf(stdout, "Added #%s: %s -> %s\nEncoding with %s.\n", e.ID, e.Original, e.New, e.Mode)
+	if t := e.Options.OnlyText(); t != "" {
+		fmt.Fprintf(stdout, "Encoding %s.\n", t)
+	}
 	if req.savedNote {
 		fmt.Fprintln(stdout, savedSettingsNote)
 	}

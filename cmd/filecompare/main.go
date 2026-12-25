@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -48,6 +49,13 @@ type extList []string
 
 func (e *extList) String() string     { return strings.Join(*e, ",") }
 func (e *extList) Set(v string) error { *e = append(*e, strings.Split(v, ",")...); return nil }
+
+// onlyList is -only: one name or pattern each time, as names can hold
+// commas. A path may be typed with the system's own separators.
+type onlyList []string
+
+func (o *onlyList) String() string     { return strings.Join(*o, ", ") }
+func (o *onlyList) Set(v string) error { *o = append(*o, filepath.ToSlash(v)); return nil }
 
 const usage = `Usage: filecompare                            (opens the terminal UI)
        filecompare [options] ORIGINAL NEW OUTPUT

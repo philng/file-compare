@@ -270,6 +270,9 @@ type EncodeOptions struct {
 	// as in Options.
 	Extensions []string
 	AllFiles   bool
+	// Only limits the encode to these files, folders or patterns in
+	// Original (see onlyMatches); empty encodes them all.
+	Only []string `json:",omitempty"`
 }
 
 // DefaultEncodeOptions returns the small preset.
@@ -302,6 +305,9 @@ func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 }
 
 func (o EncodeOptions) validate() error {
+	if err := validateOnly(o.Only); err != nil {
+		return err
+	}
 	switch {
 	case o.Preset < 0 || o.Preset > 13:
 		return errors.New("preset (speed) must be between 0 and 13")
@@ -713,7 +719,8 @@ func (p *EncodePlan) Queued() []*EncodeJob {
 // New. A file is skipped when New already has a file with the same name
 // (any extension), or when output (optional) already has one, i.e. an
 // earlier comparison already moved it there. That makes a run resumable:
-// run it again and only the files not yet encoded are done.
+// run it again and only the files not yet encoded are done. opts.Only
+// leaves every other file out of the plan.
 func BuildEncodePlan(original, newDir, output string, opts EncodeOptions) (*EncodePlan, error) {
 	if err := opts.validate(); err != nil {
 		return nil, err
@@ -729,6 +736,9 @@ func BuildEncodePlan(original, newDir, output string, opts EncodeOptions) (*Enco
 	origScan, err := ScanFolder(original, "Original", exts)
 	if err != nil {
 		return nil, fmt.Errorf("scanning Original folder: %w", err)
+	}
+	if err := keepOnly(origScan, original, opts.Only); err != nil {
+		return nil, err
 	}
 	plan := &EncodePlan{OriginalRoot: original, NewRoot: newDir, OutputRoot: output, Options: opts, Warnings: origScan.Warnings}
 	existing := map[string]string{} // key -> where it already is

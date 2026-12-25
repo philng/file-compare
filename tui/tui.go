@@ -450,6 +450,7 @@ func (m Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case "e":
 			m.step, m.enc.plan, m.enc.planErr, m.enc.confirm = stepEncodeSetup, nil, nil, false
+			m.resetPicks()
 			m.enc.ff = ffmpegState{}
 			m.queue.err, m.queue.note = nil, ""
 			m.serveDashboard()

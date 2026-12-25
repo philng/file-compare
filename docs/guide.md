@@ -36,7 +36,7 @@ Run `filecompare` with no arguments.
 
 4. **Read the results.** You see a summary, where the report was saved, and anything that needs a look. `enter` returns to the preview.
 
-5. **Encode from the app.** On the preview, `e` opens the encode screen. It lists what will be encoded and skipped, and the settings in use. `s` opens the settings, `t` estimates the whole folder's size and encoding time, and `v` adds clips to watch to that estimate (both below). `a` adds the folders to the [encoding queue](#the-encoding-queue) with the settings shown instead, and `u` shows the queue. `enter` starts. While it runs you see the search as a table, one row per CRF tried, and what it is doing right now (encoding or scoring a sample) with its own bar, then a bar for the encode; the overall bar covers both and shows the time left. `esc` (or `ctrl+c`) asks whether to stop, and `y` stops safely; any other key keeps it running, so a stray key can't end a long run. The report and run log say what stopped it. `p` pauses once the file in progress is done and `P` pauses at once (Linux and macOS); `p` again carries on (see [Pausing](#pausing)). It skips files predicted to lose the comparison at the threshold in the settings. When it's done, the encode report is written into New and `enter` takes you to the comparison.
+5. **Encode from the app.** On the preview, `e` opens the encode screen. It lists what will be encoded and skipped, and the settings in use. `s` opens the settings, `t` estimates the whole folder's size and encoding time, and `v` adds clips to watch to that estimate (both below). `a` adds the folders to the [encoding queue](#the-encoding-queue) with the settings shown instead, and `u` shows the queue. `enter` starts. To encode only some files, untick the others: `↑`/`↓` (or `PgUp`/`PgDn`) moves through the list, `space` ticks or unticks a file and `c` ticks all or none. The estimate, the queue and the encode then use just the ticked files. The ticks are kept while the app is open and Original stays the same, so you can encode the same files again into another New folder with other settings. While it runs you see the search as a table, one row per CRF tried, and what it is doing right now (encoding or scoring a sample) with its own bar, then a bar for the encode; the overall bar covers both and shows the time left. `esc` (or `ctrl+c`) asks whether to stop, and `y` stops safely; any other key keeps it running, so a stray key can't end a long run. The report and run log say what stopped it. `p` pauses once the file in progress is done and `P` pauses at once (Linux and macOS); `p` again carries on (see [Pausing](#pausing)). It skips files predicted to lose the comparison at the threshold in the settings. When it's done, the encode report is written into New and `enter` takes you to the comparison.
 
 6. **Settings.** `s` on the preview or the encode screen opens one page with every setting, so the other screens keep only actions. `↑`/`↓` picks a setting and `←`/`→` (or `+`/`-`, or `enter` for on/off) changes it, with a line under the list saying what it does. `d` resets the encode settings to the preset's, and `esc` goes back.
 
@@ -205,6 +205,7 @@ Any option overrides the preset, e.g. `--preset small --speed 5`. The settings s
 | `--close-enough-vmaf N` | stop at a CRF that passes the target by at most N (0.5) |
 | `--min-size-mb N`, `--lean-bpp B` | skip files under N MB, or already below B bits per pixel (off, 0.05) |
 | `--always-encode` | encode every file, even small, lean or predicted to lose |
+| `--only NAME` | encode only this file, folder or pattern in Original (repeatable); see below |
 | `--estimate`, `--clips` | in the dry run, estimate the whole folder from one file per batch group; also save clips to watch |
 | `--report-dir DIR` | where to write the encode report (default: New; the telemetry and dashboard always stay in New) |
 | `--defaults` | ignore the settings saved in the app (by default they're the starting point and flags override them) |
@@ -239,6 +240,16 @@ It shows:
 
 To make your own charts, load the log directly. DuckDB does it with `SELECT * FROM read_json('.filecompare-telemetry.jsonl')`, and pandas with `read_json(path, lines=True)`. Dry runs record nothing.
 
+**Encode only some files.** `--only` names a file, a folder or a pattern in Original; repeat it for each one:
+
+```sh
+filecompare encode --only "Film A.mkv" --only Show/S01 --only '*1080p*' ~/Videos/original ~/Videos/av1
+```
+
+Everything else is left alone. Upper and lower case count the same. A name without a slash matches anywhere in Original; with a slash it is the path from the top, so `/a.mkv` is only the `a.mkv` at the top. `*` and `?` stand for any characters or one character within a name, and `[abc]` for one of those. Names with brackets work as they are. Quote patterns so the shell doesn't expand them. A name that matches nothing is listed as a warning, and if none matches, nothing runs. Add `-n` to check the list first.
+
+To compare two settings on the same files, give both runs the same `--only` and different New folders.
+
 It's safe to stop and restart. Each file is written under a hidden temporary name and only gets its real name when finished, `Ctrl+C` removes the half-written file, and a rerun skips everything already in New (or in Output, if you pass it).
 
 ### Pausing
@@ -272,7 +283,7 @@ Add folders from any of these, also while the queue is running; it picks them up
 | A second terminal | `filecompare queue add [encode options] ORIGINAL NEW [OUTPUT]` | `filecompare queue` |
 | The dashboard (`d` on the app's encode screens, or `filecompare dashboard --serve NEW`) | the **Add to the queue** form, with the settings saved in the app | the **Encoding queue** panel |
 
-`queue add` takes every option `filecompare encode` does, with the app's saved settings as the starting point (`--defaults` ignores them), so `filecompare queue add --preset strict ~/Videos/Films ~/Videos/Films-av1` queues one folder on strict while the next keeps small. It won't queue a dry run or an estimate, or a folder pair that is already waiting.
+`queue add` takes every option `filecompare encode` does, with the app's saved settings as the starting point (`--defaults` ignores them), so `filecompare queue add --preset strict ~/Videos/Films ~/Videos/Films-av1` queues one folder on strict while the next keeps small. With `--only`, or files unticked in the app, the queue keeps the picks with the folder. It won't queue a dry run or an estimate, or a folder pair that is already waiting with the same files (or all of them).
 
 Run it with `filecompare queue run`, or `enter` on the app's queue screen (`u`). Each folder is encoded exactly as `filecompare encode` would, with its report, logs, telemetry and dashboard in its own New, then the next folder starts. Stopping the encode (`Ctrl+C`, or `esc` then `y` in the app) puts the folder back to waiting at its place and ends the run; the next run carries on with it where it left off. Pausing works as for any encode ([Pausing](#pausing)) and holds the queue too. A folder that can't be encoded at all (its Original has gone, say) is marked failed and the queue moves on; a missing ffmpeg stops the queue with every folder still waiting. Only one run works through the queue at a time; a second `queue run`, or `enter` in another app, says it's already running.
 

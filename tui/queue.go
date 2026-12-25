@@ -59,7 +59,7 @@ func (m *Model) addToQueue() {
 	if m.cfg.Queue == nil {
 		return
 	}
-	e, err := m.cfg.Queue.Add(engine.QueueAdd{Original: m.dirs[0], New: m.dirs[1], Output: m.dirs[2], Options: m.enc.opts, By: "app"})
+	e, err := m.cfg.Queue.Add(engine.QueueAdd{Original: m.dirs[0], New: m.dirs[1], Output: m.dirs[2], Options: m.pickedOptions(), By: "app"})
 	if err != nil {
 		m.queue.err = err
 		return
@@ -275,28 +275,14 @@ func (m Model) renderQueue(b *strings.Builder) {
 			fmt.Fprintf(&eb, "      %s %s\n", dimStyle.Render("Output:"), e.Output)
 		}
 		fmt.Fprintf(&eb, "      %s\n", dimStyle.Render(e.Mode))
+		if t := e.Options.OnlyText(); t != "" {
+			fmt.Fprintf(&eb, "      %s\n", dimStyle.Render(t))
+		}
 		blocks = append(blocks, eb.String())
 	}
 	// Show the folders around the chosen one that fit above the keys.
 	room := max(5, m.height-linesTall(b.String(), m.width)-4)
-	first, last := m.queue.cursor, m.queue.cursor
-	used := 0
-	if len(blocks) > 0 {
-		used = linesTall(strings.TrimSuffix(blocks[first], "\n"), m.width)
-	}
-	for grew := true; grew; {
-		grew = false
-		if last+1 < len(blocks) {
-			if h := linesTall(strings.TrimSuffix(blocks[last+1], "\n"), m.width); used+h <= room {
-				last, used, grew = last+1, used+h, true
-			}
-		}
-		if first > 0 {
-			if h := linesTall(strings.TrimSuffix(blocks[first-1], "\n"), m.width); used+h <= room {
-				first, used, grew = first-1, used+h, true
-			}
-		}
-	}
+	first, last := windowAround(blocks, m.queue.cursor, room, m.width)
 	if len(blocks) > 0 {
 		if first > 0 {
 			b.WriteString(dimStyle.Render(fmt.Sprintf("  … %d above", first)) + "\n")
@@ -325,6 +311,31 @@ func (m Model) renderQueue(b *strings.Builder) {
 	}
 	keys = append(keys, "esc", "back", "q", "quit")
 	b.WriteString(help(keys...))
+}
+
+// windowAround picks the blocks around the one at cursor that fit in room
+// lines, once wrapped to width: blocks[first:last+1].
+func windowAround(blocks []string, cursor, room, width int) (first, last int) {
+	first, last = cursor, cursor
+	if len(blocks) == 0 {
+		return first, last
+	}
+	tall := func(i int) int { return max(1, linesTall(blocks[i], width)) }
+	used := tall(cursor)
+	for grew := true; grew; {
+		grew = false
+		if last+1 < len(blocks) {
+			if h := tall(last + 1); used+h <= room {
+				last, used, grew = last+1, used+h, true
+			}
+		}
+		if first > 0 {
+			if h := tall(first - 1); used+h <= room {
+				first, used, grew = first-1, used+h, true
+			}
+		}
+	}
+	return first, last
 }
 
 // queueSetupLines is the encode screen's line about the queue (the run
