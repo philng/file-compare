@@ -162,8 +162,8 @@ func TestTelemetrySourceMachineAndSpread(t *testing.T) {
 	if sp.ProfileSeconds != ProfileSeconds || len(sp.ProfileVMAF) == 0 || len(sp.ProfileVMAF) != len(sp.ProfileFrames) || len(sp.SampleSpans) == 0 {
 		t.Errorf("profile %g s %v, frames %v, sample spans %v", sp.ProfileSeconds, sp.ProfileVMAF, sp.ProfileFrames, sp.SampleSpans)
 	}
-	if w := sp.Worst[0]; w.Start != 0 || w.InSample || w.Min != sp.Min {
-		t.Errorf("worst %+v: the fake's dip is at frame 35 (1.5 s), before any sample", w)
+	if w := sp.Worst[0]; w.Start != 2 || w.InSample || w.Min != sp.Min {
+		t.Errorf("worst %+v: the fake's dip is at frame 77 (3.2 s; every 11th is scored), before any sample", w)
 	}
 
 	d := AnalyzeTelemetry(recs)
@@ -172,7 +172,7 @@ func TestTelemetrySourceMachineAndSpread(t *testing.T) {
 		t.Errorf("spreads %d, sources %d, machines %+v", len(d.Spreads), len(d.Sources), d.Machines)
 	}
 	page := RenderDashboard(d, n, time.Now())
-	for _, want := range []string{"Do the samples see the hardest parts?", "Worst stretch inside a sample", "0 of 1", "0:00: ",
+	for _, want := range []string{"Do the samples see the hardest parts?", "Worst stretch inside a sample", "0 of 1", "0:02: ",
 		"not sampled", "What the sources are like", "Detail (SI)", "Machines and versions", "v9.9.9", "1.2.3"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("dashboard lacks %q", want)

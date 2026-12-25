@@ -78,6 +78,9 @@ func logEncodeEvent(log *safety.RunLog, e EncodeEvent) {
 			if j.CheckedEvery > 0 {
 				data["check_vmaf"], data["check_vmaf_worst_5_percent"] = j.CheckVMAF, j.CheckLowVMAF
 				data["check_every"], data["check_short"] = j.CheckedEvery, j.CheckShort
+				if j.CheckV1Model != "" {
+					data["check_vmaf_v1"], data["check_vmaf_v1_worst_5_percent"], data["check_v1_model"] = j.CheckV1VMAF, j.CheckV1LowVMAF, j.CheckV1Model
+				}
 			}
 			msg := fmt.Sprintf("Encoded at CRF %d (%s): %s -> %s", j.CRF, j.CRFFrom, HumanSize(j.Source.Size), HumanSize(j.OutputSize))
 			if c := CheckText(j); c != "" {

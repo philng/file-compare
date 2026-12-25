@@ -596,6 +596,12 @@ type EncodeJob struct {
 	CheckVMAF, CheckLowVMAF float64
 	CheckedEvery            int
 	CheckShort              bool
+	// CheckV1VMAF and CheckV1LowVMAF are the same frames scored with the
+	// VMAF v1 model CheckV1Model, for comparison only: nothing is decided
+	// on them. CheckV1Model is empty when they weren't scored (see
+	// vmafV1Model).
+	CheckV1VMAF, CheckV1LowVMAF float64
+	CheckV1Model                string
 	// ReusedTries and NewTries count the CRFs its searches took from
 	// saved measurements and the ones they encoded.
 	ReusedTries, NewTries int
@@ -1192,6 +1198,29 @@ func causeText(ctx context.Context) string {
 // uses4KModel reports whether info is scored with VMAF's 4K model: wider
 // than 2560.
 func uses4KModel(info *MediaInfo) bool { return info != nil && info.Width > 2560 }
+
+// highFrameRate is the frame rate from which VMAF v1's high-frame-rate
+// models are used: Netflix calibrated them for about 50 and 60 fps.
+const highFrameRate = 48
+
+// vmafV1Model is the VMAF v1 model that scores a file of info beside the
+// current one in the quality check: the 1080p model, or the 4K one that is
+// closest to vmaf_4k_v0.6.1 where that is used. It is empty for HDR, whose
+// v1 models need a conversion this check doesn't set up; the SDR models'
+// scores mean nothing there.
+func vmafV1Model(info *MediaInfo) string {
+	if info == nil || info.HDR() {
+		return ""
+	}
+	name := "vmaf_v1.0.16_"
+	if info.FrameRate >= highFrameRate {
+		name += "hfr_"
+	}
+	if uses4KModel(info) {
+		return name + "1d5h_2160"
+	}
+	return name + "3d0h"
+}
 
 // for4K is o for a file of info: for a 4K source, the target raised by
 // Target4KPlus and temporal filtering off unless TemporalFilter4K or the
@@ -1884,9 +1913,18 @@ func checkQuality(ctx context.Context, o EncodeOptions, j *EncodeJob, encoded st
 	stage := CheckStage(o.CheckEvery)
 	emit(EncodeEvent{Kind: EncodeCheck, CRF: j.CRF, Stage: stage})
 	var frames []int
-	scores, err := scoreVMAF(ctx, vmafRun{o: o, info: j.Info, work: work, grain: j.FilmGrain, log: "check.json", traits: &j.Traits,
+	var v1 []float64
+	run := vmafRun{o: o, info: j.Info, work: work, grain: j.FilmGrain, log: "check.json", traits: &j.Traits,
 		encoded: encoded, ref: j.Source.Path, refStream: j.Info.VideoIndex, subsample: o.CheckEvery,
-		report: func(pct float64) { emit(EncodeEvent{Kind: EncodeCheck, CRF: j.CRF, Stage: stage, Percent: pct}) }, frames: &frames})
+		report: func(pct float64) { emit(EncodeEvent{Kind: EncodeCheck, CRF: j.CRF, Stage: stage, Percent: pct}) }, frames: &frames,
+		v1Model: vmafV1Model(j.Info), v1: &v1}
+	scores, err := scoreVMAF(ctx, run)
+	if err != nil && ctx.Err() == nil && run.v1Model != "" {
+		// Most likely an ffmpeg from before VMAF v1 (libvmaf 3.2). The v1
+		// score is an extra, so check without it.
+		run.v1Model, v1, frames = "", nil, nil
+		scores, err = scoreVMAF(ctx, run)
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -1896,6 +1934,10 @@ func checkQuality(ctx context.Context, o EncodeOptions, j *EncodeJob, encoded st
 	}
 	emit(EncodeEvent{Kind: EncodeCheck, CRF: j.CRF, Stage: stage, Percent: 100})
 	j.CheckVMAF, j.CheckLowVMAF, j.CheckedEvery = mean(scores), percentile(scores, 5), o.CheckEvery
+	j.CheckV1VMAF, j.CheckV1LowVMAF, j.CheckV1Model = 0, 0, ""
+	if len(v1) > 0 {
+		j.CheckV1VMAF, j.CheckV1LowVMAF, j.CheckV1Model = mean(v1), percentile(v1, 5), run.v1Model
+	}
 	j.Spread = vmafSpread(scores, frames, j.Info.FrameRate, sampleSpans(o, j.Info))
 	lowTarget := o.TargetVMAF - o.LowVMAFMargin
 	j.CheckShort = j.CheckVMAF < o.TargetVMAF || j.CheckLowVMAF < lowTarget
@@ -3417,6 +3459,10 @@ type vmafRun struct {
 	// traits, if set, also measures the original's picture in the same
 	// pass (see traitsBranch).
 	traits **ContentTraits
+	// v1Model, if set, is a VMAF v1 model to score the same frames with in
+	// the same pass; v1 gets its scores.
+	v1Model string
+	v1      *[]float64
 }
 
 // scoreVMAF runs a VMAF measurement and returns the frame scores.
@@ -3448,8 +3494,20 @@ func scoreVMAF(ctx context.Context, v vmafRun) ([]float64, error) {
 	if v.subsample > 1 {
 		opts += fmt.Sprintf(":n_subsample=%d", v.subsample)
 	}
+	model := ""
 	if uses4KModel(v.info) {
-		opts += ":model=version=vmaf_4k_v0.6.1"
+		model = "version=vmaf_4k_v0.6.1"
+	}
+	if v.v1Model != "" {
+		// Two models in one pass share the decoding. Each needs a name in
+		// the log; the first keeps the one it has when alone.
+		if model == "" {
+			model = "version=vmaf_v0.6.1"
+		}
+		model += `\\:name=vmaf|version=` + v.v1Model + `\\:name=vmaf_v1`
+	}
+	if model != "" {
+		opts += ":model=" + model
 	}
 	// The 1080p model assumes a 1080p picture on a TV. Smaller sources are
 	// watched upscaled, so score them that way: both sides are scaled
@@ -3500,6 +3558,7 @@ func scoreVMAF(ctx context.Context, v vmafRun) ([]float64, error) {
 			FrameNum int `json:"frameNum"`
 			Metrics  struct {
 				VMAF *float64 `json:"vmaf"`
+				V1   *float64 `json:"vmaf_v1"`
 			} `json:"metrics"`
 		} `json:"frames"`
 	}
@@ -3512,6 +3571,9 @@ func scoreVMAF(ctx context.Context, v vmafRun) ([]float64, error) {
 			scores = append(scores, *f.Metrics.VMAF)
 			if v.frames != nil {
 				*v.frames = append(*v.frames, f.FrameNum)
+			}
+			if v.v1 != nil && f.Metrics.V1 != nil {
+				*v.v1 = append(*v.v1, *f.Metrics.V1)
 			}
 		}
 	}
