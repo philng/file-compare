@@ -45,6 +45,7 @@ const (
 	EnvSubCodec      = "FAKEFF_SUBCODEC"       // adds one subtitle stream of this codec
 	EnvVMAFBase      = "FAKEFF_VMAF_BASE"      // 110
 	EnvVMAFSlope     = "FAKEFF_VMAF_SLOPE"     // 0.5
+	EnvNoVMAFV1      = "FAKEFF_NO_VMAF_V1"     // "1": VMAF v1 models are unknown, as in ffmpeg builds before libvmaf 3.2
 	EnvNoVMAF        = "FAKEFF_NO_VMAF"        // "1": -filters lists no libvmaf
 	EnvNoSVT         = "FAKEFF_NO_SVT"         // "1": -encoders lists no libsvtav1
 	EnvFail          = "FAKEFF_FAIL"           // "1": full encodes fail
@@ -144,6 +145,11 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	inputs := values(args, "-i")
 	out := args[len(args)-1]
 	if lavfi := value(args, "-lavfi"); strings.Contains(lavfi, "libvmaf") {
+		withV1 := strings.Contains(lavfi, "name=vmaf_v1")
+		if withV1 && os.Getenv(EnvNoVMAFV1) == "1" {
+			fmt.Fprintln(stderr, "could not load libvmaf model with version: vmaf_v1.0.16_3d0h")
+			return 1
+		}
 		b, err := os.ReadFile(inputs[0])
 		if err != nil {
 			fmt.Fprintln(stderr, err)
@@ -180,8 +186,9 @@ func Main(args []string, stdout, stderr io.Writer) int {
 			FrameNum int                `json:"frameNum"`
 			Metrics  map[string]float64 `json:"metrics"`
 		}
+		vmafOpts, _, _ := strings.Cut(lavfi[strings.Index(lavfi, "libvmaf=")+len("libvmaf="):], ";")
 		step := 1
-		for _, opt := range strings.Split(lavfi, ":") {
+		for _, opt := range strings.Split(vmafOpts, ":") {
 			if v, ok := strings.CutPrefix(opt, "n_subsample="); ok {
 				step, _ = strconv.Atoi(v)
 			}
@@ -195,10 +202,13 @@ func Main(args []string, stdout, stderr io.Writer) int {
 			case 13:
 				v += dip
 			}
-			frames = append(frames, frame{i * max(step, 1), map[string]float64{"vmaf": v}})
+			m := map[string]float64{"vmaf": v}
+			if withV1 {
+				m["vmaf_v1"] = v - 1 // a different scale: always 1 lower
+			}
+			frames = append(frames, frame{i * max(step, 1), m})
 		}
 		logPath := ""
-		vmafOpts, _, _ := strings.Cut(lavfi[strings.Index(lavfi, "libvmaf=")+len("libvmaf="):], ";")
 		for _, opt := range strings.Split(vmafOpts, ":") {
 			if v, ok := strings.CutPrefix(opt, "log_path="); ok {
 				logPath = v

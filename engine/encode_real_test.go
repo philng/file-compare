@@ -138,6 +138,12 @@ func TestRealFFmpegTargetQuality(t *testing.T) {
 	if tr := j.Traits; tr == nil || tr.SI <= 0 || tr.Frames < 4 {
 		t.Errorf("traits %+v", j.Traits)
 	}
+	// VMAF v1 scored the same frames. Only the pinned ffmpeg is sure to
+	// have its models.
+	if os.Getenv("FILECOMPARE_REQUIRE_FFMPEG") == "1" && (j.CheckV1Model != "vmaf_v1.0.16_3d0h" || j.CheckV1VMAF <= 0 || j.CheckV1LowVMAF <= 0) {
+		t.Errorf("v1: %q %.2f / %.2f", j.CheckV1Model, j.CheckV1VMAF, j.CheckV1LowVMAF)
+	}
+	t.Logf("v1: %s %.2f / %.2f", j.CheckV1Model, j.CheckV1VMAF, j.CheckV1LowVMAF)
 	t.Logf("checked: VMAF %.2f, worst 5%% %.2f", j.CheckVMAF, j.CheckLowVMAF)
 	checkAV1(t, filepath.Join(n, "clip.mkv"))
 }

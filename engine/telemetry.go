@@ -117,6 +117,11 @@ type FileTelemetry struct {
 	CheckLowVMAF float64 `json:"check_low_vmaf,omitempty"`
 	CheckEvery   int     `json:"check_every,omitempty"`
 	CheckShort   bool    `json:"check_short,omitempty"`
+	// The same frames scored with a VMAF v1 model, for comparison only
+	// (see EncodeJob.CheckV1VMAF).
+	CheckV1VMAF    float64 `json:"check_vmaf_v1,omitempty"`
+	CheckV1LowVMAF float64 `json:"check_low_vmaf_v1,omitempty"`
+	CheckV1Model   string  `json:"check_v1_model,omitempty"`
 	// CheckSpread is how the check's frame scores spread: the worst frames
 	// and the worst stretches, and whether the samples covered them.
 	CheckSpread *VMAFSpread `json:"check_spread,omitempty"`
@@ -302,6 +307,7 @@ func fileTelemetry(j *EncodeJob) *FileTelemetry {
 	f := &FileTelemetry{Rel: j.Source.Rel, Group: j.Group, SourceBytes: j.Source.Size, Status: string(j.Status), NotWorth: j.NotWorth, NearMiss: j.NearMiss, TargetVMAF: j.TargetVMAF,
 		Note: j.Note, CRF: j.CRF, CRFFrom: j.CRFFrom, Speed: j.Speed, FilmGrain: j.FilmGrain, VMAF: j.VMAF, LowVMAF: j.LowVMAF,
 		PredictedBytes: j.PredictedBytes, CheckVMAF: j.CheckVMAF, CheckLowVMAF: j.CheckLowVMAF, CheckEvery: j.CheckedEvery,
+		CheckV1VMAF: j.CheckV1VMAF, CheckV1LowVMAF: j.CheckV1LowVMAF, CheckV1Model: j.CheckV1Model,
 		CheckShort: j.CheckShort, StartCRF: j.StartCRF, StartFrom: j.StartFrom, StartBytes: j.StartBytes, StartVMAF: j.StartVMAF,
 		StartPassed: j.StartPassed, TriesNew: j.NewTries, TriesReused: j.ReusedTries, ExtraSamples: j.ExtraSamples, Redos: j.Redos,
 		Remuxed: j.Remuxed, Landed: j.Landed, SearchSec: j.SearchTime.Seconds(), SampleEncodeSec: j.SampleEncodeTime.Seconds(),
