@@ -387,7 +387,7 @@ func TestEncodeEstimateKeys(t *testing.T) {
 	tall, _ := m.Update(tea.WindowSizeMsg{Width: 200, Height: 80})
 	s = screen(tall.(Model))
 	for _, name := range []string{"c.mkv", "d.mkv"} {
-		row := regexp.MustCompile(`(?m)^  encode +[0-9.]+ [KMG]?B +(<1 min|~[0-9hm ]+(min|m)) +` + regexp.QuoteMeta(name) + `$`)
+		row := regexp.MustCompile(`(?m)^[> ] \[x\] encode +[0-9.]+ [KMG]?B +(<1 min|~[0-9hm ]+(min|m)) +` + regexp.QuoteMeta(name) + `$`)
 		if !row.MatchString(s) {
 			t.Errorf("no estimated time for %s:\n%s", name, s)
 		}

@@ -594,3 +594,40 @@ func TestEncodeMaxSampleShare(t *testing.T) {
 		t.Errorf("share 2: exit %d, %s", code, stderr.String())
 	}
 }
+
+// -only encodes just the files it names, also through the queue.
+func TestEncodeOnly(t *testing.T) {
+	base := t.TempDir()
+	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+	for _, f := range []string{"a.mp4", "b, c.mp4", "d.mp4"} {
+		mk(t, filepath.Join(o, f), 100000)
+	}
+	ff, _ := fakeFF(t)
+	args := func(cmd ...string) []string {
+		return append(append(append(cmd, o, n, "--only", "a.mp4", "--only", "b, c.mp4", "--only", "typo*"), tiny...), ff...)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run(append(args("encode"), "-n"), &stdout, &stderr); code != 0 {
+		t.Fatalf("dry run exit %d: %s", code, stderr.String())
+	}
+	if s := stdout.String(); !strings.Contains(s, "Would encode:   2") || strings.Contains(s, "d.mp4") || !strings.Contains(s, "typo*  No video in Original matches") {
+		t.Errorf("dry run:\n%s", s)
+	}
+	if code := run(args("encode"), &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	for f, want := range map[string]bool{"a.mkv": true, "b, c.mkv": true, "d.mkv": false} {
+		if _, err := os.Stat(filepath.Join(n, f)); (err == nil) != want {
+			t.Errorf("%s encoded: %v", f, err == nil)
+		}
+	}
+	if code := run([]string{"encode", o, n, "--only", "typo"}, &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "typo") {
+		t.Errorf("nothing picked: exit %d, %s", code, stderr.String())
+	}
+
+	t.Setenv("FILECOMPARE_CONFIG_DIR", t.TempDir())
+	stdout.Reset()
+	if code := run(args("queue", "add"), &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "only 3 picks: a.mp4, b, c.mp4, typo*") {
+		t.Errorf("queue add: exit %d\n%s%s", code, stdout.String(), stderr.String())
+	}
+}

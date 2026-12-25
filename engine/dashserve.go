@@ -139,13 +139,17 @@ func queuePanel(opts DashboardServeOptions, token string) string {
 			if e.Output != "" {
 				folders += "<br>Output: " + esc(e.Output)
 			}
+			mode := esc(e.Mode)
+			if t := e.Options.OnlyText(); t != "" {
+				mode += "<br>" + esc(t)
+			}
 			remove := ""
 			if opts.Control && e.Status != QueueRunning {
 				remove = "<form method='post' action='/queue/remove'><input type='hidden' name='token' value='" + token + "'>" +
 					"<input type='hidden' name='id' value='" + esc(e.ID) + "'><button type='submit'>Remove</button></form>"
 			}
 			fmt.Fprintf(&b, "<tr class='%s'><td>%s</td><td>%s</td><td>%s</td><td class='note'>%s</td><td>%s</td></tr>\n",
-				esc(string(e.Status)), esc(e.ID), esc(e.StatusText()), folders, esc(e.Mode), remove)
+				esc(string(e.Status)), esc(e.ID), esc(e.StatusText()), folders, mode, remove)
 		}
 		b.WriteString("</table>\n")
 	}

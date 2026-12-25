@@ -100,6 +100,8 @@ type encodeState struct {
 	estimate    *engine.EncodeEstimate
 	estimateErr error
 
+	picks picksState
+
 	ff ffmpegState
 }
 
@@ -140,6 +142,7 @@ func (m *Model) applyPreset(o engine.EncodeOptions) {
 func (m Model) buildEncodePlan() tea.Cmd {
 	dirs, opts := m.dirs, m.enc.opts
 	opts.ThresholdPercent = m.opts.ThresholdPercent // the comparison's rule
+	opts.Only = nil                                 // the screen lists every file, ticked or not
 	return func() tea.Msg {
 		p, err := engine.BuildEncodePlan(dirs[0], dirs[1], dirs[2], opts)
 		return encodePlanMsg{p, err}
@@ -151,6 +154,9 @@ func (m *Model) startEncode() tea.Cmd {
 	m.enc.cancel, m.step, m.enc.stopKey, m.enc.stopped = cancel, stepEncoding, "", ""
 	m.enc.pauseAsked, m.enc.pauseBy, m.enc.paused, m.enc.pausedTotal, m.enc.pauseErr = "", "", false, 0, nil
 	m.enc.current, m.enc.steps, m.enc.prog, m.enc.index, m.enc.runErr = nil, nil, engine.EncodeEvent{}, 0, nil
+	if !m.queueRunning() { // a queue folder comes with its own picks
+		m.enc.plan = m.pickedPlan()
+	}
 	m.enc.total = len(m.enc.plan.Queued())
 	m.enc.skipped, m.enc.skippedBefore = 0, len(m.enc.plan.Jobs)-m.enc.total
 	m.enc.started = m.now()
@@ -187,6 +193,12 @@ func (m *Model) startEstimate() tea.Cmd {
 	m.enc.started = m.now()
 	ch := make(chan tea.Msg, 64)
 	m.enc.events = ch
+	whole := len(m.enc.plan.Queued())
+	m.enc.plan = m.pickedPlan()
+	m.enc.picks.estimated, m.enc.picks.changed = 0, false
+	if n := len(m.enc.plan.Queued()); n < whole {
+		m.enc.picks.estimated = n
+	}
 	plan, clips, started, version := m.enc.plan, m.enc.clips, m.enc.started, m.cfg.Version
 	go func() {
 		var lastSent time.Time
@@ -211,6 +223,7 @@ func (m Model) updateEncode(msg tea.Msg) (Model, tea.Cmd, bool) {
 	switch msg := msg.(type) {
 	case encodePlanMsg:
 		m.enc.plan, m.enc.planErr = msg.plan, msg.err
+		m.placeCursor()
 		return m, nil, true
 	case encodeEventMsg:
 		e := msg.ev
@@ -284,6 +297,9 @@ func (m Model) handleEncodeKey(key string) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+		if m.pickKey(key) {
+			return m, nil
+		}
 		switch key {
 		case "q":
 			m.quitting = true
@@ -295,7 +311,7 @@ func (m Model) handleEncodeKey(key string) (tea.Model, tea.Cmd) {
 			m.openSettings(stepEncodeSetup)
 			return m, nil
 		case "t":
-			if m.enc.plan != nil && len(m.enc.plan.Queued()) > 0 && m.enc.opts.TargetVMAF > 0 {
+			if len(m.ticked()) > 0 && m.enc.opts.TargetVMAF > 0 {
 				return m, m.startEstimate()
 			}
 			return m, nil
@@ -306,7 +322,7 @@ func (m Model) handleEncodeKey(key string) (tea.Model, tea.Cmd) {
 			m.openDashboard()
 			return m, nil
 		case "a":
-			if m.cfg.Queue != nil && m.enc.plan != nil {
+			if m.cfg.Queue != nil && m.enc.plan != nil && (len(m.ticked()) > 0 || len(m.enc.plan.Queued()) == 0) {
 				m.addToQueue()
 			}
 			return m, nil
@@ -316,7 +332,7 @@ func (m Model) handleEncodeKey(key string) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		case "enter", "r":
-			if m.enc.plan != nil && len(m.enc.plan.Queued()) > 0 {
+			if len(m.ticked()) > 0 {
 				m.enc.confirm = true
 			}
 			return m, nil
@@ -401,46 +417,27 @@ func (m Model) renderEncode(b *strings.Builder) {
 			b.WriteString("Scanning…\n")
 			return
 		}
-		queued := m.enc.plan.Queued()
+		queued, ticked := m.enc.plan.Queued(), m.ticked()
 		s := engine.SummarizeEncode(m.enc.plan)
 		var size int64
-		for _, j := range queued {
+		for _, j := range ticked {
 			size += j.Source.Size
 		}
-		fmt.Fprintf(b, "To encode: %s (%s) · already done or skipped: %d\n\n", okStyle.Render(itoa(len(queued))), engine.HumanSize(size), s.Skipped)
+		count := okStyle.Render(itoa(len(ticked)))
+		if len(ticked) < len(queued) {
+			count += " of " + itoa(len(queued))
+		}
+		fmt.Fprintf(b, "To encode: %s (%s) · already done or skipped: %d\n\n", count, engine.HumanSize(size), s.Skipped)
 		// The question or key help goes below the list; size the list so
 		// it fits on screen with everything above it, wrapped.
-		footer := m.dashboardLine() + "\n" + m.queueSetupLines() + m.encodeSetupFooter(len(queued))
+		footer := m.dashboardLine() + "\n" + m.queueSetupLines() + m.encodeSetupFooter(len(queued), len(ticked))
 		rows := max(3, m.height-linesTall(b.String(), m.width)-linesTall(footer, m.width)-1)
-		// Columns: what happens and the size, after an estimate (t) each
-		// file's estimated encoding time, then the file (and why it's
-		// skipped).
-		est := m.enc.estimate
-		var lines []string
-		for _, j := range m.enc.plan.Jobs {
-			size := fmt.Sprintf("%10s", engine.HumanSize(j.Source.Size))
-			if j.Status == engine.EncodeQueued {
-				line := "  " + okStyle.Render("encode") + "  " + infoStyle.Render(size) + "  "
-				if est != nil {
-					line += fileTimeCell(est, j.Source.Rel) + "  "
-				}
-				lines = append(lines, line+j.Name())
-			} else {
-				if est != nil {
-					size += "  " + fmt.Sprintf("%8s", "")
-				}
-				lines = append(lines, "  "+warnStyle.Render("skip  ")+"  "+dimStyle.Render(size+"  "+j.Name()+"  "+j.Note))
-			}
-		}
-		if len(lines) > rows {
-			lines = append(lines[:rows-1], dimStyle.Render(fmt.Sprintf("  … %d more", len(lines)-rows+1)))
-		}
-		b.WriteString(strings.Join(lines, "\n") + "\n\n")
+		b.WriteString(m.jobList(rows) + "\n\n")
 		b.WriteString(footer)
 
 	case stepEncoding:
 		if m.enc.estimating {
-			b.WriteString(titleStyle.Render("Estimating the whole folder") + dimStyle.Render("  testing one typical file of each batch group; nothing is encoded into New") + "\n\n")
+			b.WriteString(titleStyle.Render("Estimating "+m.estimateOf()) + dimStyle.Render("  testing one typical file of each batch group; nothing is encoded into New") + "\n\n")
 		} else {
 			b.WriteString(titleStyle.Render("Encoding to AV1") + dimStyle.Render("  "+m.enc.opts.Mode()) + "\n")
 			if m.queueRunning() {
@@ -613,19 +610,22 @@ func (m *Model) openDashboard() {
 
 // encodeSetupFooter is the encode screen's last line: the start question,
 // or the key help.
-func (m Model) encodeSetupFooter(queued int) string {
+func (m Model) encodeSetupFooter(queued, ticked int) string {
 	if m.enc.confirm {
-		return warnStyle.Render(fmt.Sprintf("Encode %d files into %s? This can take hours; esc asks before stopping and a rerun continues. y/n", queued, m.dirs[1]))
+		return warnStyle.Render(fmt.Sprintf("Encode %d files into %s? This can take hours; esc asks before stopping and a rerun continues. y/n", ticked, m.dirs[1]))
 	}
 	var pairs []string
 	if queued > 0 {
+		pairs = append(pairs, "↑↓", "choose", "space", "tick", "c", "tick all/none")
+	}
+	if ticked > 0 {
 		pairs = append(pairs, "enter", "start")
 		if m.enc.opts.TargetVMAF > 0 {
 			pairs = append(pairs, "t", "estimate", "v", "clips")
 		}
 	}
 	if m.cfg.Queue != nil {
-		if queued > 0 {
+		if ticked > 0 {
 			pairs = append(pairs, "a", "add to queue")
 		}
 		pairs = append(pairs, "u", "queue")
@@ -703,12 +703,15 @@ func (m Model) folderEstimate() string {
 	}
 	e := m.enc.estimate
 	var b strings.Builder
+	if m.enc.picks.changed {
+		b.WriteString(warnStyle.Render("The ticks changed since this estimate; t estimates again.") + "\n")
+	}
 	if e.Files > 0 {
-		b.WriteString(okStyle.Render(fmt.Sprintf("Estimated for the whole folder: %s of encoding, %d files %s -> about %s (%.0f%% smaller)",
-			engine.AboutDuration(e.Time), e.Files, engine.HumanSize(e.SourceBytes), engine.HumanSize(e.Bytes),
+		b.WriteString(okStyle.Render(fmt.Sprintf("Estimated for %s: %s of encoding, %d files %s -> about %s (%.0f%% smaller)",
+			m.estimateOf(), engine.AboutDuration(e.Time), e.Files, engine.HumanSize(e.SourceBytes), engine.HumanSize(e.Bytes),
 			100-float64(e.Bytes)/float64(max(e.SourceBytes, 1))*100)))
 	} else {
-		b.WriteString(warnStyle.Render("Estimated for the whole folder: nothing worth encoding"))
+		b.WriteString(warnStyle.Render("Estimated for " + m.estimateOf() + ": nothing worth encoding"))
 	}
 	if e.SkipFiles > 0 {
 		b.WriteString(dimStyle.Render(fmt.Sprintf(" · %d skipped (%s)", e.SkipFiles, engine.HumanSize(e.SkipBytes))))
@@ -730,6 +733,16 @@ func (m Model) folderEstimate() string {
 		b.WriteString("\n" + dimStyle.Render("Search log: ") + m.enc.searchLog)
 	}
 	return b.String()
+}
+
+// estimateOf names what the last estimate covers.
+func (m Model) estimateOf() string {
+	if n := m.enc.picks.estimated; n == 1 {
+		return "the ticked file"
+	} else if n > 0 {
+		return fmt.Sprintf("the %d ticked files", n)
+	}
+	return "the whole folder"
 }
 
 // fileTimeCell is a queued file's estimated encoding time in the encode
