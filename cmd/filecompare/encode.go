@@ -105,7 +105,7 @@ func parseEncodeArgs(name, usage string, args []string, stderr io.Writer) (*enco
 	nearMissLow := fs.Float64("near-miss-low", def.NearMissLow, "with -near-miss-vmaf, how many `points` the worst 5% may fall short")
 	nearMissMinutes := fs.Float64("near-miss-minutes", def.NearMissMinutes, "with -near-miss-vmaf, the shortest full encode, in `minutes`, whose near misses are kept (0: every file)")
 	redoStep := fs.Bool("redo-step", def.RedoStep, "a first redo steps down to the CRF the samples' scores point to instead of searching again (false: always search again)")
-	target4K := fs.Float64("4k-target-plus", def.Target4KPlus, "raise the target by this many `points` for 4K sources (wider than 2560), whose VMAF model forgives more (0 keeps the same target)")
+	target4K := fs.Float64("4k-target-plus", def.Target4KPlus, "raise the target by this many `points` for 4K sources (longer side over 2560), whose VMAF model forgives more (0 keeps the same target)")
 	tf4K := fs.Bool("4k-temporal-filter", def.TemporalFilter4K, "keep temporal filtering on for 4K sources too (by default it's off for them; a folder's temporal-filter= still wins)")
 	sampleSecs := fs.Float64("sample-seconds", def.SampleSeconds, "length of each sample in `seconds`")
 	sampleShare := fs.Float64("max-sample-share", def.MaxSampleShare, "cap each file's samples at this `share` of its running time (shorter samples, down to 10 s, then fewer; 0 = no cap)")

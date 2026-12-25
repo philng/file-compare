@@ -112,7 +112,16 @@ type samplePoint struct {
 // budget) are left out, so measurements outlive changes to them.
 func (o EncodeOptions) encoderFingerprint(grain int, info *MediaInfo) string {
 	n, secs := o.samplePlan(info) // the samples this file is measured on
-	return fmt.Sprintf("p2 grain=%d kf=%g samples=%dx%g sub=%d", grain, o.KeyframeSeconds, n, secs, searchSubsample) + o.startFingerprint(info) + o.tfFingerprint(grain)
+	return fmt.Sprintf("p2 grain=%d kf=%g samples=%dx%g sub=%d", grain, o.KeyframeSeconds, n, secs, searchSubsample) + o.startFingerprint(info) + o.tfFingerprint(grain) + modelFingerprint(info)
+}
+
+// modelFingerprint marks portrait 4K results, scored with the 1080p model
+// until 0.4.32, so those older ones aren't mixed in.
+func modelFingerprint(info *MediaInfo) string {
+	if uses4KModel(info) && info.Width <= 2560 {
+		return " model=4k"
+	}
+	return ""
 }
 
 // tfFingerprint marks results measured with temporal filtering on. Off

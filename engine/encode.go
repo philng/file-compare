@@ -171,7 +171,7 @@ type EncodeOptions struct {
 	// folder with temporal-filter=on|off. FilmGrainKeep always turns it
 	// off.
 	TemporalFilter bool
-	// Target4KPlus raises the target for 4K sources (wider than 2560, the
+	// Target4KPlus raises the target for 4K sources (longer side over 2560, the
 	// ones scored with VMAF's 4K model) by this much, and TemporalFilter4K
 	// keeps temporal filtering on for them. The 4K model assumes a big TV
 	// seen from a distance, so it forgives more than the 1080p one; in
@@ -1205,9 +1205,10 @@ func causeText(ctx context.Context) string {
 	return ""
 }
 
-// uses4KModel reports whether info is scored with VMAF's 4K model: wider
-// than 2560.
-func uses4KModel(info *MediaInfo) bool { return info != nil && info.Width > 2560 }
+// uses4KModel reports whether info is scored with VMAF's 4K model: its
+// longer side is over 2560, so portrait 4K counts like landscape. (Until
+// 0.4.32 only the width counted, and portrait 4K was treated as 1080p.)
+func uses4KModel(info *MediaInfo) bool { return info != nil && max(info.Width, info.Height) > 2560 }
 
 // highFrameRate is the frame rate from which VMAF v1's high-frame-rate
 // models are used: Netflix calibrated them for about 50 and 60 fps.
@@ -1412,6 +1413,15 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 			// Out of reach with the margin: settle for the target.
 			emit(EncodeEvent{Kind: EncodeSearchNote, Stage: "the margin is out of reach: searching for the target itself"})
 			crf, err = chooseQuality(ctx, o, plan, batch, j, work, emit, nil)
+		}
+		if err == nil && crf < 0 && o.raisesBar() && j.VMAF >= o.TargetVMAF && j.LowVMAF >= o.TargetVMAF-o.LowVMAFMargin {
+			// The samples reach the target and miss only the bar raised above
+			// it: no reason to give the file up. The quality check judges the
+			// whole file.
+			note := fmt.Sprintf("the samples reach VMAF %.1f, but not the bar set above the target %g because they disagree: searched for the target itself", j.VMAF, o.TargetVMAF)
+			emit(EncodeEvent{Kind: EncodeSearchNote, Stage: note})
+			crf, err = chooseQuality(ctx, o.plainBar(), plan, batch, j, work, emit, nil)
+			j.addNote(note)
 		}
 		if err != nil {
 			return err
@@ -1859,7 +1869,7 @@ func redoSearch(ctx context.Context, o EncodeOptions, plan *EncodePlan, batch *b
 	r.MinCRF = min(o.MinCRF, r.MaxCRF)
 	r.FixedSpeed, r.Batch, r.AlwaysEncode = true, false, true
 	r.CloseEnoughVMAF, r.CloseEnoughLow, r.LandWithin = 0, 0, 0
-	r.SpreadMargin, r.StartMargin, r.ShortClipMargin = 0, 0, 0 // the bar comes from the whole file's scores
+	r = r.plainBar() // the bar comes from the whole file's scores
 	redo := &redoPlan{failed: j.CRF, hard: hardSpots(o, j.Info, j.Spread)}
 	failedAt := fmt.Sprintf("CRF %d fell short on the whole file (VMAF %.2f, worst 5%% %.2f; the samples said %.2f and %.2f)",
 		j.CRF, j.CheckVMAF, j.CheckLowVMAF, j.VMAF, j.LowVMAF)
@@ -3238,6 +3248,18 @@ func (s *searcher) try(ctx context.Context, crf int) (sampleResult, error) {
 	return r, nil
 }
 
+// raisesBar reports whether the samples may have to beat the target by a
+// margin (see meanBar).
+func (o EncodeOptions) raisesBar() bool {
+	return o.SpreadMargin > 0 || o.StartMargin > 0 || o.ShortClipMargin > 0
+}
+
+// plainBar is o with the samples judged on the target itself.
+func (o EncodeOptions) plainBar() EncodeOptions {
+	o.SpreadMargin, o.StartMargin, o.ShortClipMargin = 0, 0, 0
+	return o
+}
+
 // passes reports whether a result meets the target: the mean score, and
 // the worst 5% of frames within LowVMAFMargin of it.
 func (s *searcher) passes(r sampleResult) bool {
@@ -3437,7 +3459,7 @@ func percentile(v []float64, p float64) float64 {
 // vmaf scores the encoded sample against the reference sample frame by
 // frame. Synthetic film grain is left out of the decode (grain that is
 // re-created on playback never matches the original pixel for pixel, so
-// VMAF would count it as damage). Sources wider than 2560 pixels use the
+// VMAF would count it as damage). Sources over 2560 pixels on the longer side use the
 // 4K model; sources under 1080 lines are upscaled to 1080 for the 1080p
 // model.
 // report, if set, gets the percentage of the sample scored so far.
