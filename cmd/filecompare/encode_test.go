@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -486,6 +487,28 @@ func TestEncodeQualityCheck(t *testing.T) {
 			if strings.Contains(s, w) {
 				t.Errorf("%v: unexpected %q in:\n%s", tc.args, w, s)
 			}
+		}
+	}
+}
+
+// -check-v1 has the quality check score VMAF v1 too; it doesn't otherwise.
+func TestEncodeCheckV1(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		base := t.TempDir()
+		o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
+		mk(t, filepath.Join(o, "a.mkv"), 100000)
+		ff, _ := fakeFF(t)
+		args := append(append([]string{"encode", o, n, fmt.Sprintf("-check-v1=%v", on)}, tiny...), ff...)
+		var stdout, stderr bytes.Buffer
+		if code := run(args, &stdout, &stderr); code != 0 {
+			t.Fatalf("exit %d: %s", code, stderr.String())
+		}
+		log, err := os.ReadFile(filepath.Join(n, engine.TelemetryFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(string(log), "check_vmaf_v1"); got != on {
+			t.Errorf("-check-v1=%v: v1 recorded %v", on, got)
 		}
 	}
 }

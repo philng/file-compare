@@ -1604,10 +1604,10 @@ func V1Matches(files []FileTelemetry) []V1Match {
 func renderV1(b *strings.Builder, d DashboardData) {
 	esc := html.EscapeString
 	b.WriteString("<h2>What is the target worth on VMAF v1?</h2>\n")
-	fmt.Fprintf(b, "<p>The quality check also scores each file with VMAF v1, Netflix's newer version. It's recorded for comparison only: the search and the check still use the target's own VMAF. The scales differ and there is no fixed conversion, so this shows what files that came out within %g of their target scored on v1. The median is the v1 target that would match today's quality; the wider the range, the more a v1 target would change which files get more or fewer bits.</p>\n", v1NearTarget)
+	fmt.Fprintf(b, "<p>With --check-v1 (or “Also score VMAF v1” in the settings), the quality check also scores each file with VMAF v1, Netflix's newer version. It's recorded for comparison only: the search and the check still use the target's own VMAF. The scales differ and there is no fixed conversion, so this shows what files that came out within %g of their target scored on v1. The median is the v1 target that would match today's quality; the wider the range, the more a v1 target would change which files get more or fewer bits.</p>\n", v1NearTarget)
 	ms := V1Matches(d.V1)
 	if len(ms) == 0 {
-		b.WriteString("<p class='empty'>No data yet: this needs encodes with the quality check, from this version on, and an ffmpeg with the VMAF v1 models (setup-ffmpeg installs one). HDR files aren't scored with v1.</p>\n")
+		b.WriteString("<p class='empty'>No data yet: this needs encodes with the quality check and --check-v1, and an ffmpeg with the VMAF v1 models (setup-ffmpeg installs one). HDR files aren't scored with v1.</p>\n")
 		return
 	}
 	b.WriteString("<div class='viz'><table><tr><th>v1 model</th><th class='n'>Target</th><th class='n'>Files scored</th><th class='n'>Near the target</th><th class='n'>v1 median</th><th class='n'>Middle half</th><th class='n'>Range</th><th class='n'>v1 worst 5%, median</th></tr>")

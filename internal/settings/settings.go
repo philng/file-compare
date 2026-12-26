@@ -44,6 +44,7 @@ type EncodeChanges struct {
 	// TemporalFilter is set when it differs from the preset (on).
 	TemporalFilter *bool `json:"temporal_filter,omitempty"`
 	CheckEvery     *int  `json:"check_every,omitempty"`
+	CheckV1        *bool `json:"check_v1,omitempty"`
 	BatchOff       bool  `json:"batch_off,omitempty"`
 }
 
@@ -88,6 +89,9 @@ func (s Settings) EncodeOptions(p engine.EncodePreset) engine.EncodeOptions {
 		o.TemporalFilter = *c.TemporalFilter
 	}
 	setI(&o.CheckEvery, c.CheckEvery)
+	if c.CheckV1 != nil {
+		o.CheckV1 = *c.CheckV1
+	}
 	o.Batch = o.Batch && !c.BatchOff
 	o.MinCRF = min(o.MinCRF, o.MaxCRF)
 	return o
@@ -115,6 +119,7 @@ func (s *Settings) SetEncode(p engine.EncodePreset, o engine.EncodeOptions) {
 		FilmGrain:        diff(o.FilmGrain, d.FilmGrain),
 		TemporalFilter:   diff(o.TemporalFilter, d.TemporalFilter),
 		CheckEvery:       diff(o.CheckEvery, d.CheckEvery),
+		CheckV1:          diff(o.CheckV1, d.CheckV1),
 		BatchOff:         !o.Batch,
 	}
 	if o.FixedSpeed {

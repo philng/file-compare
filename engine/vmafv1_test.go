@@ -36,12 +36,13 @@ func TestVMAFV1Model(t *testing.T) {
 
 // encodeForV1 encodes one file with the fake ffmpeg and returns its job,
 // its quality checks and New.
-func encodeForV1(t *testing.T) (*EncodeJob, [][]string, [][]string, string) {
+func encodeForV1(t *testing.T, v1 bool) (*EncodeJob, [][]string, [][]string, string) {
 	t.Helper()
 	base := t.TempDir()
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000)
 	opts, cmds := fakeOptions(t, fakeDefaults())
+	opts.CheckV1 = v1
 	plan := runFake(t, o, n, opts)
 	j := plan.Jobs[0]
 	if j.Status != EncodeDone || j.CheckedEvery != 11 {
@@ -61,7 +62,7 @@ func encodeForV1(t *testing.T) (*EncodeJob, [][]string, [][]string, string) {
 // The quality check scores the same frames with VMAF v1 in the same pass,
 // and nothing is decided on it: the fake v1 score is always 1 lower.
 func TestQualityCheckRecordsV1(t *testing.T) {
-	j, checks, all, n := encodeForV1(t)
+	j, checks, all, n := encodeForV1(t, true)
 	if len(checks) != 1 {
 		t.Fatalf("%d checks", len(checks))
 	}
@@ -90,9 +91,9 @@ func TestQualityCheckRecordsV1(t *testing.T) {
 // An ffmpeg without the v1 models still checks the file, with the same
 // scores and no complaint.
 func TestQualityCheckWithoutV1Models(t *testing.T) {
-	with, _, _, _ := encodeForV1(t)
+	with, _, _, _ := encodeForV1(t, true)
 	t.Setenv(fakeff.EnvNoVMAFV1, "1")
-	j, checks, _, _ := encodeForV1(t)
+	j, checks, _, _ := encodeForV1(t, true)
 	if len(checks) != 2 || strings.Contains(argValue(checks[1], "-lavfi"), "vmaf_v1") {
 		t.Errorf("checks %v", checks)
 	}
@@ -101,6 +102,21 @@ func TestQualityCheckWithoutV1Models(t *testing.T) {
 	}
 	if strings.Contains(j.Note, "Quality check") || j.Spread == nil {
 		t.Errorf("note %q, spread %v", j.Note, j.Spread)
+	}
+}
+
+// v1 is off by default: the check scores only the target's VMAF, once.
+func TestQualityCheckLeavesV1OutByDefault(t *testing.T) {
+	if DefaultEncodeOptions().CheckV1 {
+		t.Fatal("v1 is on by default")
+	}
+	with, _, _, _ := encodeForV1(t, true)
+	j, checks, _, _ := encodeForV1(t, false)
+	if len(checks) != 1 || strings.Contains(argValue(checks[0], "-lavfi"), "vmaf_v1") {
+		t.Errorf("checks %v", checks)
+	}
+	if j.CheckV1Model != "" || j.CheckV1VMAF != 0 || j.CheckVMAF != with.CheckVMAF || j.CRF != with.CRF {
+		t.Errorf("v1 %q %.2f, check %.2f, CRF %d", j.CheckV1Model, j.CheckV1VMAF, j.CheckVMAF, j.CRF)
 	}
 }
 

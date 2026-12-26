@@ -104,6 +104,7 @@ func TestRealFFmpegTargetQuality(t *testing.T) {
 	// step would only see every other frame of SVT-AV1's hierarchy and,
 	// with temporal filtering off, score about 2 points high.
 	opts.CheckEvery = 3
+	opts.CheckV1 = true
 	base := t.TempDir()
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	makeVideo(t, filepath.Join(o, "clip.mp4"), "3")

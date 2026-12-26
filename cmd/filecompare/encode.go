@@ -128,6 +128,7 @@ func parseEncodeArgs(name, usage string, args []string, stderr io.Writer) (*enco
 	maxRatio := fs.Float64("max-encode-ratio", def.MaxEncodeRatio, "encode 2 speed steps faster (up to 8) when a file would take more than this `multiple` of the video's running time (0 turns it off)")
 	ratioPerGB := fs.Float64("encode-ratio-per-gb", def.EncodeRatioPerGB, "scale -max-encode-ratio with the original's size: this `multiple` per GiB, at least 2.5× (0 uses -max-encode-ratio for every file)")
 	batch := fs.Bool("batch", true, "reuse the CRF found for similar files (same codec, size, frame rate, HDR, bitrate, or a folder holding a "+engine.BatchMarker+" file); -batch=false searches every file")
+	checkV1 := fs.Bool("check-v1", def.CheckV1, "have that check score VMAF v1 too, for comparison only (makes it a little slower)")
 	checkEvery := fs.Int("check-every", def.CheckEvery, "after each encode, score the whole file's VMAF on every `N`th frame and flag it if it falls short of the target (1: every frame, 0: no check)")
 	keyframe := fs.Float64("keyframe-seconds", def.KeyframeSeconds, "keyframe interval in `seconds`")
 	ffmpeg := fs.String("ffmpeg", "", "ffmpeg `program` to run (default: the copy from setup-ffmpeg, else ffmpeg on PATH)")
@@ -211,6 +212,9 @@ func parseEncodeArgs(name, usage string, args []string, stderr io.Writer) (*enco
 	}
 	if set["check-every"] {
 		opts.CheckEvery = *checkEvery
+	}
+	if set["check-v1"] {
+		opts.CheckV1 = *checkV1
 	}
 	if set["low-vmaf-margin"] {
 		opts.LowVMAFMargin = *lowMargin
