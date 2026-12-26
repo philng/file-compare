@@ -126,7 +126,11 @@ type EncodeOptions struct {
 	// 0.4.16's telemetry the start sample scored below the others on all
 	// 3 of 15 files that needed a redo and on none of the rest (one by
 	// 0.08), and a margin of 1× would have held both files that fell short
-	// on the mean the first time. 1 by default; 0 turns it off.
+	// on the mean the first time. Over 772 later files, though, the whole
+	// file came out only about 0.4 lower than the regular samples per
+	// point the start trailed them, so 1× overshot: files with a start more
+	// than a point behind landed at a median of 95.2 for a target of 93.
+	// 0.5 by default; 0 turns it off.
 	StartMargin float64
 	// NearMissVMAF and NearMissLow accept a file that falls short in the
 	// quality check by at most this much on the mean and on the worst 5%
@@ -398,7 +402,7 @@ func (o EncodeOptions) startSampleSpan(info *MediaInfo) (span [2]float64, ok boo
 const DefaultSpreadMargin = 0.3
 
 // DefaultStartMargin is the default StartMargin.
-const DefaultStartMargin = 1.0
+const DefaultStartMargin = 0.5
 
 // DefaultSampleEveryMinutes is the default SampleEveryMinutes: 2 samples
 // up to 16 minutes, 3 up to 24, and so on, 6 from 40 minutes.

@@ -759,14 +759,14 @@ func TestStartMarginRaisesTheBar(t *testing.T) {
 	o, n := filepath.Join(base, "o"), filepath.Join(base, "n")
 	makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000)
 	opts, _ := fakeOptions(t, fakeDefaults())
-	if opts.StartMargin != 1 {
+	if opts.StartMargin != 0.5 {
 		t.Fatalf("default start margin %g", opts.StartMargin)
 	}
 	opts.StartSampleSeconds = DefaultStartSampleSeconds
 	opts.StartSampleMinMinutes = 0 // a 100 s clip
 	// 100 s: samples score 110 - 0.5 × CRF, the start sample 1 lower,
-	// counting for a tenth of the mean. The bar is 96: CRF 27 (96.4), not
-	// CRF 29 (95.4), which passes without the margin.
+	// counting for a tenth of the mean. By default the bar is 95.5: CRF 28
+	// (95.9), not CRF 29 (95.4), which passes without the margin.
 	t.Setenv(fakeff.EnvDuration, "100")
 	t.Setenv(fakeff.EnvStartVMAFDrop, "1")
 	var done []string
@@ -782,11 +782,16 @@ func TestStartMarginRaisesTheBar(t *testing.T) {
 		t.Fatal(err)
 	}
 	j := plan.Jobs[0]
-	if j.Status != EncodeDone || j.CRF != 27 {
+	if j.Status != EncodeDone || j.CRF != 28 {
 		t.Fatalf("%s, CRF %d: %s", j.Status, j.CRF, j.Note)
 	}
-	if len(done) != 1 || !strings.Contains(done[0], "highest CRF reaching VMAF 96.00 (the target plus 1 × the 1.00 the start sample trails them by)") {
+	if len(done) != 1 || !strings.Contains(done[0], "highest CRF reaching VMAF 95.50 (the target plus 0.5 × the 1.00 the start sample trails them by)") {
 		t.Errorf("done %q", done)
+	}
+	// The whole gap: the bar is 96, CRF 27 (96.4).
+	opts.StartMargin = 1
+	if j := runFake(t, o, filepath.Join(base, "n1"), opts).Jobs[0]; j.CRF != 27 {
+		t.Errorf("a margin of 1: CRF %d", j.CRF)
 	}
 	opts.StartMargin = 0
 	if j := runFake(t, o, filepath.Join(base, "n2"), opts).Jobs[0]; j.CRF != 29 {
