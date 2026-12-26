@@ -257,6 +257,15 @@ var settingRows = []settingRow{
 		change: func(m *Model, d int) { m.enc.opts.CheckEvery = min(30, max(0, m.enc.opts.CheckEvery+d)) },
 		off:    searchOff,
 	},
+	{
+		label: "Also score VMAF v1",
+		value: func(m Model) string { return onOff(m.enc.opts.CheckV1) },
+		hint: func(Model) string {
+			return "the quality check also records Netflix's newer VMAF v1, for comparison only; it makes the check a little slower"
+		},
+		change: func(m *Model, _ int) { m.enc.opts.CheckV1 = !m.enc.opts.CheckV1 },
+		off:    searchOff,
+	},
 }
 
 // openSettings shows the settings page; esc goes back to from.

@@ -86,7 +86,7 @@ func TestEncodeChanges(t *testing.T) {
 	}
 	o := engine.DefaultEncodeOptions()
 	o.TargetVMAF, o.LowVMAFMargin, o.MaxCRF, o.MaxEncodeRatio, o.EncodeRatioPerGB = 94.5, 3, 40, 0, 0
-	o.Preset, o.FixedSpeed, o.FilmGrain, o.CheckEvery, o.Batch = 4, true, engine.FilmGrainKeep, 0, false
+	o.Preset, o.FixedSpeed, o.FilmGrain, o.CheckEvery, o.CheckV1, o.Batch = 4, true, engine.FilmGrainKeep, 0, true, false
 	s.SetEncode(engine.PresetSmall, o)
 	st := &Store{Path: filepath.Join(t.TempDir(), "settings.json")}
 	if err := st.Save(s); err != nil {

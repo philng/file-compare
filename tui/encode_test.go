@@ -172,18 +172,20 @@ func TestEncodeSettingsPage(t *testing.T) {
 	if m.enc.opts.Batch || m.enc.opts.CheckEvery != 10 {
 		t.Errorf("batch %v check %d", m.enc.opts.Batch, m.enc.opts.CheckEvery)
 	}
+	m = gotoSetting(t, m, "Also score VMAF v1")
+	m, _ = press(t, m, "enter")
 
 	// Saved as changes from the preset, and restored.
 	saved, _ := f.store.Load()
 	c := saved.Encode
 	if saved.EncodePreset != "small" || saved.EncodeTargetVMAF != 93.5 || c.LowVMAFMargin == nil || *c.LowVMAFMargin != 4.5 ||
 		c.MaxCRF == nil || *c.MaxCRF != 54 || c.MaxEncodeRatio == nil || *c.MaxEncodeRatio != 3.5 || c.Speed == nil || *c.Speed != 4 ||
-		c.FilmGrain == nil || *c.FilmGrain != engine.FilmGrainKeep || !c.BatchOff || c.CheckEvery == nil || *c.CheckEvery != 10 ||
+		c.FilmGrain == nil || *c.FilmGrain != engine.FilmGrainKeep || !c.BatchOff || c.CheckEvery == nil || *c.CheckEvery != 10 || c.CheckV1 == nil || !*c.CheckV1 ||
 		c.TemporalFilter == nil || *c.TemporalFilter {
 		t.Errorf("saved %+v %+v", saved, c)
 	}
 	m2 := f.encodeModel(t)
-	if o := m2.enc.opts; o.TargetVMAF != 93.5 || o.LowVMAFMargin != 4.5 || o.MaxCRF != 54 || o.Preset != 4 || !o.FixedSpeed || o.Batch || o.CheckEvery != 10 {
+	if o := m2.enc.opts; o.TargetVMAF != 93.5 || o.LowVMAFMargin != 4.5 || o.MaxCRF != 54 || o.Preset != 4 || !o.FixedSpeed || o.Batch || o.CheckEvery != 10 || !o.CheckV1 {
 		t.Errorf("restored %+v", o)
 	}
 
@@ -204,7 +206,7 @@ func TestEncodeSettingsPage(t *testing.T) {
 	// A preset resets the settings to its own; d does the same.
 	m = gotoSetting(t, m, "Preset")
 	m, _ = press(t, m, "enter")
-	if o := m.enc.opts; m.enc.preset != engine.PresetStrict || o.TargetVMAF != 94 || o.FixedSpeed || !o.Batch || o.CheckEvery != 11 {
+	if o := m.enc.opts; m.enc.preset != engine.PresetStrict || o.TargetVMAF != 94 || o.FixedSpeed || !o.Batch || o.CheckEvery != 11 || o.CheckV1 {
 		t.Errorf("strict %+v", o)
 	}
 	m = gotoSetting(t, m, "Film grain")

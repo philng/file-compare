@@ -607,6 +607,62 @@ func TestUnreachableRaisedBarFallsBack(t *testing.T) {
 	}
 }
 
+// A file only the raised bar makes too big to be worth encoding is searched
+// for the target itself before it is skipped.
+func TestRaisedBarNotWorthFallsBack(t *testing.T) {
+	base := t.TempDir()
+	o := filepath.Join(base, "o")
+	src := filepath.Join(o, "a.mkv")
+	makeVideoFile(t, src, 110, 100000)
+	opts, cmds := fakeOptions(t, fakeDefaults())
+	// The other samples score 110 - 0.5 × CRF, the start sample 8 lower,
+	// counting for a tenth. With the whole gap the bar is 103: CRF 12, at
+	// (60 - CRF) / 50 = 96% of the original, which loses. The target
+	// itself: CRF 28 (95.2), at 64%.
+	opts.StartSampleSeconds, opts.StartMargin, opts.LowVMAFMargin = DefaultStartSampleSeconds, 1, 20
+	t.Setenv(fakeff.EnvDuration, "100")
+	t.Setenv(fakeff.EnvStartVMAFDrop, "8")
+	n := filepath.Join(base, "n")
+	j := runFake(t, o, n, opts).Jobs[0]
+	if j.Status != EncodeDone || j.NotWorth || j.CRF != 28 || !strings.Contains(j.Note, "not worth encoding at the bar set above the target 95") {
+		t.Fatalf("%s, CRF %d, VMAF %.2f: %s", j.Status, j.CRF, j.VMAF, j.Note)
+	}
+	if full := fullEncodes(cmds()); len(full) != 1 || argValue(full[0], "-crf") != "28" {
+		t.Errorf("full encodes %v", full)
+	}
+	// Encoded again, both searches come from the cache.
+	if err := os.Remove(filepath.Join(n, "a.mkv")); err != nil {
+		t.Fatal(err)
+	}
+	if j := runFake(t, o, n, opts).Jobs[0]; j.Status != EncodeDone || j.CRF != 28 || j.NewTries != 0 {
+		t.Errorf("again: %s, CRF %d, %d new tries: %s", j.Status, j.CRF, j.NewTries, j.Note)
+	}
+	// Too big at the target itself as well (CRF 15, 90%): still skipped.
+	makeVideoFile(t, src, 103, 100000)
+	t.Setenv(fakeff.EnvStartVMAFDrop, "1")
+	if j := runFake(t, o, filepath.Join(base, "n2"), opts).Jobs[0]; j.Status != EncodeSkipped || !j.NotWorth || j.CRF != 15 || !strings.HasPrefix(j.Note, "Not worth encoding") {
+		t.Errorf("no win: %s, CRF %d: %s", j.Status, j.CRF, j.Note)
+	}
+}
+
+func TestPlainMayWin(t *testing.T) {
+	o := DefaultEncodeOptions() // 93, worst 5% 88
+	for _, c := range []struct {
+		vmaf, low float64
+		want      bool
+	}{
+		{98.3, 93.5, true},
+		{94.3, 91.8, true},
+		{93.4, 91, false},   // the search would stop here for the target too
+		{96, 89, false},     // held by the worst 5%, which no bar raises
+		{92.4, 89.7, false}, // short of the target itself
+	} {
+		if got := o.plainMayWin(&EncodeJob{VMAF: c.vmaf, LowVMAF: c.low}); got != c.want {
+			t.Errorf("%g / %g: %v", c.vmaf, c.low, got)
+		}
+	}
+}
+
 // Samples that disagree must beat the target by SpreadMargin times how
 // far apart their means are, so the search settles lower.
 func TestSpreadMarginRaisesTheBar(t *testing.T) {

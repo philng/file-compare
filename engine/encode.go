@@ -270,6 +270,10 @@ type EncodeOptions struct {
 	// the target. The search only scores samples, so this confirms the
 	// whole file.
 	CheckEvery int
+	// CheckV1 makes that check score the same frames with VMAF v1 too, for
+	// comparison only (see vmafV1Model). Off by default: it adds an
+	// estimated 12-20% to the check's time.
+	CheckV1 bool
 	// Extensions and AllFiles choose which files in Original are encoded,
 	// as in Options.
 	Extensions []string
@@ -1404,7 +1408,7 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 		fp := o.fingerprint()
 		// The search may have to beat the target by a margin; the
 		// quality check and the rest still judge the target itself.
-		so := o
+		so, plain := o, false
 		if gap, lowGap, why := batch.safeMargin(j, plan.OriginalRoot); gap > 0 {
 			so.TargetVMAF = o.TargetVMAF + gap
 			// The floor rises by lowGap; past the target (a negative margin)
@@ -1424,7 +1428,9 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 			// whole file.
 			note := fmt.Sprintf("the samples reach VMAF %.1f, but not the bar set above the target %g because they disagree: searched for the target itself", j.VMAF, o.TargetVMAF)
 			emit(EncodeEvent{Kind: EncodeSearchNote, Stage: note})
-			crf, err = chooseQuality(ctx, o.plainBar(), plan, batch, j, work, emit, nil)
+			o, plain, j.reuse = o.plainBar(), true, ""
+			fp = o.fingerprint()
+			crf, err = chooseQuality(ctx, o, plan, batch, j, work, emit, nil)
 			j.addNote(note)
 		}
 		if err != nil {
@@ -1435,18 +1441,51 @@ func encodeOne(ctx context.Context, plan *EncodePlan, batch *batchState, j *Enco
 			j.Note = fmt.Sprintf("VMAF %g not reached even at CRF %d (got %.1f); not encoded", o.TargetVMAF, o.MinCRF, j.VMAF)
 			return nil
 		}
-		j.CRF = crf
-		if j.Speed > 0 { // sped up for the time budget
-			o.Preset = j.Speed
+		// judge takes the search's pick: it reports whether the encode is
+		// worth it.
+		asked := o.Preset
+		judge := func(crf int) (bool, error) {
+			j.CRF = crf
+			o.Preset = asked
+			if j.Speed > 0 { // sped up for the time budget
+				o.Preset = j.Speed
+			}
+			rechecked := j.ExtraSamples
+			worth, err := worthEncoding(ctx, o, j, emit)
+			if err != nil {
+				return false, err
+			}
+			if j.ExtraSamples != rechecked { // keep the re-check for later runs
+				if err := batch.store(j, fp, j.Group, j.CRF); err != nil {
+					return false, fmt.Errorf("saving the search cache: %w", err)
+				}
+			}
+			return worth, nil
 		}
-		rechecked := j.ExtraSamples
-		worth, err := worthEncoding(ctx, o, j, emit)
+		worth, err := judge(crf)
 		if err != nil {
 			return err
 		}
-		if j.ExtraSamples != rechecked { // keep the re-check for later runs
-			if err := batch.store(j, fp, j.Group, j.CRF); err != nil {
-				return fmt.Errorf("saving the search cache: %w", err)
+		if !worth && !plain && o.plainMayWin(j) {
+			// Only the bar raised above the target makes the file this big:
+			// before giving it up, see whether the target itself makes it
+			// small enough. The quality check judges the whole file.
+			note := fmt.Sprintf("not worth encoding at the bar set above the target %g (CRF %d, %.0f%% of the original): searched for the target itself",
+				o.TargetVMAF, crf, float64(j.PredictedBytes)/float64(j.Source.Size)*100)
+			emit(EncodeEvent{Kind: EncodeSearchNote, Stage: note})
+			o = o.plainBar()
+			o.Preset, j.ExtraSamples, j.reuse = asked, 0, ""
+			fp = o.fingerprint()
+			if crf, err = chooseQuality(ctx, o, plan, batch, j, work, emit, nil); err != nil {
+				return err
+			}
+			if crf >= 0 {
+				if worth, err = judge(crf); err != nil {
+					return err
+				}
+			}
+			if worth {
+				j.addNote(note)
 			}
 		}
 		if !worth {
@@ -1938,10 +1977,14 @@ func checkQuality(ctx context.Context, o EncodeOptions, j *EncodeJob, encoded st
 	emit(EncodeEvent{Kind: EncodeCheck, CRF: j.CRF, Stage: stage})
 	var frames []int
 	var v1 []float64
+	v1Model := ""
+	if o.CheckV1 {
+		v1Model = vmafV1Model(j.Info)
+	}
 	run := vmafRun{o: o, info: j.Info, work: work, grain: j.FilmGrain, log: "check.json", traits: &j.Traits,
 		encoded: encoded, ref: j.Source.Path, refStream: j.Info.VideoIndex, subsample: o.CheckEvery,
 		report: func(pct float64) { emit(EncodeEvent{Kind: EncodeCheck, CRF: j.CRF, Stage: stage, Percent: pct}) }, frames: &frames,
-		v1Model: vmafV1Model(j.Info), v1: &v1}
+		v1Model: v1Model, v1: &v1}
 	scores, err := scoreVMAF(ctx, run)
 	if err != nil && ctx.Err() == nil && run.v1Model != "" {
 		// Most likely an ffmpeg from before VMAF v1 (libvmaf 3.2). The v1
@@ -3262,6 +3305,13 @@ func (o EncodeOptions) raisesBar() bool {
 func (o EncodeOptions) plainBar() EncodeOptions {
 	o.SpreadMargin, o.StartMargin, o.ShortClipMargin = 0, 0, 0
 	return o
+}
+
+// plainMayWin reports whether searching j again for the target itself could
+// pick a higher CRF, so a smaller file, than the one it settled on: its
+// samples there beat the target by more than the search would stop at.
+func (o EncodeOptions) plainMayWin(j *EncodeJob) bool {
+	return j.VMAF-o.TargetVMAF > o.CloseEnoughVMAF && j.LowVMAF-(o.TargetVMAF-o.LowVMAFMargin) > o.CloseEnoughLow
 }
 
 // passes reports whether a result meets the target: the mean score, and
