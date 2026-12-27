@@ -132,6 +132,14 @@ type EncodeOptions struct {
 	// than a point behind landed at a median of 95.2 for a target of 93.
 	// 0.5 by default; 0 turns it off.
 	StartMargin float64
+	// MaxRaise limits how far SpreadMargin and StartMargin together raise
+	// the bar above the target. Without a limit they overshot most where
+	// both are large: in 0.4.33's first files the two came to as much as
+	// 2.7 points, for a file that finished at 96.2. Replayed on 945 files,
+	// a limit of 1 leaves 43 files above 95 instead of 73, for about 2%
+	// less size and an estimated 29 redos instead of 23. 1 by default; 0
+	// means no limit.
+	MaxRaise float64
 	// NearMissVMAF and NearMissLow accept a file that falls short in the
 	// quality check by at most this much on the mean and on the worst 5%
 	// instead of redoing it, when its full encode took NearMissMinutes or
@@ -294,7 +302,7 @@ func EncodeOptionsFor(p EncodePreset) (EncodeOptions, error) {
 	o := EncodeOptions{
 		FFmpeg: "ffmpeg", FFprobe: "ffprobe",
 		Preset: 4, TargetVMAF: 93, LowVMAFMargin: 5, CRF: 30, MinCRF: 10, MaxCRF: 55,
-		CloseEnoughVMAF: 0.5, CloseEnoughLow: 1.5, SearchAim: 0.3, LandWithin: DefaultLandWithin, WholeCloseEnough: 2, ShortClipSeconds: DefaultShortClipSeconds, ShortClipMargin: 0.3, SpreadMargin: DefaultSpreadMargin, StartMargin: DefaultStartMargin, MaxEncodeRatio: 4, EncodeRatioPerGB: 2,
+		CloseEnoughVMAF: 0.5, CloseEnoughLow: 1.5, SearchAim: 0.3, LandWithin: DefaultLandWithin, WholeCloseEnough: 2, ShortClipSeconds: DefaultShortClipSeconds, ShortClipMargin: 0.3, SpreadMargin: DefaultSpreadMargin, StartMargin: DefaultStartMargin, MaxRaise: DefaultMaxRaise, MaxEncodeRatio: 4, EncodeRatioPerGB: 2,
 		LeanBitsPerPixel: 0.05,
 		FilmGrain:        8, TemporalFilter: true, Target4KPlus: 2, KeyframeSeconds: 10,
 		Samples: 2, SampleSeconds: DefaultSampleSeconds, SampleEveryMinutes: DefaultSampleEveryMinutes, NearMissVMAF: 0.25, NearMissLow: 1, NearMissMinutes: 0, RedoStep: true, StartSampleSeconds: DefaultStartSampleSeconds, StartSampleMinMinutes: DefaultStartSampleMinMinutes, MaxSampleShare: DefaultMaxSampleShare, ThresholdPercent: DefaultThresholdPercent, Batch: true,
@@ -359,6 +367,8 @@ func (o EncodeOptions) validate() error {
 		return errors.New("the minutes per sample must be zero (off) or positive")
 	case o.StartMargin < 0:
 		return errors.New("the start margin must be zero or positive")
+	case o.MaxRaise < 0:
+		return errors.New("the raise limit must be zero (no limit) or positive")
 	case o.LandWithin < 0:
 		return errors.New("the CRFs to land within must be zero (off) or positive")
 	case o.SearchAim < 0:
@@ -404,6 +414,9 @@ func (o EncodeOptions) startSampleSpan(info *MediaInfo) (span [2]float64, ok boo
 
 // DefaultSpreadMargin is the default SpreadMargin.
 const DefaultSpreadMargin = 0.3
+
+// DefaultMaxRaise is the default MaxRaise.
+const DefaultMaxRaise = 1.0
 
 // DefaultStartMargin is the default StartMargin.
 const DefaultStartMargin = 0.5
@@ -515,6 +528,9 @@ func (o EncodeOptions) Mode() string {
 			if o.StartSampleMinMinutes > 0 {
 				m += fmt.Sprintf(" (files from %g minutes)", o.StartSampleMinMinutes)
 			}
+		}
+		if o.MaxRaise > 0 && (o.SpreadMargin > 0 || o.StartMargin > 0 && o.StartSampleSeconds > 0) {
+			m += fmt.Sprintf(" (at most %g in all)", o.MaxRaise)
 		}
 		if o.SearchAim > 0 {
 			m += fmt.Sprintf(", search aiming for VMAF %g", o.TargetVMAF+o.SearchAim)
@@ -3323,9 +3339,21 @@ func (s *searcher) passes(r sampleResult) bool {
 // meanBar is what the samples' mean must reach: the target plus
 // SpreadMargin times how far apart the samples' own means are, plus
 // StartMargin times how far the start sample trails them, plus
-// ShortClipMargin when one sample stands for the file.
+// ShortClipMargin when one sample stands for the file. The spread and the
+// start raise it by at most MaxRaise together.
 func (s *searcher) meanBar(r sampleResult) float64 {
-	return s.o.TargetVMAF + s.o.shortMargin(s.info) + s.o.SpreadMargin*r.spread + s.o.StartMargin*r.startLag
+	raise, _ := s.o.raise(r)
+	return s.o.TargetVMAF + s.o.shortMargin(s.info) + raise
+}
+
+// raise is how far r's spread and start sample raise the bar, and whether
+// MaxRaise limited it.
+func (o EncodeOptions) raise(r sampleResult) (points float64, limited bool) {
+	points = o.SpreadMargin*r.spread + o.StartMargin*r.startLag
+	if o.MaxRaise > 0 && points > o.MaxRaise {
+		return o.MaxRaise, true
+	}
+	return points, false
 }
 
 // startLag is how far the start sample's mean falls below the regular
