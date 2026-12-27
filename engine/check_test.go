@@ -593,6 +593,7 @@ func TestUnreachableRaisedBarFallsBack(t *testing.T) {
 	// The other samples score 110 - 0.5 × CRF, the start sample 4 lower,
 	// counting for a tenth: at CRF 26 the mean is 96.6 and the bar 99.
 	opts.StartSampleSeconds, opts.MinCRF = DefaultStartSampleSeconds, 26
+	opts.StartMargin, opts.MaxRaise = 1, 0 // the whole gap, with no limit
 	t.Setenv(fakeff.EnvDuration, "100")
 	t.Setenv(fakeff.EnvStartVMAFDrop, "4")
 	j := runFake(t, o, filepath.Join(base, "n"), opts).Jobs[0]
@@ -620,6 +621,7 @@ func TestRaisedBarNotWorthFallsBack(t *testing.T) {
 	// (60 - CRF) / 50 = 96% of the original, which loses. The target
 	// itself: CRF 28 (95.2), at 64%.
 	opts.StartSampleSeconds, opts.StartMargin, opts.LowVMAFMargin = DefaultStartSampleSeconds, 1, 20
+	opts.MaxRaise = 0
 	t.Setenv(fakeff.EnvDuration, "100")
 	t.Setenv(fakeff.EnvStartVMAFDrop, "8")
 	n := filepath.Join(base, "n")
@@ -858,6 +860,66 @@ func TestStartMarginRaisesTheBar(t *testing.T) {
 	opts.StartMargin = 1
 	if j := runFake(t, o, filepath.Join(base, "n3"), opts).Jobs[0]; j.CRF != 30 {
 		t.Errorf("a better start: CRF %d", j.CRF)
+	}
+}
+
+// However weak the start and however far apart the samples, the bar rises
+// by at most MaxRaise.
+func TestRaiseIsLimited(t *testing.T) {
+	base := t.TempDir()
+	o := filepath.Join(base, "o")
+	makeVideoFile(t, filepath.Join(o, "a.mkv"), 110, 100000)
+	opts, _ := fakeOptions(t, fakeDefaults())
+	if opts.MaxRaise != 1 {
+		t.Fatalf("default limit %g", opts.MaxRaise)
+	}
+	// The other samples score 110 - 0.5 × CRF, the start sample 6 lower,
+	// counting for a tenth. Half the gap is 3, limited to 1: the bar is 96,
+	// reached at CRF 26 (96.4), not 27 (95.9).
+	opts.StartSampleSeconds, opts.LowVMAFMargin = DefaultStartSampleSeconds, 20
+	t.Setenv(fakeff.EnvDuration, "100")
+	t.Setenv(fakeff.EnvStartVMAFDrop, "6")
+	var done []string
+	plan, err := BuildEncodePlan(o, filepath.Join(base, "n"), "", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RunEncode(context.Background(), plan, EncodeRunOptions{OnEvent: func(e EncodeEvent) {
+		if e.Kind == EncodeSearchDone {
+			done = append(done, e.Stage)
+		}
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if j := plan.Jobs[0]; j.Status != EncodeDone || j.CRF != 26 {
+		t.Fatalf("%s, CRF %d: %s", j.Status, j.CRF, j.Note)
+	}
+	if len(done) != 1 || !strings.Contains(done[0], "reaching VMAF 96.00 (the target plus 0.5 × the 6.00 the start sample trails them by, limited to 1)") {
+		t.Errorf("done %q", done)
+	}
+	// No limit: the bar is 98, CRF 22 (98.4).
+	opts.MaxRaise = 0
+	if j := runFake(t, o, filepath.Join(base, "n2"), opts).Jobs[0]; j.CRF != 22 {
+		t.Errorf("no limit: CRF %d", j.CRF)
+	}
+}
+
+func TestRaise(t *testing.T) {
+	o := DefaultEncodeOptions() // 0.3 × the spread, 0.5 × the start's lag, at most 1
+	for _, c := range []struct {
+		spread, lag, want float64
+		limited           bool
+	}{
+		{0, 0, 0, false}, {1, 0.4, 0.5, false}, {6.6, 0, 1, true}, {4, 6.4, 1, true},
+	} {
+		if got, limited := o.raise(sampleResult{spread: c.spread, startLag: c.lag}); !near(got, c.want) || limited != c.limited {
+			t.Errorf("spread %g, lag %g: %g, %v", c.spread, c.lag, got, limited)
+		}
+	}
+	a, b := o, o
+	b.MaxRaise = 0
+	if a.fingerprint() == b.fingerprint() {
+		t.Error("picks with and without the limit share a cache entry")
 	}
 }
 

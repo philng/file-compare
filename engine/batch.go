@@ -356,7 +356,7 @@ func (g *groupChoice) start() int {
 func (o EncodeOptions) fingerprint() string {
 	return fmt.Sprintf("v10 vmaf=%g low=%g crf=%d-%d speed=%d grain=%d kf=%g samples=%dx%g close=%g ratio=%g pergb=%g",
 		o.TargetVMAF, o.LowVMAFMargin, o.MinCRF, o.MaxCRF, o.Preset, o.FilmGrain, o.KeyframeSeconds, o.Samples, o.SampleSeconds,
-		o.CloseEnoughVMAF, o.MaxEncodeRatio, o.EncodeRatioPerGB) + fmt.Sprintf(" fixed=%v share=%g aim=%g lowclose=%g", o.FixedSpeed, o.MaxSampleShare, o.SearchAim, o.CloseEnoughLow) + o.spreadFingerprint() + o.startMarginFingerprint() + o.sampleEveryFingerprint() + o.landFingerprint() + o.shortFingerprint() + o.startFingerprint(nil) + o.tfFingerprint(o.FilmGrain)
+		o.CloseEnoughVMAF, o.MaxEncodeRatio, o.EncodeRatioPerGB) + fmt.Sprintf(" fixed=%v share=%g aim=%g lowclose=%g", o.FixedSpeed, o.MaxSampleShare, o.SearchAim, o.CloseEnoughLow) + o.spreadFingerprint() + o.startMarginFingerprint() + o.maxRaiseFingerprint() + o.sampleEveryFingerprint() + o.landFingerprint() + o.shortFingerprint() + o.startFingerprint(nil) + o.tfFingerprint(o.FilmGrain)
 }
 
 // startFingerprint is " start=N" when the file gets a start sample, else
@@ -415,6 +415,15 @@ func (o EncodeOptions) shortFingerprint() string {
 		fp += fmt.Sprintf(" wholeclose=%g", o.WholeCloseEnough)
 	}
 	return fp
+}
+
+// maxRaiseFingerprint is " maxraise=N" when the raised bar has a limit,
+// else nothing, so results found without one still count.
+func (o EncodeOptions) maxRaiseFingerprint() string {
+	if o.MaxRaise == 0 || o.SpreadMargin == 0 && o.StartMargin == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" maxraise=%g", o.MaxRaise)
 }
 
 // startMarginFingerprint is " startmargin=N" with a start margin and a
@@ -755,8 +764,12 @@ func chooseQuality(ctx context.Context, o EncodeOptions, plan *EncodePlan, b *ba
 			plus = append(plus, fmt.Sprintf("%g × the %.2f the start sample trails them by", o.StartMargin, r.startLag))
 		}
 		if len(plus) > 0 {
-			done.Stage = fmt.Sprintf("highest CRF reaching VMAF %.2f (the target plus %s), worst 5%% ≥ %g",
-				s.meanBar(r), strings.Join(plus, " and "), o.TargetVMAF-o.LowVMAFMargin)
+			limit := ""
+			if _, limited := o.raise(r); limited {
+				limit = fmt.Sprintf(", limited to %g", o.MaxRaise)
+			}
+			done.Stage = fmt.Sprintf("highest CRF reaching VMAF %.2f (the target plus %s%s), worst 5%% ≥ %g",
+				s.meanBar(r), strings.Join(plus, " and "), limit, o.TargetVMAF-o.LowVMAFMargin)
 		}
 		if r.predicted {
 			done.Stage = "predicted from the CRFs tried, not test-encoded: " + done.Stage

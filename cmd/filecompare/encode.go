@@ -119,6 +119,7 @@ func parseEncodeArgs(name, usage string, args []string, stderr io.Writer) (*enco
 	startSampleMin := fs.Float64("start-sample-min", def.StartSampleMinMinutes, "leave the start sample out of files shorter than this many `minutes` (0, the default: every file gets one)")
 	spreadMargin := fs.Float64("spread-margin", def.SpreadMargin, "make the samples' mean beat the target by this `multiple` of how far apart the samples' own means are, since samples that disagree pin the file down less well (0 turns it off)")
 	startMargin := fs.Float64("start-margin", def.StartMargin, "make the samples' mean beat the target by this `multiple` of how far the start sample's mean trails the other samples', since a weak start often means the samples missed the file's hardest parts (0 turns it off)")
+	maxRaise := fs.Float64("max-raise", def.MaxRaise, "raise the bar above the target by at most this many `points` for -spread-margin and -start-margin together (0: no limit)")
 	wholeClose := fs.Float64("close-enough-whole", def.WholeCloseEnough, "-close-enough-vmaf for clips so short that each try encodes the whole clip (0: the same)")
 	shortClip := fs.Float64("short-clip", def.ShortClipSeconds, "search clips under this many `seconds` on one sample from the middle, and under two samples' length whole (0: like any other file)")
 	shortMargin := fs.Float64("short-clip-margin", def.ShortClipMargin, "how many `points` above the target that one sample must score")
@@ -279,6 +280,9 @@ func parseEncodeArgs(name, usage string, args []string, stderr io.Writer) (*enco
 	}
 	if set["start-margin"] {
 		opts.StartMargin = *startMargin
+	}
+	if set["max-raise"] {
+		opts.MaxRaise = *maxRaise
 	}
 	if set["search-aim"] {
 		opts.SearchAim = *searchAim
